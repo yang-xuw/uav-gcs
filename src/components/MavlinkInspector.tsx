@@ -10,6 +10,9 @@ import {
 const RATE_WINDOW_MS = 5000;
 const MAX_TIMESTAMPS = 5000;
 const RATE_DECAY_REFRESH_MS = 250;
+const MIN_LIST_WIDTH = 520;
+const MIN_DETAIL_WIDTH = 320;
+const DEFAULT_DETAIL_WIDTH = 420;
 
 interface MessageRow {
   key: string;
@@ -85,11 +88,13 @@ function payloadLines(payload: string | undefined): PayloadLine[] {
 }
 
 export default function MavlinkInspector({ onClose }: { onClose?: () => void }) {
+  const mainRef = useRef<HTMLElement | null>(null);
   const rowsRef = useRef<Map<string, MessageRow>>(new Map());
   const totalRef = useRef(0);
   const pausedRef = useRef(false);
   const selectedKeyRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
+  const resizingRef = useRef(false);
   const lastRateRefreshRef = useRef(0);
   const [rows, setRows] = useState<MessageRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -97,6 +102,7 @@ export default function MavlinkInspector({ onClose }: { onClose?: () => void }) 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [connStatus, setConnStatus] = useState<ConnStatus['status']>('DISCONNECTED');
+  const [detailWidth, setDetailWidth] = useState(DEFAULT_DETAIL_WIDTH);
 
   useEffect(() => {
     pausedRef.current = paused;
@@ -105,6 +111,37 @@ export default function MavlinkInspector({ onClose }: { onClose?: () => void }) 
   useEffect(() => {
     selectedKeyRef.current = selectedKey;
   }, [selectedKey]);
+
+  useEffect(() => {
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!resizingRef.current || !mainRef.current) {
+        return;
+      }
+
+      const rect = mainRef.current.getBoundingClientRect();
+      const maxDetailWidth = Math.max(MIN_DETAIL_WIDTH, rect.width - MIN_LIST_WIDTH);
+      const nextWidth = Math.min(
+        Math.max(rect.right - event.clientX, MIN_DETAIL_WIDTH),
+        maxDetailWidth
+      );
+      setDetailWidth(nextWidth);
+    };
+
+    const stopResize = () => {
+      resizingRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', stopResize);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', stopResize);
+      stopResize();
+    };
+  }, []);
 
   useEffect(() => {
     const unsubs: (() => void)[] = [];
@@ -278,9 +315,22 @@ export default function MavlinkInspector({ onClose }: { onClose?: () => void }) 
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 grid grid-cols-[minmax(520px,1fr)_380px]">
+      <main
+        ref={mainRef}
+        className="flex-1 min-h-0 grid"
+        style={{ gridTemplateColumns: `minmax(${MIN_LIST_WIDTH}px, 1fr) 6px ${detailWidth}px` }}
+      >
         <section className="min-w-0 min-h-0 overflow-auto border-r border-slate-700">
-          <table className="w-full text-xs font-mono border-collapse">
+          <table className="w-full min-w-[760px] table-fixed text-xs font-mono border-collapse">
+            <colgroup>
+              <col className="w-[34%]" />
+              <col className="w-[8%]" />
+              <col className="w-[8%]" />
+              <col className="w-[9%]" />
+              <col className="w-[13%]" />
+              <col className="w-[10%]" />
+              <col className="w-[18%]" />
+            </colgroup>
             <thead className="sticky top-0 bg-slate-900 text-slate-400 z-10">
               <tr className="border-b border-slate-700">
                 <th className="text-left font-semibold px-3 py-2">Message</th>
@@ -301,13 +351,13 @@ export default function MavlinkInspector({ onClose }: { onClose?: () => void }) 
                     selectedRow?.key === row.key ? 'bg-cyan-950/60 text-cyan-100' : 'text-slate-300'
                   }`}
                 >
-                  <td className="px-3 py-2 whitespace-nowrap">{row.name}</td>
-                  <td className="px-3 py-2 text-right text-slate-400">{row.messageId}</td>
-                  <td className="px-3 py-2 text-right">{row.systemId}</td>
-                  <td className="px-3 py-2 text-right">{row.componentId}</td>
-                  <td className="px-3 py-2 text-right">{row.count.toLocaleString()}</td>
-                  <td className="px-3 py-2 text-right text-cyan-300">{row.rate.toFixed(1)}</td>
-                  <td className="px-3 py-2 text-right text-slate-400">{formatTime(row.lastSeenMs)}</td>
+                  <td className="px-3 py-2 truncate">{row.name}</td>
+                  <td className="px-3 py-2 text-right text-slate-400 tabular-nums truncate">{row.messageId}</td>
+                  <td className="px-3 py-2 text-right tabular-nums truncate">{row.systemId}</td>
+                  <td className="px-3 py-2 text-right tabular-nums truncate">{row.componentId}</td>
+                  <td className="px-3 py-2 text-right tabular-nums truncate">{row.count.toLocaleString()}</td>
+                  <td className="px-3 py-2 text-right text-cyan-300 tabular-nums truncate">{row.rate.toFixed(1)}</td>
+                  <td className="px-3 py-2 text-right text-slate-400 tabular-nums truncate">{formatTime(row.lastSeenMs)}</td>
                 </tr>
               ))}
               {filteredRows.length === 0 && (
@@ -320,6 +370,17 @@ export default function MavlinkInspector({ onClose }: { onClose?: () => void }) 
             </tbody>
           </table>
         </section>
+
+        <div
+          className="min-h-0 cursor-col-resize bg-slate-900 hover:bg-cyan-800 active:bg-cyan-700 transition-colors"
+          onPointerDown={(event) => {
+            event.preventDefault();
+            resizingRef.current = true;
+            document.body.style.cursor = 'col-resize';
+            document.body.style.userSelect = 'none';
+          }}
+          title="Resize details pane"
+        />
 
         <aside className="min-w-0 min-h-0 flex flex-col bg-slate-950">
           <div className="shrink-0 border-b border-slate-800 p-4">
