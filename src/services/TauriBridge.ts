@@ -17,12 +17,27 @@ export interface TelemetryData {
   gpsCount: number;
 }
 
+export interface MavlinkMessageEvent {
+  sequence: number;
+  timestampMs: number;
+  name: string;
+  messageId: number;
+  systemId: number;
+  componentId: number;
+  packetSequence: number;
+  payload: string;
+}
+
 export function connect(address: string): Promise<void> {
   return invoke('connect', { address });
 }
 
 export function disconnect(): Promise<void> {
   return invoke('disconnect');
+}
+
+export function openMavlinkInspector(): Promise<void> {
+  return invoke('open_mavlink_inspector');
 }
 
 export interface SerialPortInfo {
@@ -44,6 +59,10 @@ export function onConnStatus(callback: (status: ConnStatus) => void): Promise<()
 
 export function onTelemetry(callback: (data: TelemetryData) => void): Promise<() => void> {
   return listen<TelemetryData>('telemetry', (event) => callback(event.payload));
+}
+
+export function onMavlinkMessages(callback: (messages: MavlinkMessageEvent[]) => void): Promise<() => void> {
+  return listen<MavlinkMessageEvent[]>('mavlink-messages', (event) => callback(event.payload));
 }
 
 export function onBytesReceived(callback: (bytes: number) => void): Promise<() => void> {

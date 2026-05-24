@@ -10,9 +10,11 @@ import {
   onError,
   onLogMsg,
   listSerialPorts,
+  openMavlinkInspector,
   type SerialPortInfo,
 } from './services/TauriBridge';
 import HudView from './components/HudView';
+import MavlinkInspector from './components/MavlinkInspector';
 import { Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, LayersControl, LayerGroup } from 'react-leaflet';
 
@@ -39,6 +41,15 @@ function FixMapCenter() {
 }
 
 export default function App() {
+  const view = new URLSearchParams(window.location.search).get('view');
+  if (view === 'mavlink-inspector') {
+    return <MavlinkInspector />;
+  }
+
+  return <GroundStationApp />;
+}
+
+function GroundStationApp() {
   const store = useUavStore();
   const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
   const [showSerialPicker, setShowSerialPicker] = useState(false);
@@ -209,6 +220,14 @@ export default function App() {
               </button>
             )}
           </div>
+
+          <button
+            onClick={() => openMavlinkInspector()}
+            className="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 transition-colors"
+          >
+            <Signal size={16} className="text-cyan-400" />
+            <span>MAVLink</span>
+          </button>
 
           <div className="flex items-center gap-2 border-l border-slate-700 pl-6">
             <Signal className="text-green-400" size={20} />

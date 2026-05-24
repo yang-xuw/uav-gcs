@@ -34,3 +34,16 @@ pub struct ConnStatus {
     pub status: String,
     pub conn_type: String,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MavlinkMessageEvent {
+    pub sequence: u64,
+    pub timestamp_ms: u128,
+    pub name: String,
+    pub message_id: u32,
+    pub system_id: u8,
+    pub component_id: u8,
+    pub packet_sequence: u8,
+    pub payload: String,
+}
