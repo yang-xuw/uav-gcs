@@ -4,7 +4,7 @@ mod telemetry;
 use mavlink_service::{MavLinkState, ServiceCommand};
 use serde::Serialize;
 use serialport::{SerialPortInfo as SerialPortInfoRaw, SerialPortType};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize)]
 struct SerialPortInfo {
@@ -87,24 +87,15 @@ fn send_command(state: State<'_, MavLinkState>, command: String) -> Result<(), S
 }
 
 #[tauri::command]
-fn open_mavlink_inspector(app_handle: AppHandle) -> Result<(), String> {
-    if let Some(window) = app_handle.get_webview_window("mavlink-inspector") {
-        window.set_focus().map_err(|e| e.to_string())?;
-        return Ok(());
-    }
+fn set_inspector_active(state: State<'_, MavLinkState>, active: bool) -> Result<(), String> {
+    state.set_inspector_active(active);
+    Ok(())
+}
 
-    WebviewWindowBuilder::new(
-        &app_handle,
-        "mavlink-inspector",
-        WebviewUrl::App("index.html?view=mavlink-inspector".into()),
-    )
-    .title("MAVLink Inspector")
-    .inner_size(980.0, 720.0)
-    .min_inner_size(760.0, 520.0)
-    .resizable(true)
-    .build()
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+#[tauri::command]
+fn open_mavlink_inspector(state: State<'_, MavLinkState>) -> Result<(), String> {
+    state.set_inspector_active(true);
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -126,7 +117,8 @@ pub fn run() {
             disconnect,
             send_command,
             list_serial_ports,
-            open_mavlink_inspector
+            open_mavlink_inspector,
+            set_inspector_active
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

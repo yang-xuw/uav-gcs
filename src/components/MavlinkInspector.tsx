@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Pause, Play, Search, Trash2 } from 'lucide-react';
+import { Activity, Pause, Play, Search, Trash2, X } from 'lucide-react';
 import {
   onConnStatus,
   onMavlinkMessages,
@@ -8,6 +8,8 @@ import {
 } from '../services/TauriBridge';
 
 const RATE_WINDOW_MS = 5000;
+const MAX_TIMESTAMPS = 5000;
+const RATE_DECAY_REFRESH_MS = 250;
 
 interface MessageRow {
   key: string;
@@ -23,6 +25,11 @@ interface MessageRow {
   recentTimestamps: number[];
 }
 
+interface PayloadLine {
+  label: string | null;
+  value: string;
+}
+
 function messageKey(message: MavlinkMessageEvent) {
   return `${message.messageId}:${message.systemId}:${message.componentId}`;
 }
@@ -33,11 +40,57 @@ function formatTime(timestampMs: number) {
   return `${date.toLocaleTimeString()}.${milliseconds}`;
 }
 
-export default function MavlinkInspector() {
+function sortMessageRows(rows: MessageRow[]) {
+  return rows.sort((a, b) => {
+    const nameOrder = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    if (nameOrder !== 0) {
+      return nameOrder;
+    }
+
+    return a.systemId - b.systemId
+      || a.componentId - b.componentId
+      || a.messageId - b.messageId;
+  });
+}
+
+function payloadLines(payload: string | undefined): PayloadLine[] {
+  if (!payload) {
+    return [];
+  }
+
+  const expandedPayload = payload.includes('\n')
+    ? payload
+    : payload
+      .replace(/\{\s*/g, '{\n')
+      .replace(/\(\s*/g, '(\n')
+      .replace(/,\s*/g, ',\n')
+      .replace(/\}\s*\)/g, '}\n)');
+
+  return expandedPayload
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && line !== ')' && line !== '},')
+    .map((line) => line.replace(/,$/, ''))
+    .map((line) => {
+      const separatorIndex = line.indexOf(':');
+      if (separatorIndex <= 0) {
+        return { label: null, value: line };
+      }
+
+      return {
+        label: line.slice(0, separatorIndex).trim(),
+        value: line.slice(separatorIndex + 1).trim(),
+      };
+    });
+}
+
+export default function MavlinkInspector({ onClose }: { onClose?: () => void }) {
   const rowsRef = useRef<Map<string, MessageRow>>(new Map());
   const totalRef = useRef(0);
   const pausedRef = useRef(false);
   const selectedKeyRef = useRef<string | null>(null);
+  const dirtyRef = useRef(false);
+  const lastRateRefreshRef = useRef(0);
   const [rows, setRows] = useState<MessageRow[]>([]);
   const [total, setTotal] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -69,10 +122,19 @@ export default function MavlinkInspector() {
       for (const message of messages) {
         const key = messageKey(message);
         const existing = rowsRef.current.get(key);
-        const recentTimestamps = [
-          ...(existing?.recentTimestamps ?? []),
-          now,
-        ].filter((timestamp) => now - timestamp <= RATE_WINDOW_MS);
+
+        let recentTimestamps: number[];
+        if (existing) {
+          recentTimestamps = existing.recentTimestamps.filter(
+            (timestamp) => now - timestamp <= RATE_WINDOW_MS
+          );
+        } else {
+          recentTimestamps = [];
+        }
+        recentTimestamps.push(now);
+        if (recentTimestamps.length > MAX_TIMESTAMPS) {
+          recentTimestamps = recentTimestamps.slice(-MAX_TIMESTAMPS);
+        }
 
         rowsRef.current.set(key, {
           key,
@@ -90,34 +152,49 @@ export default function MavlinkInspector() {
 
         totalRef.current += 1;
       }
+      dirtyRef.current = true;
     }).then((unsubscribe) => unsubs.push(unsubscribe));
 
-    const timer = window.setInterval(() => {
+    let animationFrame = 0;
+    const renderFrame = () => {
       const now = Date.now();
-      for (const [key, row] of rowsRef.current) {
-        const recentTimestamps = row.recentTimestamps.filter(
-          (timestamp) => now - timestamp <= RATE_WINDOW_MS
-        );
-        rowsRef.current.set(key, {
-          ...row,
-          rate: recentTimestamps.length / (RATE_WINDOW_MS / 1000),
-          recentTimestamps,
-        });
+      const shouldRefreshRates = now - lastRateRefreshRef.current >= RATE_DECAY_REFRESH_MS;
+      let changed = false;
+
+      if (shouldRefreshRates) {
+        for (const [key, row] of rowsRef.current) {
+          const filtered = row.recentTimestamps.filter(
+            (timestamp) => now - timestamp <= RATE_WINDOW_MS
+          );
+          if (filtered.length !== row.recentTimestamps.length) {
+            changed = true;
+            const newRate = filtered.length / (RATE_WINDOW_MS / 1000);
+            if (newRate !== row.rate || filtered.length !== row.recentTimestamps.length) {
+              rowsRef.current.set(key, { ...row, rate: newRate, recentTimestamps: filtered });
+            }
+          }
+        }
+        lastRateRefreshRef.current = now;
       }
 
-      const sortedRows = Array.from(rowsRef.current.values()).sort(
-        (a, b) => b.lastSeenMs - a.lastSeenMs
-      );
-      setRows(sortedRows);
-      setTotal(totalRef.current);
+      if (dirtyRef.current || changed) {
+        const sortedRows = sortMessageRows(Array.from(rowsRef.current.values()));
+        setRows(sortedRows);
+        setTotal(totalRef.current);
+        dirtyRef.current = false;
 
-      if (!selectedKeyRef.current && sortedRows.length > 0) {
-        setSelectedKey(sortedRows[0].key);
+        if (!selectedKeyRef.current && sortedRows.length > 0) {
+          setSelectedKey(sortedRows[0].key);
+        }
       }
-    }, 150);
+
+      animationFrame = window.requestAnimationFrame(renderFrame);
+    };
+
+    animationFrame = window.requestAnimationFrame(renderFrame);
 
     return () => {
-      window.clearInterval(timer);
+      window.cancelAnimationFrame(animationFrame);
       unsubs.forEach((unsubscribe) => unsubscribe());
     };
   }, []);
@@ -140,6 +217,10 @@ export default function MavlinkInspector() {
     return rows.find((row) => row.key === selectedKey) ?? filteredRows[0] ?? null;
   }, [filteredRows, rows, selectedKey]);
 
+  const selectedPayloadLines = useMemo(() => {
+    return payloadLines(selectedRow?.payload);
+  }, [selectedRow?.payload]);
+
   const clearMessages = () => {
     rowsRef.current.clear();
     totalRef.current = 0;
@@ -149,7 +230,7 @@ export default function MavlinkInspector() {
   };
 
   return (
-    <div className="fixed inset-0 bg-[#0f172a] text-slate-100 flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[#0f172a] text-slate-100 flex flex-col overflow-hidden">
       <header className="h-14 shrink-0 border-b border-slate-700 bg-slate-900 flex items-center justify-between px-4">
         <div className="flex items-center gap-3">
           <Activity className="text-cyan-400" size={22} />
@@ -185,6 +266,15 @@ export default function MavlinkInspector() {
           >
             <Trash2 size={15} />
           </button>
+          {onClose && (
+            <button
+              onClick={onClose}
+              className="h-8 w-8 inline-flex items-center justify-center rounded bg-slate-800 hover:bg-slate-700 border border-slate-700"
+              title="Close"
+            >
+              <X size={15} />
+            </button>
+          )}
         </div>
       </header>
 
@@ -259,10 +349,37 @@ export default function MavlinkInspector() {
             )}
           </div>
 
-          <div className="flex-1 min-h-0 overflow-auto p-4">
-            <pre className="whitespace-pre-wrap break-words text-[11px] leading-relaxed font-mono text-slate-300">
-              {selectedRow?.payload ?? 'Select a message to inspect the latest payload.'}
-            </pre>
+          <div className="flex-1 min-h-0 overflow-auto p-3">
+            {selectedPayloadLines.length > 0 ? (
+              <div className="font-mono text-[11px] leading-relaxed border border-slate-800">
+                {selectedPayloadLines.map((line, index) => (
+                  line.label ? (
+                    <div
+                      key={`${line.label}-${index}`}
+                      className="grid grid-cols-[minmax(8rem,42%)_1fr] border-b border-slate-800 last:border-b-0"
+                    >
+                      <div className="min-w-0 px-2 py-1 text-slate-500 bg-slate-900/70 truncate">
+                        {line.label}
+                      </div>
+                      <div className="min-w-0 px-2 py-1 text-slate-200 break-all">
+                        {line.value || '-'}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      key={`${line.value}-${index}`}
+                      className="px-2 py-1 border-b border-slate-800 last:border-b-0 bg-slate-900 text-cyan-300 truncate"
+                    >
+                      {line.value}
+                    </div>
+                  )
+                ))}
+              </div>
+            ) : (
+              <div className="text-[11px] font-mono text-slate-500">
+                Select a message to inspect the latest payload.
+              </div>
+            )}
           </div>
         </aside>
       </main>

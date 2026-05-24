@@ -10,7 +10,7 @@ import {
   onError,
   onLogMsg,
   listSerialPorts,
-  openMavlinkInspector,
+  setInspectorActive,
   type SerialPortInfo,
 } from './services/TauriBridge';
 import HudView from './components/HudView';
@@ -41,11 +41,6 @@ function FixMapCenter() {
 }
 
 export default function App() {
-  const view = new URLSearchParams(window.location.search).get('view');
-  if (view === 'mavlink-inspector') {
-    return <MavlinkInspector />;
-  }
-
   return <GroundStationApp />;
 }
 
@@ -57,6 +52,7 @@ function GroundStationApp() {
   const [baudRate, setBaudRate] = useState('57600');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const [showInspector, setShowInspector] = useState(false);
 
   useEffect(() => {
     const unsubs: (() => void)[] = [];
@@ -222,7 +218,10 @@ function GroundStationApp() {
           </div>
 
           <button
-            onClick={() => openMavlinkInspector()}
+            onClick={() => {
+              setShowInspector(true);
+              setInspectorActive(true);
+            }}
             className="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 transition-colors"
           >
             <Signal size={16} className="text-cyan-400" />
@@ -349,6 +348,15 @@ function GroundStationApp() {
         </section>
 
       </main>
+
+      {showInspector && (
+        <MavlinkInspector
+          onClose={() => {
+            setShowInspector(false);
+            setInspectorActive(false);
+          }}
+        />
+      )}
     </div>
   );
 }

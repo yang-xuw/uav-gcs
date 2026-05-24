@@ -39,7 +39,7 @@ pub struct ConnStatus {
 #[serde(rename_all = "camelCase")]
 pub struct MavlinkMessageEvent {
     pub sequence: u64,
-    pub timestamp_ms: u128,
+    pub timestamp_ms: u64,
     pub name: String,
     pub message_id: u32,
     pub system_id: u8,

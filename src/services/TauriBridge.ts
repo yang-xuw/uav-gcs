@@ -36,8 +36,8 @@ export function disconnect(): Promise<void> {
   return invoke('disconnect');
 }
 
-export function openMavlinkInspector(): Promise<void> {
-  return invoke('open_mavlink_inspector');
+export function setInspectorActive(active: boolean): Promise<void> {
+  return invoke('set_inspector_active', { active });
 }
 
 export interface SerialPortInfo {

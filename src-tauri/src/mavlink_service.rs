@@ -7,13 +7,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use mavlink::dialects::ardupilotmega::{self as dialect, MavMessage};
 use mavlink::error::MessageReadError;
 use mavlink::{Connection, MavConnection, MavHeader, Message};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::telemetry::{ConnStatus, MavlinkMessageEvent, TelemetryData};
 
-const INSPECTOR_WINDOW_LABEL: &str = "mavlink-inspector";
-const INSPECTOR_BATCH_INTERVAL: Duration = Duration::from_millis(100);
-const INSPECTOR_MAX_BATCH_SIZE: usize = 250;
+const INSPECTOR_BATCH_INTERVAL: Duration = Duration::from_millis(16);
+const INSPECTOR_MAX_BATCH_SIZE: usize = 512;
+const INSPECTOR_MAX_PAYLOAD_LEN: usize = 2048;
 
 pub enum ServiceCommand {
     ArmDisarm(bool),
@@ -28,6 +28,7 @@ pub struct MavLinkState {
     running: Arc<AtomicBool>,
     bytes_received: Arc<Mutex<u64>>,
     conn_type: Arc<Mutex<String>>,
+    inspector_active: Arc<AtomicBool>,
 }
 
 impl MavLinkState {
@@ -38,6 +39,7 @@ impl MavLinkState {
             running: Arc::new(AtomicBool::new(false)),
             bytes_received: Arc::new(Mutex::new(0)),
             conn_type: Arc::new(Mutex::new(String::new())),
+            inspector_active: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -75,6 +77,7 @@ impl MavLinkState {
         let running = self.running.clone();
         let telemetry = self.telemetry.clone();
         let bytes_received = self.bytes_received.clone();
+        let inspector_active = self.inspector_active.clone();
         let (tx, rx) = mpsc::channel::<ServiceCommand>();
 
         *self.command_tx.lock().unwrap() = Some(tx);
@@ -107,6 +110,7 @@ impl MavLinkState {
                     &bytes_received,
                     &conn_type,
                     rx,
+                    &inspector_active,
                 );
             }
             Err(e) => {
@@ -133,6 +137,7 @@ impl MavLinkState {
         bytes_received: &Arc<Mutex<u64>>,
         _conn_type: &str,
         cmd_rx: mpsc::Receiver<ServiceCommand>,
+        inspector_active: &AtomicBool,
     ) {
         let mut telemetry_local = TelemetryData::default();
         let mut msg_count: u64 = 0;
@@ -143,12 +148,8 @@ impl MavLinkState {
         let mut bytes_dirty = false;
         let mut latest_bytes = 0;
         let mut read_error_count: u64 = 0;
-        let mut inspector_available = false;
         let mut inspector_batch: Vec<MavlinkMessageEvent> = Vec::new();
         let mut last_inspector_emit_at = Instant::now();
-        let mut last_inspector_check_at = Instant::now()
-            .checked_sub(Duration::from_secs(1))
-            .unwrap_or_else(Instant::now);
         let mut last_rx_debug_at = Instant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(Instant::now);
@@ -159,12 +160,7 @@ impl MavLinkState {
         while running.load(Ordering::SeqCst) {
             let mut received_any = false;
 
-            if last_inspector_check_at.elapsed() >= Duration::from_secs(1) {
-                inspector_available = app_handle
-                    .get_webview_window(INSPECTOR_WINDOW_LABEL)
-                    .is_some();
-                last_inspector_check_at = Instant::now();
-            }
+            let inspector_available = inspector_active.load(Ordering::SeqCst);
 
             // Process commands first so high-rate telemetry cannot delay user actions.
             while let Ok(cmd) = cmd_rx.try_recv() {
@@ -225,6 +221,7 @@ impl MavLinkState {
                         telemetry_dirty |= parse_message(&msg, &mut telemetry_local);
 
                         if inspector_available {
+                            let payload = format_payload(&msg);
                             inspector_batch.push(MavlinkMessageEvent {
                                 sequence: msg_count,
                                 timestamp_ms: now_millis(),
@@ -233,7 +230,7 @@ impl MavLinkState {
                                 system_id: header.system_id,
                                 component_id: header.component_id,
                                 packet_sequence: header.sequence,
-                                payload: format!("{:?}", msg),
+                                payload,
                             });
 
                             if inspector_batch.len() >= INSPECTOR_MAX_BATCH_SIZE {
@@ -353,6 +350,14 @@ impl MavLinkState {
         }
     }
 
+    pub fn set_inspector_active(&self, active: bool) {
+        self.inspector_active.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_inspector_active(&self) -> bool {
+        self.inspector_active.load(Ordering::SeqCst)
+    }
+
     pub fn disconnect(&self) {
         self.running.store(false, Ordering::SeqCst);
         // Send disconnect to unblock any pending operations
@@ -381,11 +386,24 @@ fn should_log_io_error(error: &std::io::Error) -> bool {
     )
 }
 
-fn now_millis() -> u128 {
+fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
+        .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn format_payload(msg: &MavMessage) -> String {
+    let mut payload = format!("{:#?}", msg);
+    if payload.len() > INSPECTOR_MAX_PAYLOAD_LEN {
+        let mut truncate_at = INSPECTOR_MAX_PAYLOAD_LEN;
+        while truncate_at > 0 && !payload.is_char_boundary(truncate_at) {
+            truncate_at -= 1;
+        }
+        payload.truncate(truncate_at);
+        payload.push_str("...");
+    }
+    payload
 }
 
 fn flush_inspector_batch(
@@ -398,7 +416,7 @@ fn flush_inspector_batch(
         return;
     }
 
-    let _ = app_handle.emit_to(INSPECTOR_WINDOW_LABEL, "mavlink-messages", batch.as_slice());
+    let _ = app_handle.emit("mavlink-messages", batch.as_slice());
     batch.clear();
     *last_emit_at = Instant::now();
 }
