@@ -26,3 +26,4 @@ tauri-plugin-log = "2"
 mavlink = { version = "0.18", features = ["std", "transport-direct-serial", "transport-tcp", "transport-udp", "dialect-ardupilotmega"] }
 tokio = { version = "1", features = ["full"] }
 serialport = "4.9"
+tauri-plugin-dialog = "2"

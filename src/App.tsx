@@ -15,7 +15,8 @@ import {
 } from './services/TauriBridge';
 import HudView from './components/HudView';
 import MavlinkInspector from './components/MavlinkInspector';
-import { Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown } from 'lucide-react';
+import BootloaderDialog from './components/BootloaderDialog';
+import { Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, LayersControl, LayerGroup } from 'react-leaflet';
 
 const COMMON_BAUD_RATES = ['57600', '115200', '921600', '38400', '9600'];
@@ -53,6 +54,7 @@ function GroundStationApp() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [showInspector, setShowInspector] = useState(false);
+  const [showBootloaderDialog, setShowBootloaderDialog] = useState(false);
 
   useEffect(() => {
     const unsubs: (() => void)[] = [];
@@ -228,6 +230,14 @@ function GroundStationApp() {
             <span>MAVLink</span>
           </button>
 
+          <button
+            onClick={() => setShowBootloaderDialog(true)}
+            className="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-lg border border-amber-900/50 hover:bg-amber-900/30 transition-colors"
+          >
+            <Upload size={16} className="text-amber-400" />
+            <span>FLASH</span>
+          </button>
+
           <div className="flex items-center gap-2 border-l border-slate-700 pl-6">
             <Signal className="text-green-400" size={20} />
             <span>GPS: {store.telemetry.gpsCount} SATS</span>
@@ -356,6 +366,10 @@ function GroundStationApp() {
             setInspectorActive(false);
           }}
         />
+      )}
+
+      {showBootloaderDialog && (
+        <BootloaderDialog onClose={() => setShowBootloaderDialog(false)} />
       )}
     </div>
   );

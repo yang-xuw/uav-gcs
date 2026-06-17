@@ -76,3 +76,43 @@ export function onError(callback: (msg: string) => void): Promise<() => void> {
 export function onLogMsg(callback: (msg: string) => void): Promise<() => void> {
   return listen<string>('log-msg', (event) => callback(event.payload));
 }
+
+// --- Bootloader ---
+
+export interface FlashProgress {
+  stage: string;
+  percent: number;
+  message: string;
+}
+
+export interface BootloaderFound {
+  port: string;
+  blRev: number;
+  boardId: number;
+  boardRev: number;
+  flashSize: number;
+}
+
+export function startBootloaderDetection(): Promise<void> {
+  return invoke('start_bootloader_detection');
+}
+
+export function stopBootloaderDetection(): Promise<void> {
+  return invoke('stop_bootloader_detection');
+}
+
+export function flashBootloaderFirmware(portName: string, filePath: string): Promise<void> {
+  return invoke('flash_bootloader_firmware', { portName, filePath });
+}
+
+export function cancelBootloaderFlash(): Promise<void> {
+  return invoke('cancel_bootloader_flash');
+}
+
+export function onFlashProgress(callback: (data: FlashProgress) => void): Promise<() => void> {
+  return listen<FlashProgress>('flash-progress', (event) => callback(event.payload));
+}
+
+export function onBootloaderFound(callback: (data: BootloaderFound) => void): Promise<() => void> {
+  return listen<BootloaderFound>('bootloader-found', (event) => callback(event.payload));
+}

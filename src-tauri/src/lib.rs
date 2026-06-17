@@ -1,9 +1,14 @@
+mod bootloader;
 mod mavlink_service;
 mod telemetry;
 
+use bootloader::BootloaderError;
 use mavlink_service::{MavLinkState, ServiceCommand};
 use serde::Serialize;
 use serialport::{SerialPortInfo as SerialPortInfoRaw, SerialPortType};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,10 +103,105 @@ fn open_mavlink_inspector(state: State<'_, MavLinkState>) -> Result<(), String> 
     Ok(())
 }
 
+// --- Bootloader state and commands ---
+
+pub struct BootloaderState {
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl BootloaderState {
+    pub fn new() -> Self {
+        Self {
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+#[tauri::command]
+fn start_bootloader_detection(
+    app_handle: AppHandle,
+    bootloader_state: State<'_, BootloaderState>,
+) -> Result<(), String> {
+    bootloader_state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = bootloader_state.cancel_flag.clone();
+    bootloader::run_detection_loop(app_handle, cancel, None);
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_bootloader_detection(state: State<'_, BootloaderState>) -> Result<(), String> {
+    state.cancel_flag.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+fn flash_bootloader_firmware(
+    app_handle: AppHandle,
+    port_name: String,
+    file_path: String,
+    bootloader_state: State<'_, BootloaderState>,
+) -> Result<(), String> {
+    let path = PathBuf::from(&file_path);
+    if !path.exists() {
+        return Err(format!("Firmware file not found: {}", file_path));
+    }
+    if !path.is_file() {
+        return Err(format!("Not a file: {}", file_path));
+    }
+    let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if metadata.len() == 0 {
+        return Err("Firmware file is empty".into());
+    }
+
+    bootloader_state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = bootloader_state.cancel_flag.clone();
+    let handle = app_handle.clone();
+
+    std::thread::spawn(move || {
+        let result = bootloader::flash_firmware(
+            &port_name,
+            &path,
+            &handle,
+            &cancel,
+            Default::default(),
+        );
+
+        if let Err(e) = result {
+            let msg = match &e {
+                BootloaderError::Io(io_err) => format!("Serial I/O error: {}", io_err),
+                BootloaderError::Protocol(p) => p.clone(),
+                BootloaderError::CrcMismatch { local, board } => {
+                    format!("CRC mismatch: local=0x{:08X}, board=0x{:08X}", local, board)
+                }
+                BootloaderError::Cancelled => "Flash cancelled by user".into(),
+            };
+            let _ = handle.emit(
+                "flash-progress",
+                bootloader::FlashProgress {
+                    stage: "error".into(),
+                    percent: 0.0,
+                    message: msg.clone(),
+                },
+            );
+            let _ = handle.emit("log-msg", format!("Flash error: {}", msg));
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_bootloader_flash(state: State<'_, BootloaderState>) -> Result<(), String> {
+    state.cancel_flag.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(MavLinkState::new())
+        .manage(BootloaderState::new())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -118,7 +218,11 @@ pub fn run() {
             send_command,
             list_serial_ports,
             open_mavlink_inspector,
-            set_inspector_active
+            set_inspector_active,
+            start_bootloader_detection,
+            stop_bootloader_detection,
+            flash_bootloader_firmware,
+            cancel_bootloader_flash,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
