@@ -118,14 +118,11 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
   const isDone = progress?.stage === 'done' || progress?.stage === 'error';
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0f172a] text-slate-100 flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-[9999] bg-[#0f172a] text-slate-100 flex flex-col overflow-hidden">
       <header className="h-14 shrink-0 border-b border-slate-700 bg-slate-900 flex items-center justify-between px-4">
         <div className="flex items-center gap-3">
           <Upload className="text-amber-400" size={22} />
-          <div>
-            <h1 className="text-sm font-bold tracking-wider">FIRMWARE FLASH</h1>
-            <div className="text-[11px] text-slate-500 font-mono">PX4 Bootloader Uploader</div>
-          </div>
+          <h1 className="text-sm font-bold tracking-wider text-slate-200">FIRMWARE FLASH</h1>
         </div>
         <button
           onClick={handleClose}

@@ -16,7 +16,7 @@ import {
 import HudView from './components/HudView';
 import MavlinkInspector from './components/MavlinkInspector';
 import BootloaderDialog from './components/BootloaderDialog';
-import { Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload } from 'lucide-react';
+import { Activity, Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, LayersControl, LayerGroup } from 'react-leaflet';
 
 const COMMON_BAUD_RATES = ['57600', '115200', '921600', '38400', '9600'];
@@ -226,7 +226,7 @@ function GroundStationApp() {
             }}
             className="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 transition-colors"
           >
-            <Signal size={16} className="text-cyan-400" />
+            <Activity size={16} className="text-cyan-400" />
             <span>MAVLink</span>
           </button>
 
@@ -255,7 +255,7 @@ function GroundStationApp() {
 
           <HudView />
 
-          <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 flex flex-col shadow-lg flex-1 min-h-0">
+          <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 flex flex-col shadow-lg flex-1 min-h-0 overflow-auto [&::-webkit-scrollbar]:hidden">
             <h3 className="text-slate-400 font-semibold mb-4 text-sm tracking-wider">COMMAND</h3>
 
             <div className="flex flex-col gap-3">
@@ -297,7 +297,7 @@ function GroundStationApp() {
                 CLEAR
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-2 font-mono text-[11px] leading-relaxed">
+            <div className="flex-1 overflow-y-auto p-2 font-mono text-[11px] leading-relaxed [&::-webkit-scrollbar]:hidden">
               {logs.length === 0 ? (
                 <span className="text-slate-600 italic">Ready</span>
               ) : (
