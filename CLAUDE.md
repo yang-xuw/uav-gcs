@@ -1,6 +1,6 @@
 # UAV GCS - Tauri Desktop Ground Control Station
 
-This repository is a desktop UAV ground station built with Tauri v2. The frontend is a React/Vite UI, and the backend is Rust code that owns all MAVLink transport, parsing, command sending, and serial-port enumeration.
+This repository is a desktop UAV ground station built with Tauri v2. The frontend is a React/Vite UI, and the backend is Rust code that owns all MAVLink transport, parsing, command sending, serial I/O, and PX4 bootloader protocol.
 
 The most important rule in this codebase: the frontend renders state and sends user intent; the Rust backend talks to MAVLink.
 
@@ -15,17 +15,8 @@ Working features:
 - Manual serial port and baud-rate selection before connecting.
 - Main ground-station UI with HUD, map, command panel, logs, connection status, RX counter, GPS count, and battery state.
 - Real-time MAVLink Inspector overlay for viewing received message groups and latest payload details.
+- PX4 bootloader firmware flash with auto-detection, erase, program, and CRC verification.
 - MAVLink v1 and v2 receive support via `set_allow_recv_any_version(true)`.
-- Frontend build with `npm run build`.
-
-Known caveats:
-
-- `npm run typecheck` currently reports React-Leaflet prop type issues, although `npm run build` succeeds.
-- `bytes_received` is currently an estimate (`+30` per decoded MAVLink frame), not the exact raw byte count.
-- `flight_mode` is currently displayed from `HEARTBEAT.custom_mode` debug formatting, not decoded into PX4/ArduPilot mode names.
-- MAVLink Inspector payloads are formatted with Rust `Debug` output, not a custom MAVLink field schema.
-- `ServiceCommand::SetMode` exists but is not exposed by the current UI.
-- `.spec-workflow/` is untracked local workflow data and is not part of the app.
 
 ## Tech Stack
 
@@ -34,12 +25,13 @@ Known caveats:
 | Desktop shell | Tauri v2 |
 | Backend | Rust |
 | Frontend | React 19, TypeScript, Vite 8 |
-| Styling | Tailwind CSS |
-| State | Zustand |
-| Map | React-Leaflet / Leaflet |
+| Styling | Tailwind CSS 3 |
+| State | Zustand 5 |
+| Map | React-Leaflet 5 / Leaflet |
 | Icons | Lucide React |
-| MAVLink | Rust `mavlink` crate, `ardupilotmega` dialect |
-| Serial | Rust `serialport` crate |
+| MAVLink | Rust `mavlink` crate 0.18, `ardupilotmega` dialect |
+| Serial | Rust `serialport` crate 4.9 |
+| File dialog | `tauri-plugin-dialog` 2 |
 | Packaging | Tauri CLI |
 
 ## Architecture
@@ -47,22 +39,14 @@ Known caveats:
 ```
 Flight controller / simulator
         |
-        | serial:COM3:115200
-        | serial:/dev/ttyACM0:115200
-        | tcpout:localhost:8080
+        | serial:COM3:115200 / serial:/dev/ttyACM0:115200 / tcpout:localhost:8080
         v
-Rust backend: src-tauri/src/mavlink_service.rs
+Rust backend:
+  src-tauri/src/mavlink_service.rs    (MAVLink telemetry + commands)
+  src-tauri/src/bootloader.rs         (PX4 bootloader protocol)
         |
-        | mavlink::connect::<MavMessage>()
-        | conn.try_recv()
-        | parse ATTITUDE / HEARTBEAT / SYS_STATUS / GPS_RAW_INT / GLOBAL_POSITION_INT
-        |
-        +--> Tauri event: telemetry
-        +--> Tauri event: bytes-received
-        +--> Tauri event: conn-status
-        +--> Tauri event: log-msg
-        +--> Tauri event: mavlink-messages
-        |
+        | Tauri events: telemetry, conn-status, bytes-received, log-msg,
+        |              mavlink-messages, flash-progress, bootloader-found
         v
 Frontend bridge: src/services/TauriBridge.ts
         |
@@ -75,48 +59,35 @@ Zustand store: src/store/useUavStore.ts
 
 The frontend never opens serial ports, parses MAVLink binary frames, computes CRCs, or sends raw MAVLink packets. It calls Tauri commands and listens for typed events.
 
-## Runtime Data Flow
-
-1. The user chooses USB serial or TCP in `src/App.tsx`.
-2. For serial, the UI lists ports with `listSerialPorts()`, lets the user select a port and baud rate, then connects with an address such as `serial:COM3:115200`.
-3. `src/services/TauriBridge.ts` calls the Rust `connect` command.
-4. `src-tauri/src/lib.rs` forwards the command to the managed `MavLinkState`.
-5. `MavLinkState::connect()` starts a background thread and calls `mavlink::connect::<MavMessage>(&address)`.
-6. `run_recv_loop()` repeatedly drains MAVLink frames with `conn.try_recv()`.
-7. Telemetry messages update a local `TelemetryData` snapshot.
-8. Telemetry and RX count are emitted at about 30 Hz when data changed.
-9. If MAVLink Inspector is active, raw decoded messages are batched and emitted as `mavlink-messages` roughly every 16 ms.
-10. React event listeners update Zustand and component-local state.
-
 ## Project Layout
 
 ```
 uav-gcs/
 ├── src/
-│   ├── App.tsx
+│   ├── App.tsx                          # Main UI shell, header, sidebar, map, overlays
 │   ├── App.css
-│   ├── index.css
-│   ├── main.tsx
+│   ├── index.css                        # Tailwind directives
+│   ├── main.tsx                         # React entry point
 │   ├── components/
-│   │   ├── HudView.tsx
-│   │   └── MavlinkInspector.tsx
+│   │   ├── HudView.tsx                  # Artificial horizon HUD
+│   │   ├── MavlinkInspector.tsx         # MAVLink message inspector overlay
+│   │   └── BootloaderDialog.tsx         # PX4 firmware flash overlay
 │   ├── services/
-│   │   └── TauriBridge.ts
+│   │   └── TauriBridge.ts               # Tauri invoke/listen wrappers + shared types
 │   └── store/
-│       └── useUavStore.ts
+│       └── useUavStore.ts               # Zustand store (telemetry + connection status)
 ├── src-tauri/
 │   ├── Cargo.toml
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
 │   └── src/
-│       ├── main.rs
-│       ├── lib.rs
-│       ├── mavlink_service.rs
-│       └── telemetry.rs
+│       ├── main.rs                      # Binary entry point
+│       ├── lib.rs                       # Tauri commands + state registration
+│       ├── mavlink_service.rs           # MAVLink connection, recv loop, commands
+│       ├── telemetry.rs                 # Shared event payload structs
+│       └── bootloader.rs                # PX4 bootloader protocol implementation
 ├── test/
-│   ├── mock_drone_tcp.py
-│   ├── mock_drone.py
-│   └── test_websocket.py
+│   └── mock_drone_tcp.py                # TCP MAVLink simulator (20 Hz)
 ├── package.json
 ├── vite.config.ts
 ├── tailwind.config.js
@@ -127,39 +98,36 @@ uav-gcs/
 
 ### `src/App.tsx`
 
-Main application shell. It is responsible for:
+Main application shell. Layout: full-screen flex column with header, then horizontal split (sidebar + map).
 
-- Registering Tauri event listeners on mount.
-- Updating the Zustand store from backend telemetry/status events.
-- Managing the visible log panel.
-- Showing connection errors.
-- Listing serial ports.
-- Keeping serial port selection separate from connecting.
-- Keeping baud-rate selection separate from port selection.
-- Creating serial connection addresses.
-- Creating the default TCP simulator connection address.
-- Showing and hiding the MAVLink Inspector overlay.
+**Header (left to right):**
+- Logo: "WEB GCS v1.0" with Navigation icon
+- Connection block: status dot + status text + RX KB; when DISCONNECTED shows USB picker dropdown (serial port list + port/baud inputs + Connect) and TCP/UDP button (`tcpout:localhost:8080`); when CONNECTED shows Disconnect button
+- MAVLink button (Activity icon): opens MavlinkInspector overlay, calls `setInspectorActive(true)`
+- FLASH button (Upload icon, amber): opens BootloaderDialog overlay
+- GPS SATS and Battery% indicators
 
-Important UI behavior:
+**Left sidebar (w-80):**
+- HudView component
+- COMMAND panel: ARM/DISARM toggle (red when armed) + RTL button; flight mode display at bottom; hidden scrollbar via `[&::-webkit-scrollbar]:hidden`
+- LOG panel: last 100 log messages, clearable; hidden scrollbar
 
-- Clicking the USB button only opens the serial picker. It does not connect immediately.
-- Clicking a listed COM/tty device only selects that device. It does not connect immediately.
-- The Connect button builds `serial:${port}:${baud}`.
-- The TCP/UDP button currently connects to `tcpout:localhost:8080`.
-- The MAVLink button opens an in-window Inspector overlay and calls `setInspectorActive(true)`.
-- Closing the Inspector calls `setInspectorActive(false)`.
+**Right area:** Leaflet MapContainer centered on Chengdu (30.6586, 104.0648), zoom 15, with Gaode Street / Esri Satellite / Hybrid layers via LayersControl.
 
-Default baud-rate suggestions:
+**Overlays (conditionally rendered):**
+- Error toast: absolute top-center, z-[9999], auto-dismiss 5s
+- MavlinkInspector: shown when `showInspector` is true
+- BootloaderDialog: shown when `showBootloaderDialog` is true
 
-```ts
-const COMMON_BAUD_RATES = ['57600', '115200', '921600', '38400', '9600'];
-```
+Common baud rates: `['57600', '115200', '921600', '38400', '9600']`
 
 ### `src/services/TauriBridge.ts`
 
 Thin IPC wrapper around Tauri `invoke()` and `listen()`.
 
-Commands:
+**Types:** `ConnStatus`, `TelemetryData`, `MavlinkMessageEvent`, `SerialPortInfo`, `FlashProgress`, `BootloaderFound`
+
+**Commands:**
 
 | Function | Rust command | Purpose |
 | --- | --- | --- |
@@ -167,9 +135,13 @@ Commands:
 | `disconnect()` | `disconnect` | Stop current connection |
 | `sendCommand(command)` | `send_command` | Send `arm`, `disarm`, or `rtl` |
 | `listSerialPorts()` | `list_serial_ports` | Enumerate available serial ports |
-| `setInspectorActive(active)` | `set_inspector_active` | Enable/disable backend Inspector event batching |
+| `setInspectorActive(active)` | `set_inspector_active` | Enable/disable backend Inspector batching |
+| `startBootloaderDetection()` | `start_bootloader_detection` | Start background bootloader scan |
+| `stopBootloaderDetection()` | `stop_bootloader_detection` | Stop bootloader scan |
+| `flashBootloaderFirmware(port, path)` | `flash_bootloader_firmware` | Flash firmware to detected device |
+| `cancelBootloaderFlash()` | `cancel_bootloader_flash` | Cancel in-progress flash |
 
-Events:
+**Events:**
 
 | Function | Event name | Payload |
 | --- | --- | --- |
@@ -179,174 +151,104 @@ Events:
 | `onBytesReceived()` | `bytes-received` | number |
 | `onError()` | `conn-error` | string |
 | `onLogMsg()` | `log-msg` | string |
+| `onFlashProgress()` | `flash-progress` | `{ stage, percent, message }` |
+| `onBootloaderFound()` | `bootloader-found` | `{ port, blRev, boardId, boardRev, flashSize }` |
 
 ### `src/store/useUavStore.ts`
 
-Zustand state for the main UI:
+Zustand store with: `connStatus`, `connType`, `bytesReceived`, `telemetry` (roll, pitch, yaw, alt, battery, flightMode, isArmed, gpsCount).
 
-- connection status
-- connection type
-- RX byte counter
-- roll, pitch, yaw
-- altitude
-- battery
-- flight mode
-- armed state
-- GPS satellite count
-
-The store intentionally remains simple. MAVLink Inspector state is not stored here because the Inspector receives high-rate message batches and manages its own optimized local state.
+Actions: `setConnectionStatus`, `setBytesReceived`, `updateTelemetry`, `toggleArmed`.
 
 ### `src/components/HudView.tsx`
 
-Artificial horizon / attitude HUD. It renders roll and pitch from the Zustand telemetry state.
-
-The horizon center is calibrated so that when pitch is `0`, the sky/ground boundary appears in the middle of the HUD. Pitch translation is controlled by:
-
-```ts
-const PITCH_PX_PER_DEGREE = 2;
-```
+Artificial horizon HUD. Reads `roll`, `pitch`, `alt` from Zustand. Circular view with rotating+translating ground plane. Pitch translation: `PITCH_PX_PER_DEGREE = 2`. Shows numeric PITCH, ROLL (degrees), ALT (m).
 
 ### `src/components/MavlinkInspector.tsx`
 
-Real-time MAVLink message viewer. It is shown as a full-screen overlay inside the main Tauri window, not as a separate native window.
+Real-time MAVLink message viewer overlay (z-[9999]). Uses `requestAnimationFrame` for UI updates.
 
-Responsibilities:
+Key constants: `RATE_WINDOW_MS = 5000`, `MAX_TIMESTAMPS = 5000`, `RATE_DECAY_REFRESH_MS = 250`.
 
-- Listen to `mavlink-messages` batches.
-- Group messages by `messageId:systemId:componentId`.
-- Sort groups alphabetically by message name, then system id, component id, and message id.
-- Track count and approximate message rate.
-- Show latest payload for the selected group.
-- Support pause/resume.
-- Support clearing captured messages.
-- Support search by name, id, system id, or component id.
-- Use fixed table columns to prevent column jitter while values update.
-- Use a draggable vertical divider between message list and detail pane.
-- Wrap long field values such as bitmasks in the detail pane.
+Features: message list table (sorted by name→sys→comp→id) with columns Message/ID/Sys/Comp/Count/Hz/Last; search filter; pause/resume; clear; draggable vertical divider; payload detail pane with parsed key-value lines; close button (X).
 
-Performance details:
+### `src/components/BootloaderDialog.tsx`
 
-```ts
-const RATE_WINDOW_MS = 5000;
-const MAX_TIMESTAMPS = 5000;
-const RATE_DECAY_REFRESH_MS = 250;
-```
+PX4 firmware flash overlay (z-[9999]). Auto-detection on mount via `startBootloaderDetection()`.
 
-The Inspector keeps hot data in refs (`rowsRef`, `totalRef`, etc.) and only pushes React state updates through a `requestAnimationFrame` loop. This avoids re-rendering once per received MAVLink frame.
+Features: device info display (port, BL rev, board ID, flash size); firmware .bin file picker via `@tauri-apps/plugin-dialog`; Start Flash button (disabled until device+file ready); Cancel during flash; progress bar with indeterminate pulse animation during erase stage; "Flash Another" + "Close" buttons after completion; auto-scrolling log panel.
 
 ## Backend Files
 
 ### `src-tauri/src/lib.rs`
 
-Tauri application setup, command registration, and serial-port listing.
+Tauri app builder. Manages `MavLinkState` and `BootloaderState`. Registers `tauri-plugin-log` (debug) and `tauri-plugin-dialog`. Exposes 10 commands: `connect`, `disconnect`, `send_command`, `list_serial_ports`, `set_inspector_active`, `open_mavlink_inspector`, `start_bootloader_detection`, `stop_bootloader_detection`, `flash_bootloader_firmware`, `cancel_bootloader_flash`.
 
-Registered commands:
-
-| Command | Purpose |
-| --- | --- |
-| `connect` | Start a MAVLink connection |
-| `disconnect` | Stop the current MAVLink connection |
-| `send_command` | Send arm/disarm/RTL |
-| `list_serial_ports` | Return available serial ports |
-| `open_mavlink_inspector` | Legacy/simple command that marks Inspector active |
-| `set_inspector_active` | Toggle backend Inspector batching |
-
-Serial port labeling:
-
-- USB ports show product or manufacturer when available.
-- VID/PID are shown in readable hex.
-- USB serial number is included when available.
-- Bluetooth, PCI, and unknown serial ports get fallback labels.
+Serial port labeling: USB ports show product/manufacturer, VID/PID in hex, serial number. Bluetooth/PCI/Unknown get fallback labels.
 
 ### `src-tauri/src/telemetry.rs`
 
-Shared serializable event payloads:
+Shared serializable event payloads (all `#[serde(rename_all = "camelCase")]`):
 
-- `TelemetryData`
-- `ConnStatus`
-- `MavlinkMessageEvent`
-
-These use camelCase serialization for frontend compatibility.
+- `TelemetryData`: roll, pitch, yaw, alt, battery, flightMode, isArmed, gpsCount
+- `ConnStatus`: status ("DISCONNECTED"|"CONNECTING"|"CONNECTED"), connType
+- `MavlinkMessageEvent`: sequence, timestampMs (u64), name, messageId, systemId, componentId, packetSequence, payload
 
 ### `src-tauri/src/mavlink_service.rs`
 
-Core MAVLink service. This file owns:
+Core MAVLink service.
 
-- Connection lifecycle.
-- Background receive thread.
-- MAVLink message parsing.
-- Tauri event emission.
-- Outgoing MAVLink command sending.
-- Inspector event batching.
-- Disconnect handling.
+**Constants:** `INSPECTOR_BATCH_INTERVAL = 16ms`, `INSPECTOR_MAX_BATCH_SIZE = 512`, `INSPECTOR_MAX_PAYLOAD_LEN = 2048`.
 
-Important constants:
+**`MavLinkState` fields:** `command_tx` (mpsc channel), `telemetry` (Arc<Mutex<>>), `running` (AtomicBool), `bytes_received`, `conn_type`, `inspector_active` (AtomicBool).
 
-```rust
-const INSPECTOR_BATCH_INTERVAL: Duration = Duration::from_millis(16);
-const INSPECTOR_MAX_BATCH_SIZE: usize = 512;
-const INSPECTOR_MAX_PAYLOAD_LEN: usize = 2048;
-```
+**Connection:** `connect()` spawns a background thread → `mavlink::connect::<MavMessage>(&address)` → `run_recv_loop()`.
 
-`MavLinkState` fields:
+**Recv loop:** Drains up to 256 frames per iteration via `conn.try_recv()`. Processes commands (ArmDisarm/Rtl/SetMode/Disconnect) first each cycle. Emits telemetry at ~30 Hz (33ms), bytes-received at same rate. Inspector messages batched every 16ms or 512 messages. Debug RX log at 1 Hz. Freezes 5s warning. Sleeps 1ms busy / 5ms idle.
 
-| Field | Role |
-| --- | --- |
-| `command_tx` | Channel for UI commands into receive thread |
-| `telemetry` | Last telemetry snapshot |
-| `running` | Atomic connection loop flag |
-| `bytes_received` | Estimated RX byte counter |
-| `conn_type` | `SERIAL`, `NETWORK`, or empty |
-| `inspector_active` | Enables/disables high-rate Inspector event output |
+**MAVLink receive:** `conn.set_allow_recv_any_version(true)` accepts both v1 and v2.
 
-Receive loop behavior:
+**`ServiceCommand` enum:** `ArmDisarm(bool)`, `Rtl`, `SetMode(String)`, `Disconnect`.
 
-- Commands are processed first so high-rate telemetry does not delay user actions.
-- Up to 256 frames are drained per loop iteration to avoid lag during busy MAVLink streams.
-- Parse errors are logged but do not stop the connection.
-- Common non-fatal IO states (`WouldBlock`, `TimedOut`, `UnexpectedEof`) are treated as no-data conditions.
-- Telemetry and bytes are emitted at roughly 30 Hz when changed.
-- Inspector messages are emitted in batches at about 60 Hz while Inspector is active.
-- If no MAVLink frame is received for 5 seconds, a log message is emitted.
-- The loop sleeps 1 ms after receiving data and 5 ms when idle.
+**`format_payload()`:** Debug-formats messages, truncates at 2048 bytes.
 
-MAVLink receive support:
+### `src-tauri/src/bootloader.rs`
 
-```rust
-conn.set_allow_recv_any_version(true);
-```
+PX4/QGC bootloader protocol implementation.
 
-This allows the backend to receive both MAVLink v1 and MAVLink v2 frames.
+**Protocol constants:** `PROTO_INSYNC`(0x12), `PROTO_OK`(0x10), `PROTO_EOC`(0x20), `PROTO_GET_SYNC`(0x21), `PROTO_GET_DEVICE`(0x22), `PROTO_CHIP_ERASE`(0x23), `PROTO_PROG_MULTI`(0x27), `PROTO_GET_CRC`(0x29), `PROTO_BOOT`(0x30). Max chunk: `PROG_MULTI_MAX = 64` bytes.
+
+**CRC32:** Custom PX4 algorithm (polynomial 0xEDB88320, init state 0). Table cached via `OnceLock`. Functions: `px4_crc32_update()`, `px4_crc32_fill_ff()`.
+
+**Structures:** `FlashProgress` (stage/percent/message), `BootloaderFound` (port/blRev/boardId/boardRev/flashSize), `BootloaderError` (Io/Protocol/CrcMismatch/Cancelled), `FlashFlags` (expectedBoardId).
+
+**Detection loop (`detection_loop`):** Background thread, polls `find_candidate_ports()` every 50ms. For each candidate port: opens at 115200 baud, tries `PROTO_GET_SYNC` (4 retries, 250ms timeout). On success: reads device info, emits `bootloader-found`, exits.
+
+**Flash flow (`flash_firmware`):** Open port → sync (8 retries) → read device info (bl_rev, board_id, board_rev, flash_size) → validate firmware size → chip erase (20s + 4s/MB over 2MB timeout) → program in 64-byte chunks (emit progress every 10%) → CRC verify → boot. Cancel flag checked between chunks.
+
+**Port detection (`find_candidate_ports`):** Filters `serialport::available_ports()` for USB/ACM/PX4/Pixhawk/STM devices, excludes Bluetooth.
 
 ## MAVLink Telemetry Mapping
 
 | MAVLink message | UI field |
 | --- | --- |
-| `ATTITUDE` | roll, pitch, yaw in degrees |
-| `GLOBAL_POSITION_INT` | relative altitude in meters |
+| `ATTITUDE` | roll, pitch, yaw (degrees) |
+| `GLOBAL_POSITION_INT` | relative altitude (meters) |
 | `SYS_STATUS` | battery remaining percent |
 | `GPS_RAW_INT` | visible satellite count |
-| `HEARTBEAT` | armed state and raw/custom flight mode string |
-
-The app ignores other message types for the main telemetry UI, but the Inspector can still display them when active.
+| `HEARTBEAT` | armed state (MavModeFlag) and custom_mode debug string |
 
 ## MAVLink Commands
 
-The UI currently sends these commands:
-
 | UI action | Rust command | MAVLink output |
 | --- | --- | --- |
-| Arm | `arm` | `COMMAND_LONG / MAV_CMD_COMPONENT_ARM_DISARM`, `param1=1` |
-| Disarm | `disarm` | `COMMAND_LONG / MAV_CMD_COMPONENT_ARM_DISARM`, `param1=0` |
+| Arm | `arm` | `COMMAND_LONG / MAV_CMD_COMPONENT_ARM_DISARM`, param1=1 |
+| Disarm | `disarm` | `COMMAND_LONG / MAV_CMD_COMPONENT_ARM_DISARM`, param1=0 |
 | RTL | `rtl` | `COMMAND_LONG / MAV_CMD_NAV_RETURN_TO_LAUNCH` |
 
-Commands are sent through an `mpsc` channel into the receive thread and then written through the active MAVLink connection.
+Commands sent through `mpsc` channel into recv thread, then written through active MAVLink connection.
 
 ## Connection Addresses
-
-The backend accepts MAVLink address strings supported by the `mavlink` crate.
-
-Common examples:
 
 | Transport | Example |
 | --- | --- |
@@ -357,152 +259,31 @@ Common examples:
 | TCP server | `tcpin:0.0.0.0:14550` |
 | UDP input | `udpin:0.0.0.0:14550` |
 
-Notes for PX4 USB:
-
-- PX4 direct USB usually appears as a USB CDC ACM device, for example `COMx` on Windows or `/dev/ttyACM0` on Linux.
-- For direct PX4 USB, `115200` is a reasonable UI baud-rate choice. Many USB CDC implementations ignore the baud value internally, but the serial API still requires one.
-- For telemetry radio or TELEM/UART ports, use the baud rate configured on the flight controller port.
-
-## MAVLink Inspector Design
-
-The Inspector is intentionally an overlay inside the main window. An earlier separate-window approach was avoided because it was unstable on Windows in this app: creating a second WebView could make the UI appear blank or unresponsive. The current design keeps a single WebView, which avoids multi-window event routing and WebView lifecycle issues.
-
-The overlay still supports simultaneous use with the main app in the practical sense that it does not stop the backend connection or telemetry stream. Closing it returns to the main UI immediately. If true multi-window support is needed later, treat it as a separate feature with Windows-specific testing.
-
-Backend behavior while Inspector is closed:
-
-- `inspector_active` is false.
-- The receive loop continues to parse telemetry.
-- It does not format and emit every decoded message as Inspector data.
-
-Backend behavior while Inspector is open:
-
-- `inspector_active` is true.
-- Each decoded MAVLink frame is converted to `MavlinkMessageEvent`.
-- Payload text is generated with `format!("{:#?}", msg)`.
-- Payload text is truncated at a valid UTF-8 boundary after 2048 bytes.
-- Events are batched to reduce IPC overhead.
-
-Frontend Inspector behavior:
-
-- Message groups are sorted by name, not latest received time.
-- Table columns use `table-fixed` and explicit column widths to avoid horizontal movement while counts/rates change.
-- The right detail pane can be resized with the vertical divider.
-- Long raw values and bitmasks wrap inside the pane.
-- One payload field is rendered per row for readability.
-
 ## Development
-
-Install dependencies:
 
 ```bash
 npm install
+npm run dev              # Frontend only
+npm run tauri dev        # Full Tauri app
+npm run build            # Frontend build
+npm run tauri build      # Desktop app build
+npm run lint             # ESLint
+npm run typecheck        # TypeScript type check
+python3 test/mock_drone_tcp.py  # TCP MAVLink simulator (20 Hz)
 ```
 
-Run frontend only:
-
-```bash
-npm run dev
-```
-
-Run full Tauri app:
-
-```bash
-npm run tauri dev
-```
-
-Run the TCP simulator:
-
-```bash
-python3 test/mock_drone_tcp.py
-```
-
-Then connect with the TCP/UDP button, which uses:
-
-```text
-tcpout:localhost:8080
-```
-
-Build frontend:
-
-```bash
-npm run build
-```
-
-Build desktop app for the current platform:
-
-```bash
-npm run tauri build
-```
-
-Lint:
-
-```bash
-npm run lint
-```
-
-Type check:
-
-```bash
-npm run typecheck
-```
-
-At the time of writing, `npm run typecheck` has known React-Leaflet type errors even though the Vite build succeeds.
-
-## Test And Simulator Files
-
-| File | Purpose |
-| --- | --- |
-| `test/mock_drone_tcp.py` | Current raw TCP MAVLink simulator |
-| `test/mock_drone.py` | Deprecated WebSocket simulator |
-| `test/test_websocket.py` | Older WebSocket test helper |
-
-Use `mock_drone_tcp.py` for current development.
-
-## Tauri Configuration
-
-Important files:
-
-| File | Purpose |
-| --- | --- |
-| `src-tauri/tauri.conf.json` | Tauri app, window, build, and bundle config |
-| `src-tauri/capabilities/default.json` | IPC/event permissions |
-| `src-tauri/Cargo.toml` | Rust dependencies and Tauri build config |
-| `src-tauri/build.rs` | Tauri build script |
-
-`tauri.conf.json` currently defines the main window as 1400 x 900 and uses:
-
-- `beforeDevCommand`: `npm run dev`
-- `beforeBuildCommand`: `npm run build`
-- `devUrl`: `http://localhost:5173`
-
-`src-tauri/capabilities/default.json` still includes a `mavlink-inspector` window entry from the older separate-window approach. The current Inspector is an in-window overlay, so that entry is harmless but stale.
-
-## Git And Generated Files
-
-- `src-tauri/target/` is ignored and should not be committed.
-- `node_modules/` is ignored and should not be committed.
-- `.spec-workflow/` is currently untracked local workflow data.
-- Avoid committing generated build output.
-
-## Working On This Codebase
-
-When making changes, keep these boundaries:
-
-- Put MAVLink transport/parsing/sending logic in Rust, not React.
-- Keep frontend IPC access inside `TauriBridge.ts`.
-- Keep main UI state in Zustand only when it is shared by the main screen.
-- Keep high-rate Inspector data out of Zustand.
-- Prefer batching and throttling for high-rate telemetry or Inspector updates.
-- Keep serial connection selection as a two-step interaction: select settings, then connect.
-- Test Windows behavior carefully before reintroducing a second native window.
-
-Useful verification commands:
-
+Verification commands:
 ```bash
 npm run build
 npx eslint src/components/MavlinkInspector.tsx
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-`cargo check` may take time on a fresh machine because Rust dependencies need to build.
+## Tauri Configuration
+
+| File | Purpose |
+| --- | --- |
+| `src-tauri/tauri.conf.json` | Main window 1400x900, devUrl `http://localhost:5173`, bundle config |
+| `src-tauri/capabilities/default.json` | Permissions: core:default, core:event:default, dialog:default, dialog:allow-open |
+| `src-tauri/Cargo.toml` | Rust deps (tauri 2.11, mavlink 0.18, serialport 4.9, tauri-plugin-dialog 2) |
+| `package.json` | npm deps (@tauri-apps/api 2.11, @tauri-apps/plugin-dialog 2.7, react 19, zustand 5) |
