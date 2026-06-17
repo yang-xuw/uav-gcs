@@ -417,19 +417,19 @@ export default function MavlinkInspector({ onClose }: { onClose?: () => void }) 
                   line.label ? (
                     <div
                       key={`${line.label}-${index}`}
-                      className="grid grid-cols-[minmax(8rem,42%)_1fr] border-b border-slate-800 last:border-b-0"
+                      className="grid grid-cols-[minmax(7rem,36%)_minmax(0,1fr)] border-b border-slate-800 last:border-b-0"
                     >
-                      <div className="min-w-0 px-2 py-1 text-slate-500 bg-slate-900/70 truncate">
+                      <div className="min-w-0 px-2 py-1 text-slate-500 bg-slate-900/70 break-words whitespace-normal">
                         {line.label}
                       </div>
-                      <div className="min-w-0 px-2 py-1 text-slate-200 break-all">
+                      <div className="min-w-0 px-2 py-1 text-slate-200 break-words [overflow-wrap:anywhere] whitespace-normal">
                         {line.value || '-'}
                       </div>
                     </div>
                   ) : (
                     <div
                       key={`${line.value}-${index}`}
-                      className="px-2 py-1 border-b border-slate-800 last:border-b-0 bg-slate-900 text-cyan-300 truncate"
+                      className="px-2 py-1 border-b border-slate-800 last:border-b-0 bg-slate-900 text-cyan-300 break-words [overflow-wrap:anywhere] whitespace-normal"
                     >
                       {line.value}
                     </div>
