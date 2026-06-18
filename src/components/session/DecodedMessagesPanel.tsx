@@ -151,7 +151,7 @@ export default function DecodedMessagesPanel({ sessionId }: Props) {
   // --- Render ---
 
   const isLive = status === 'connected' || status === 'ready';
-  const unsupported = caps !== null && !caps.decodedView;
+  const unsupported = caps === null || !caps.decodedView;
 
   const renderContent = () => {
     if (unsupported) {
