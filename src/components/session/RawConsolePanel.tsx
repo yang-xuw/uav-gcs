@@ -68,6 +68,7 @@ export default function RawConsolePanel({ sessionId }: Props) {
   const [paused, setPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const [direction, setDirection] = useState<'all' | 'rx' | 'tx'>('all');
+  // Snapshot stores the *unfiltered* list so filter/direction can still apply while paused.
   const [snapshot, setSnapshot] = useState<RawFrameEvent[] | null>(null);
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -80,10 +81,10 @@ export default function RawConsolePanel({ sessionId }: Props) {
     setSnapshot(null);
   }, [sessionId]);
 
-  // Pause snapshot.
+  // Pause: capture unfiltered snapshot. Resume: discard.
   useEffect(() => {
     if (paused && snapshot === null) {
-      setSnapshot(filtered);
+      setSnapshot(rawFrames);
     }
     if (!paused && snapshot !== null) {
       setSnapshot(null);
@@ -98,12 +99,12 @@ export default function RawConsolePanel({ sessionId }: Props) {
     }
   });
 
-  const filtered = useMemo(() => {
-    if (direction === 'all') return rawFrames;
-    return rawFrames.filter((f) => f.direction === direction);
-  }, [rawFrames, direction]);
+  const source = snapshot ?? rawFrames;
 
-  const rendered = snapshot ?? filtered;
+  const filtered = useMemo(() => {
+    if (direction === 'all') return source;
+    return source.filter((f) => f.direction === direction);
+  }, [source, direction]);
 
   const handlePause = () => {
     if (paused) {
@@ -115,7 +116,9 @@ export default function RawConsolePanel({ sessionId }: Props) {
 
   const handleClear = () => {
     clearRawFrames(sessionId);
-    setSnapshot(null);
+    if (paused) {
+      setSnapshot([]);
+    }
   };
 
   const isLive = status === 'connected' || status === 'ready';
@@ -173,14 +176,14 @@ export default function RawConsolePanel({ sessionId }: Props) {
 
       {/* List */}
       <div ref={listRef} className="flex-1 overflow-auto p-2 [&::-webkit-scrollbar]:hidden">
-        {rendered.length === 0 ? (
+        {filtered.length === 0 ? (
           <div className="flex items-center justify-center h-full text-xs text-slate-600">
             {isLive ? 'No traffic observed yet.' : 'Connect to observe traffic.'}
           </div>
         ) : (
           <div className="inline-block min-w-full">
-            {rendered.map((f) => (
-              <RawFrameRow key={f.frameId} frame={f} />
+            {filtered.map((f) => (
+              <RawFrameRow key={`${f.frameId}-${f.timestampMs}`} frame={f} />
             ))}
           </div>
         )}

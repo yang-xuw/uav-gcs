@@ -45,7 +45,7 @@ export default function SessionLogPanel({ sessionId }: Props) {
     setSnapshot(null);
   }, [sessionId]);
 
-  // Pause snapshot.
+  // Pause: capture snapshot. Resume: discard.
   useEffect(() => {
     if (paused && snapshot === null) {
       setSnapshot(logs);
@@ -70,14 +70,16 @@ export default function SessionLogPanel({ sessionId }: Props) {
 
   const handleClear = () => {
     clearLogs(sessionId);
-    setSnapshot(null);
+    if (paused) {
+      setSnapshot([]);
+    }
   };
 
   return (
     <div className="flex flex-col h-full bg-slate-950">
       {/* Toolbar */}
       <div className="flex items-center gap-3 px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs">
-        <span className="text-slate-500 tabular-nums">{logs.length} entries</span>
+        <span className="text-slate-500 tabular-nums">{rendered.length} entries</span>
 
         <div className="flex-1" />
 
