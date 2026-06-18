@@ -3,15 +3,15 @@ import { disconnectSession, connectSession } from '../../services/SessionBridge'
 
 interface Props {
   sessionId: string;
+  onEdit?: () => void;
 }
 
-export default function SessionToolbar({ sessionId }: Props) {
+export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const status = useSessionStore(selectActiveStatus);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
 
   const isConnected = status === 'connected' || status === 'ready';
   const isConnecting = status === 'connecting' || status === 'loading';
-  const isDisconnecting = status === 'disconnecting';
 
   const handleConnect = async () => {
     try {
@@ -53,7 +53,7 @@ export default function SessionToolbar({ sessionId }: Props) {
             ? 'bg-emerald-900/40 text-emerald-400'
             : isConnecting
               ? 'bg-amber-900/40 text-amber-400'
-              : isDisconnecting
+              : status === 'disconnecting'
                 ? 'bg-orange-900/40 text-orange-400'
                 : status === 'error'
                   ? 'bg-red-900/40 text-red-400'
@@ -64,6 +64,18 @@ export default function SessionToolbar({ sessionId }: Props) {
       </span>
 
       <div className="flex-1" />
+
+      {/* Edit */}
+      {onEdit && (
+        <button
+          onClick={onEdit}
+          disabled={isConnected}
+          title={isConnected ? 'Disconnect before editing' : 'Edit session'}
+          className="px-2 py-1 text-[10px] text-slate-500 hover:text-emerald-400 disabled:text-slate-700 transition-colors"
+        >
+          Edit
+        </button>
+      )}
 
       {/* Connect / Disconnect */}
       {isConnected ? (
@@ -76,7 +88,7 @@ export default function SessionToolbar({ sessionId }: Props) {
       ) : (
         <button
           onClick={handleConnect}
-          disabled={isConnecting || isDisconnecting}
+          disabled={isConnecting}
           className="px-3 py-1 text-xs bg-emerald-800 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-200 rounded transition-colors"
         >
           {isConnecting ? 'Connecting...' : 'Connect'}

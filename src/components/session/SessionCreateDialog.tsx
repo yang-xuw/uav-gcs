@@ -1,11 +1,16 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
-import type { ParserConfig, SessionConfig, TransportConfig } from '../../services/SessionBridge';
+import {
+  createSession,
+  updateSession,
+  type ParserConfig,
+  type SessionConfig,
+  type TransportConfig,
+} from '../../services/SessionBridge';
 
-interface Props {
-  open: boolean;
-  onClose: () => void;
-}
+// ---------------------------------------------------------------------------
+// Transport kind registry
+// ---------------------------------------------------------------------------
 
 const TRANSPORT_KINDS: Array<{ id: TransportConfig['kind']; label: string }> = [
   { id: 'serial', label: 'Serial' },
@@ -13,9 +18,42 @@ const TRANSPORT_KINDS: Array<{ id: TransportConfig['kind']; label: string }> = [
   { id: 'udp', label: 'UDP' },
 ];
 
-export default function SessionCreateDialog({ open, onClose }: Props) {
+// ---------------------------------------------------------------------------
+// Parser config builder (structural, not type-cast)
+// ---------------------------------------------------------------------------
+
+function buildParserConfig(id: string): ParserConfig {
+  switch (id) {
+    case 'raw':
+      return { id: 'raw' };
+    case 'mavlink':
+      return { id: 'mavlink' };
+    // Future: case 'hlog': return { id: 'hlog' };
+    default:
+      return { id };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Props
+// ---------------------------------------------------------------------------
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  /** If provided, dialog operates in edit mode for this session id. */
+  editSessionId?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+
+export default function SessionCreateDialog({ open, onClose, editSessionId }: Props) {
   const parserDescriptors = useSessionStore((s) => s.parserDescriptors);
+  const sessionsById = useSessionStore((s) => s.sessionsById);
   const addSession = useSessionStore((s) => s.addSession);
+  const replaceSession = useSessionStore((s) => s.replaceSession);
 
   const [name, setName] = useState('');
   const [transportKind, setTransportKind] = useState<TransportConfig['kind']>('serial');
@@ -26,53 +64,93 @@ export default function SessionCreateDialog({ open, onClose }: Props) {
   const [udpLocalHost, setUdpLocalHost] = useState('0.0.0.0');
   const [udpLocalPort, setUdpLocalPort] = useState('14550');
   const [parserId, setParserId] = useState('mavlink');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const isEdit = !!editSessionId;
+
+  // Prefill on edit.
+  useEffect(() => {
+    if (!open) return;
+    if (!editSessionId) {
+      // Reset for create.
+      setName('');
+      setTransportKind('serial');
+      setSerialPort('');
+      setSerialBaud('115200');
+      setTcpHost('');
+      setTcpPort('5760');
+      setUdpLocalHost('0.0.0.0');
+      setUdpLocalPort('14550');
+      setParserId('mavlink');
+      setError(null);
+      return;
+    }
+    const cfg = sessionsById[editSessionId];
+    if (!cfg) return;
+    setName(cfg.name);
+    setTransportKind(cfg.transport.kind);
+    if (cfg.transport.kind === 'serial') {
+      setSerialPort(cfg.transport.port);
+      setSerialBaud(String(cfg.transport.baudRate));
+    } else if (cfg.transport.kind === 'tcp-client') {
+      setTcpHost(cfg.transport.host);
+      setTcpPort(String(cfg.transport.port));
+    } else if (cfg.transport.kind === 'udp') {
+      setUdpLocalHost(cfg.transport.localHost);
+      setUdpLocalPort(String(cfg.transport.localPort));
+    }
+    setParserId(cfg.parser.id);
+    setError(null);
+  }, [open, editSessionId, sessionsById]);
 
   if (!open) return null;
 
-  const handleCreate = () => {
-    if (!name.trim()) return;
-
-    let transport: TransportConfig;
+  const buildTransport = (): TransportConfig | null => {
     switch (transportKind) {
       case 'serial':
-        transport = {
-          kind: 'serial',
-          port: serialPort || '/dev/ttyACM0',
-          baudRate: parseInt(serialBaud, 10) || 115200,
-        };
-        break;
+        return { kind: 'serial', port: serialPort || '/dev/ttyACM0', baudRate: parseInt(serialBaud, 10) || 115200 };
       case 'tcp-client':
-        transport = {
-          kind: 'tcp-client',
-          host: tcpHost || 'localhost',
-          port: parseInt(tcpPort, 10) || 5760,
-        };
-        break;
+        return { kind: 'tcp-client', host: tcpHost || 'localhost', port: parseInt(tcpPort, 10) || 5760 };
       case 'udp':
-        transport = {
-          kind: 'udp',
-          localHost: udpLocalHost || '0.0.0.0',
-          localPort: parseInt(udpLocalPort, 10) || 14550,
-        };
-        break;
+        return { kind: 'udp', localHost: udpLocalHost || '0.0.0.0', localPort: parseInt(udpLocalPort, 10) || 14550 };
       default:
-        return;
+        return null;
     }
+  };
 
-    const parser: ParserConfig = { id: parserId } as ParserConfig;
+  const handleSubmit = async () => {
+    if (!name.trim()) return;
+
+    const transport = buildTransport();
+    if (!transport) return;
+
+    const parser = buildParserConfig(parserId);
 
     const config: SessionConfig = {
-      id: crypto.randomUUID(),
+      id: editSessionId ?? crypto.randomUUID(),
       name: name.trim(),
       transport,
       parser,
     };
 
-    addSession(config);
-    onClose();
+    setSaving(true);
+    setError(null);
 
-    // Reset form.
-    setName('');
+    try {
+      if (isEdit) {
+        await updateSession(config);
+        replaceSession(config);
+      } else {
+        await createSession(config);
+        addSession(config);
+      }
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleOverlayClick = (e: React.MouseEvent) => {
@@ -85,7 +163,16 @@ export default function SessionCreateDialog({ open, onClose }: Props) {
       onClick={handleOverlayClick}
     >
       <div className="bg-slate-900 border border-slate-700 rounded-lg w-[480px] p-6 shadow-xl">
-        <h2 className="text-sm font-semibold text-slate-200 mb-4">Create Session</h2>
+        <h2 className="text-sm font-semibold text-slate-200 mb-4">
+          {isEdit ? 'Edit Session' : 'Create Session'}
+        </h2>
+
+        {/* Error */}
+        {error && (
+          <div className="mb-4 bg-red-900/40 border border-red-700 rounded px-3 py-2 text-xs text-red-300">
+            {error}
+          </div>
+        )}
 
         {/* Name */}
         <label className="block text-xs text-slate-400 mb-1">Session Name</label>
@@ -96,7 +183,7 @@ export default function SessionCreateDialog({ open, onClose }: Props) {
           placeholder="My Session"
           className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 mb-4 focus:outline-none focus:border-emerald-500"
           autoFocus
-          onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
+          onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
         />
 
         {/* Transport kind */}
@@ -138,9 +225,7 @@ export default function SessionCreateDialog({ open, onClose }: Props) {
                 className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
               >
                 {['57600', '115200', '921600', '38400', '9600'].map((b) => (
-                  <option key={b} value={b}>
-                    {b}
-                  </option>
+                  <option key={b} value={b}>{b}</option>
                 ))}
               </select>
             </div>
@@ -227,11 +312,11 @@ export default function SessionCreateDialog({ open, onClose }: Props) {
             Cancel
           </button>
           <button
-            onClick={handleCreate}
-            disabled={!name.trim()}
+            onClick={handleSubmit}
+            disabled={!name.trim() || saving}
             className="px-4 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-100 rounded transition-colors"
           >
-            Create
+            {saving ? 'Saving...' : isEdit ? 'Update' : 'Create'}
           </button>
         </div>
       </div>

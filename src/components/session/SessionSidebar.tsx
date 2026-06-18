@@ -1,17 +1,25 @@
-import type { SessionConfig } from '../../services/SessionBridge';
+import { useState } from 'react';
+import {
+  disconnectSession,
+  removeSession,
+  type SessionConfig,
+} from '../../services/SessionBridge';
 import { useSessionStore } from '../../store/useSessionStore';
 
 interface Props {
   onCreate: () => void;
+  onEdit: (sessionId: string) => void;
 }
 
-export default function SessionSidebar({ onCreate }: Props) {
+export default function SessionSidebar({ onCreate, onEdit }: Props) {
   const sessionsById = useSessionStore((s) => s.sessionsById);
   const sessionOrder = useSessionStore((s) => s.sessionOrder);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const sessionStatusById = useSessionStore((s) => s.sessionStatusById);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
   const removeSessionDef = useSessionStore((s) => s.removeSessionDef);
+
+  const [error, setError] = useState<string | null>(null);
 
   const sessions = sessionOrder
     .map((id) => sessionsById[id])
@@ -22,16 +30,21 @@ export default function SessionSidebar({ onCreate }: Props) {
   };
 
   const handleRemove = async (id: string) => {
-    const { disconnectSession } = await import('../../services/SessionBridge');
+    setError(null);
     const status = sessionStatusById[id];
     if (status && status !== 'idle' && status !== 'error') {
       try {
         await disconnectSession(id);
       } catch {
-        // ignore disconnect errors on removal
+        // continue to removal even if disconnect fails
       }
     }
-    removeSessionDef(id);
+    try {
+      await removeSession(id);
+      removeSessionDef(id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const statusColor = (id: string): string => {
@@ -72,6 +85,16 @@ export default function SessionSidebar({ onCreate }: Props) {
         </button>
       </div>
 
+      {/* Error */}
+      {error && (
+        <div className="mx-2 mt-2 bg-red-900/40 border border-red-700 rounded px-2 py-1 text-[10px] text-red-300 flex items-center justify-between">
+          <span className="truncate">{error}</span>
+          <button onClick={() => setError(null)} className="ml-1 text-red-400 hover:text-red-200 shrink-0">
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Session list */}
       <div className="flex-1 overflow-y-auto [&::-webkit-scrollbar]:hidden">
         {sessions.length === 0 ? (
@@ -83,6 +106,9 @@ export default function SessionSidebar({ onCreate }: Props) {
         ) : (
           sessions.map((s) => {
             const isActive = s.id === activeSessionId;
+            const isConnected =
+              sessionStatusById[s.id] === 'connected' ||
+              sessionStatusById[s.id] === 'ready';
             return (
               <div
                 key={s.id}
@@ -102,16 +128,29 @@ export default function SessionSidebar({ onCreate }: Props) {
                   <span>·</span>
                   <span className="uppercase">{s.parser.id}</span>
                 </div>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleRemove(s.id);
-                  }}
-                  className="mt-1 ml-4 text-[10px] text-slate-600 hover:text-red-400 transition-colors"
-                  title="Remove session"
-                >
-                  Remove
-                </button>
+                <div className="mt-1 ml-4 flex gap-3">
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEdit(s.id);
+                    }}
+                    disabled={isConnected}
+                    title={isConnected ? 'Disconnect before editing' : 'Edit session'}
+                    className="text-[10px] text-slate-500 hover:text-emerald-400 disabled:text-slate-700 transition-colors"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemove(s.id);
+                    }}
+                    className="text-[10px] text-slate-600 hover:text-red-400 transition-colors"
+                    title="Remove session"
+                  >
+                    Remove
+                  </button>
+                </div>
               </div>
             );
           })

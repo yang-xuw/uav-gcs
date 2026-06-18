@@ -2,6 +2,10 @@ import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
 
+interface Props {
+  onEditSession?: (sessionId: string) => void;
+}
+
 // --- Placeholder panels (filled in later phases) ---
 
 function PlaceholderPanel({ label }: { label: string }) {
@@ -29,7 +33,7 @@ const TABS: { id: TabId; label: string }[] = [
 
 import { useState } from 'react';
 
-export default function SessionWorkspace() {
+export default function SessionWorkspace({ onEditSession }: Props) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const config = useSessionStore(selectActiveConfig);
   const [activeTab, setActiveTab] = useState<TabId>('raw');
@@ -58,7 +62,10 @@ export default function SessionWorkspace() {
   return (
     <div className="flex flex-col h-full">
       {/* Toolbar */}
-      <SessionToolbar sessionId={activeSessionId} />
+      <SessionToolbar
+        sessionId={activeSessionId}
+        onEdit={onEditSession ? () => onEditSession(activeSessionId) : undefined}
+      />
 
       {/* Tabs */}
       <div className="flex items-center gap-0 bg-slate-950 border-b border-slate-800 px-3">

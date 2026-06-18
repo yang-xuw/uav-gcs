@@ -59,15 +59,22 @@ interface SessionState {
   // Session start timestamps (for X-axis offset)
   sessionStartedAtMsById: Record<string, number>;
 
+  // Workspace error (shared across session shell)
+  workspaceError: string | null;
+
   // --- Actions ---
 
   setParserDescriptors: (descriptors: ParserDescriptor[]) => void;
 
-  // Session CRUD
+  // Session CRUD (call only after backend confirmation)
   addSession: (config: SessionConfig) => void;
   replaceSession: (config: SessionConfig) => void;
   removeSessionDef: (sessionId: string) => void;
   setActiveSession: (sessionId: string | null) => void;
+  setSessionStatusLocally: (sessionId: string, status: SessionStatus) => void;
+
+  // Error handling
+  setWorkspaceError: (msg: string | null) => void;
 
   // Event appliers
   applySessionStatus: (event: SessionStatusEvent) => void;
@@ -156,6 +163,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   channelSamplesBySession: {},
   logsBySession: {},
   sessionStartedAtMsById: {},
+  workspaceError: null,
 
   // --- Parser descriptors ---
 
@@ -204,6 +212,13 @@ export const useSessionStore = create<SessionState>((set) => ({
     }),
 
   setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
+
+  setSessionStatusLocally: (sessionId, status) =>
+    set((s) => ({
+      sessionStatusById: { ...s.sessionStatusById, [sessionId]: status },
+    })),
+
+  setWorkspaceError: (msg) => set({ workspaceError: msg }),
 
   // --- Event appliers ---
 

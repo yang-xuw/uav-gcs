@@ -10,52 +10,62 @@ import {
   listParsers,
 } from './SessionBridge';
 
-let initialized = false;
-
 /**
  * Subscribe once at app level for generic session events.
- * Routes all event payloads into useSessionStore.
+ * Uses a disposal flag to handle race conditions between async listener
+ * registration and React cleanup (StrictMode, remount, etc.).
  */
 export function useSessionEvents() {
   useEffect(() => {
-    // Run only once globally.
-    if (initialized) return;
-    initialized = true;
-
+    let disposed = false;
     const unsubs: (() => void)[] = [];
 
     // Load parser list on startup.
-    listParsers().then((descriptors) => {
-      useSessionStore.getState().setParserDescriptors(descriptors);
-    }).catch(console.error);
+    listParsers()
+      .then((descriptors) => {
+        if (!disposed) {
+          useSessionStore.getState().setParserDescriptors(descriptors);
+        }
+      })
+      .catch(console.error);
 
-    onSessionStatus((event) => {
+    const register = (promise: Promise<() => void>) => {
+      promise.then((unsub) => {
+        if (disposed) {
+          unsub();
+        } else {
+          unsubs.push(unsub);
+        }
+      });
+    };
+
+    register(onSessionStatus((event) => {
       useSessionStore.getState().applySessionStatus(event);
-    }).then((u) => unsubs.push(u));
+    }));
 
-    onSessionRawFrames((events) => {
+    register(onSessionRawFrames((events) => {
       useSessionStore.getState().applyRawFrames(events);
-    }).then((u) => unsubs.push(u));
+    }));
 
-    onSessionDecodedMessages((events) => {
+    register(onSessionDecodedMessages((events) => {
       useSessionStore.getState().applyDecodedMessages(events);
-    }).then((u) => unsubs.push(u));
+    }));
 
-    onSessionChannelDescriptors((events) => {
+    register(onSessionChannelDescriptors((events) => {
       useSessionStore.getState().applyChannelDescriptors(events);
-    }).then((u) => unsubs.push(u));
+    }));
 
-    onSessionChannelSamples((events) => {
+    register(onSessionChannelSamples((events) => {
       useSessionStore.getState().applyChannelSamples(events);
-    }).then((u) => unsubs.push(u));
+    }));
 
-    onSessionLogs((events) => {
+    register(onSessionLogs((events) => {
       useSessionStore.getState().applyLogs(events);
-    }).then((u) => unsubs.push(u));
+    }));
 
     return () => {
+      disposed = true;
       unsubs.forEach((fn) => fn());
-      initialized = false;
     };
   }, []);
 }

@@ -66,6 +66,7 @@ function GroundStationApp() {
   // Phase 2: workspace mode (temporary migration switch)
   const [workspaceMode, setWorkspaceMode] = useState(false);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [editSessionId, setEditSessionId] = useState<string | undefined>(undefined);
 
   // Wire generic session events into useSessionStore.
   useSessionEvents();
@@ -164,16 +165,34 @@ function GroundStationApp() {
 
           <main className="flex-1 flex gap-4 min-h-0">
             <div className="w-56 shrink-0">
-              <SessionSidebar onCreate={() => setShowCreateDialog(true)} />
+              <SessionSidebar
+                onCreate={() => {
+                  setEditSessionId(undefined);
+                  setShowCreateDialog(true);
+                }}
+                onEdit={(id) => {
+                  setEditSessionId(id);
+                  setShowCreateDialog(true);
+                }}
+              />
             </div>
             <section className="flex-1 bg-slate-800 rounded-xl border border-slate-700 overflow-hidden shadow-lg">
-              <SessionWorkspace />
+              <SessionWorkspace
+                onEditSession={(id) => {
+                  setEditSessionId(id);
+                  setShowCreateDialog(true);
+                }}
+              />
             </section>
           </main>
 
           <SessionCreateDialog
             open={showCreateDialog}
-            onClose={() => setShowCreateDialog(false)}
+            onClose={() => {
+              setShowCreateDialog(false);
+              setEditSessionId(undefined);
+            }}
+            editSessionId={editSessionId}
           />
 
           {showBootloaderDialog && (
