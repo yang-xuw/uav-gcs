@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BarChart3, Pause, Play, Plus, Trash2, X } from 'lucide-react';
+import { BarChart3, Move, Pause, Play, Plus, Trash2, X, ZoomIn } from 'lucide-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import {
@@ -16,6 +16,7 @@ interface ChartConfig {
   yAuto: boolean;
   height: number;
   paused: boolean;
+  dragMode: 'pan' | 'zoom';
 }
 
 const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa'];
@@ -58,6 +59,8 @@ function PlotChartPanel({
   const savedXRangeRef = useRef<{ min: number; max: number } | null>(null);
   const savedYRangeRef = useRef<{ min: number; max: number } | null>(null);
   const maxBufRef = useRef(60000);
+  const dragModeRef = useRef(config.dragMode);
+  dragModeRef.current = config.dragMode;
   const fields = config.selectedFields;
 
   // Resize state
@@ -162,11 +165,52 @@ function PlotChartPanel({
       width: w,
       height: h,
       cursor: {
-        drag: { x: true, y: true },
+        drag: { x: config.paused, y: true, setScale: false, dist: 0 },
       },
-      select: { show: false },
+      select: { show: true },
       legend: { show: false },
       focus: { alpha: 0 },
+      hooks: {
+        setSelect: [
+          (u) => {
+            const { left, top, width, height } = u.select;
+            const hasSel = width > 0 || height > 0;
+            if (!hasSel) return;
+
+            const allowX = u.cursor.drag.x && width > 0;
+            const allowY = u.cursor.drag.y && height > 0;
+
+            if (dragModeRef.current === 'pan') {
+              // Pan: shift viewport opposite to drag direction (like dragging paper)
+              const sc = u.scales;
+              if (allowX && sc.x && sc.x.min != null && sc.x.max != null) {
+                const dx = u.posToVal(left + width, 'x') - u.posToVal(left, 'x');
+                u.setScale('x', { min: sc.x.min - dx, max: sc.x.max - dx });
+              }
+              if (allowY && sc.y && sc.y.min != null && sc.y.max != null) {
+                // Y axis is inverted (pixel 0 = top = max value), so swap posToVal order
+                const dy = u.posToVal(top, 'y') - u.posToVal(top + height, 'y');
+                u.setScale('y', { min: sc.y.min - dy, max: sc.y.max - dy });
+              }
+            } else {
+              // Zoom: fit viewport to selection rectangle
+              if (allowX) {
+                const xMin = u.posToVal(left, 'x');
+                const xMax = u.posToVal(left + width, 'x');
+                u.setScale('x', { min: Math.min(xMin, xMax), max: Math.max(xMin, xMax) });
+              }
+              if (allowY) {
+                const yMax = u.posToVal(top, 'y');
+                const yMin = u.posToVal(top + height, 'y');
+                u.setScale('y', { min: Math.min(yMin, yMax), max: Math.max(yMin, yMax) });
+              }
+            }
+
+            // Hide selection rectangle
+            u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+          },
+        ],
+      },
       axes: [
         {
           stroke: '#475569',
@@ -247,8 +291,61 @@ function PlotChartPanel({
       };
       container.addEventListener('wheel', onWheel, { passive: false });
 
+      // Real-time pan via direct mouse handling (bypass uPlot select for responsiveness)
+      let panDragging = false;
+      let panStartX = 0;
+      let panStartY = 0;
+      let panOrigXMin = 0;
+      let panOrigXMax = 0;
+      let panOrigYMin = 0;
+      let panOrigYMax = 0;
+
+      const onPanMouseDown = (e: MouseEvent) => {
+        if (dragModeRef.current !== 'pan' || e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+
+        const sc = plot.scales;
+        panStartX = e.clientX;
+        panStartY = e.clientY;
+        panOrigXMin = sc.x?.min ?? 0;
+        panOrigXMax = sc.x?.max ?? 5;
+        panOrigYMin = sc.y?.min ?? -1;
+        panOrigYMax = sc.y?.max ?? 1;
+        panDragging = true;
+
+        const onMove = (ev: MouseEvent) => {
+          if (!panDragging) return;
+          const dxPx = ev.clientX - panStartX;
+          const dyPx = ev.clientY - panStartY;
+          const allowX = pausedRef.current; // X pan only when paused
+
+          if (allowX && dxPx !== 0) {
+            const dataDx = plot.posToVal(panStartX - container.getBoundingClientRect().left + dxPx, 'x')
+                         - plot.posToVal(panStartX - container.getBoundingClientRect().left, 'x');
+            plot.setScale('x', { min: panOrigXMin - dataDx, max: panOrigXMax - dataDx });
+          }
+          if (dyPx !== 0) {
+            const relY = panStartY - container.getBoundingClientRect().top;
+            const dataDy = plot.posToVal(relY + dyPx, 'y') - plot.posToVal(relY, 'y');
+            plot.setScale('y', { min: panOrigYMin - dataDy, max: panOrigYMax - dataDy });
+          }
+        };
+
+        const onUp = () => {
+          panDragging = false;
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+        };
+
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      };
+      container.addEventListener('mousedown', onPanMouseDown, { capture: true });
+
       (plot as unknown as Record<string, unknown>)._wheelCleanup = () => {
         container.removeEventListener('wheel', onWheel);
+        container.removeEventListener('mousedown', onPanMouseDown, { capture: true });
       };
 
       onDebugLog?.(`[uPlot] chart created OK`);
@@ -318,6 +415,15 @@ function PlotChartPanel({
       }
     }
   }, [config.paused, fields, globalT0]);
+
+  // Update drag behavior dynamically: x-drag only when paused
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (plot) {
+      plot.cursor.drag.x = config.paused;
+      onDebugLog?.(`[drag] mode=${config.dragMode} pause=${config.paused} x=${plot.cursor.drag.x}`);
+    }
+  }, [config.paused, config.dragMode, onDebugLog]);
 
   // Sync uPlot size when config.height changes externally
   useEffect(() => {
@@ -427,12 +533,12 @@ function PlotChartPanel({
   const fieldNames = allFieldNames.get(config.messageType) ?? [];
 
   return (
-    <div className="bg-slate-800 rounded-lg border border-slate-700 overflow-hidden">
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-slate-700 bg-slate-900 flex-wrap">
+    <div className="bg-slate-800 rounded-lg overflow-hidden">
+      <div className="flex items-center gap-2 px-3 py-2 bg-slate-900 flex-wrap">
         <select
           value={config.messageType}
           onChange={(e) => onConfigChange({ ...config, messageType: e.target.value, selectedFields: [] })}
-          className="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs font-mono text-slate-200 outline-none"
+          className="bg-slate-800 rounded px-2 py-1 text-xs font-mono text-slate-200 outline-none"
         >
           <option value="">Select msg...</option>
           {allMessageTypes.map((m) => (
@@ -444,10 +550,10 @@ function PlotChartPanel({
           return (
             <label
               key={fn}
-              className={`text-[10px] px-1.5 py-0.5 rounded cursor-pointer border select-none ${
+              className={`text-[10px] px-1.5 py-0.5 rounded cursor-pointer select-none ${
                 checked
-                  ? 'bg-cyan-900/60 border-cyan-700 text-cyan-200'
-                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
+                  ? 'bg-cyan-900/60 text-cyan-200'
+                  : 'bg-slate-800 text-slate-400 hover:text-slate-200'
               }`}
             >
               <input
@@ -466,47 +572,55 @@ function PlotChartPanel({
           );
         })}
         <button
-          onClick={() => onConfigChange({ ...config, yAuto: !config.yAuto })}
-          className={`text-[10px] px-1.5 py-0.5 rounded border ${
-            config.yAuto
-              ? 'bg-cyan-900/60 border-cyan-700 text-cyan-200'
-              : 'bg-slate-800 border-slate-700 text-slate-400'
-          }`}
-        >
-          Y:{config.yAuto ? 'Auto' : 'Fix'}
-        </button>
-        <button
           onClick={resetZoom}
-          className="text-[10px] px-1.5 py-0.5 rounded border bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-500 ml-auto"
+          className="text-[10px] px-1.5 py-0.5 rounded text-slate-400 hover:text-slate-200 ml-auto shrink-0"
           title="Reset zoom to fit data"
         >
           ↺
         </button>
         <button
-          onClick={() => onConfigChange({ ...config, paused: !config.paused })}
-          className={`text-[10px] px-1.5 py-0.5 rounded border ${
-            config.paused
-              ? 'bg-amber-900/60 border-amber-700 text-amber-200'
-              : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
-          }`}
-          title={config.paused ? 'Resume' : 'Pause'}
+          onClick={() => onConfigChange({ ...config, dragMode: config.dragMode === 'pan' ? 'zoom' : 'pan' })}
+          className="text-[10px] px-1.5 py-0.5 rounded text-slate-400 hover:text-slate-200 inline-flex items-center gap-1 shrink-0"
+          title={config.dragMode === 'pan' ? 'Drag to pan' : 'Drag to zoom'}
         >
-          {config.paused ? <Play size={11} /> : <Pause size={11} />}
+          {config.dragMode === 'pan' ? <Move size={11} /> : <ZoomIn size={11} />}
         </button>
-        <span className="text-[10px] text-slate-500 font-mono">{bufLen}/</span>
+        <button
+          onClick={() => onConfigChange({ ...config, yAuto: !config.yAuto })}
+          className={`text-[10px] px-1.5 py-0.5 rounded w-9 text-center shrink-0 ${
+            config.yAuto
+              ? 'bg-cyan-900/60 text-cyan-200'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+          title={config.yAuto ? 'Auto-scale Y' : 'Fixed Y range'}
+        >
+          {config.yAuto ? 'Auto' : 'Fix'}
+        </button>
+        <button
+          onClick={() => onConfigChange({ ...config, paused: !config.paused })}
+          className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+            config.paused
+              ? 'bg-amber-900/60 text-amber-200'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+          title={config.paused ? 'Resume plot' : 'Pause plot'}
+        >
+          {config.paused ? <Play size={12} /> : <Pause size={12} />}
+        </button>
+        <span className="text-[10px] text-slate-500 font-mono tabular-nums shrink-0">{bufLen}/</span>
         <input
           value={maxDisplay}
           onChange={(e) => setMaxDisplay(e.target.value)}
           onBlur={commitMax}
           onKeyDown={(e) => { if (e.key === 'Enter') commitMax(); }}
-          className="w-12 bg-slate-800 border border-slate-600 rounded px-1 py-0 text-[10px] text-slate-300 outline-none font-mono text-center"
+          className="w-12 rounded px-1 py-0 text-[10px] text-slate-300 outline-none font-mono bg-slate-800 shrink-0"
           title="Max buffer size"
         />
-        <button onClick={clearBuffer} className="text-slate-500 hover:text-red-400 transition-colors" title="Clear buffer">
-          <Trash2 size={12} />
+        <button onClick={clearBuffer} className="text-[10px] px-1.5 py-0.5 rounded text-slate-400 hover:text-red-400 transition-colors shrink-0" title="Clear buffer">
+          <Trash2 size={13} />
         </button>
-        <button onClick={onRemove} className="text-slate-500 hover:text-slate-300" title="Remove chart">
-          <X size={14} />
+        <button onClick={onRemove} className="text-[10px] px-1.5 py-0.5 rounded text-slate-400 hover:text-slate-200 shrink-0" title="Remove chart">
+          <X size={13} />
         </button>
       </div>
       {fields.length === 0 ? (
@@ -567,7 +681,7 @@ export default function TelemetryPlot({ onClose }: { onClose: () => void }) {
   }, []);
 
   const addChart = () => {
-    setCharts((prev) => [...prev, { id: makeId(), messageType: '', selectedFields: [], yAuto: false, height: 220, paused: false }]);
+    setCharts((prev) => [...prev, { id: makeId(), messageType: '', selectedFields: [], yAuto: false, height: 220, paused: false, dragMode: 'pan' }]);
     addLog('[plot] Added chart panel');
   };
 

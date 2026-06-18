@@ -118,11 +118,8 @@ code {
   background: var(--code-bg);
 }
 
-/* uPlot dark theme overrides */
-.uplot-dark .uplot canvas {
-  display: block;
+/* uPlot drag select: transparent so only scale pan is visible */
+.uplot-dark .u-select {
+  background: rgba(255, 255, 255, 0.03) !important;
 }
-.uplot-dark .u-over,
-.uplot-dark .u-under {
-  display: none;
-}
+

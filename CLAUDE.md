@@ -194,7 +194,7 @@ Real-time MAVLink telemetry charting overlay (z-[9999]). Full-screen, multi-char
 - `PlotChartPanel` (per-chart): owns uPlot instance, persistent data buffer, zoom/pan state
 - `AppendFn = (ts: number, allVals: Record<string, number>) => void` — receives ALL numeric fields of a MAVLink message, not just selected ones
 
-**ChartConfig fields:** `id, messageType, selectedFields[], yAuto, height, paused`
+**ChartConfig fields:** `id, messageType, selectedFields[], yAuto, height, paused, dragMode`
 
 **Data flow:**
 ```
@@ -204,23 +204,34 @@ Backend extract_fields() → emit("mavlink-fields", MavlinkFieldFrame[])
       → PlotChartPanel.appendData(): buffer all fields, extract selected fields for uPlot
 ```
 
-**Persistent buffer (`dataBufferRef`):** stores `{ts: number, vals: Record<string, number>}[]` per chart. Survives field add/remove — when fields change, chart rebuilds from buffer with NaN for missing historical data. Default max 60000 points, editable in toolbar.
+**Field ordering:** Backend `serde_json` has `preserve_order` feature enabled, so `extract_fields()` iterates in MAVLink struct field declaration order. Frontend no longer sorts alphabetically.
+
+**Persistent buffer (`dataBufferRef`):** stores `{ts: number, vals: Record<string, number>}[]` per chart. Survives field add/remove — when fields change, chart rebuilds from buffer with NaN for missing historical data. Default max 60000 points, editable in toolbar. Buffer continues recording during pause; on resume, replays full buffer into uPlot to avoid data gaps.
 
 **X axis:** relative seconds from overlay open time (`(frameTs - globalT0) / 1000`). Shows plain numbers (0, 5, 10...), no AM/PM.
 
 **Y axis modes:**
 - Auto: `appendData()` computes min/max from all data with 10% padding, applies `setScale('y', ...)` on each frame
-- Fix: initial `[-1, 1]`, user scroll-wheel zoom persists (no auto-scale override). Switching fields preserves Y range (saved/restored). Toggling Fix→Auto recalculates from data; Auto→Fix keeps current Y range.
+- Fix: user scroll-wheel zoom persists (no auto-scale override). Switching fields preserves Y range (saved/restored in effect cleanup before plot destroy). Toggling Fix→Auto recalculates from data; Auto→Fix keeps current Y range.
 
-**Key behaviors:**
-- Both axes `auto: false` in uPlot opts — all scale management is manual to prevent cross-axis reset
+**Drag behavior (Pan/Zoom toggle):**
+- Pan mode (Move icon): custom capture-phase `mousedown` handler bypasses uPlot select, calculates pixel→data deltas in real-time `mousemove`, updates scales continuously. Live mode restricts to Y-only; paused allows X+Y. Formula: `scale - (posToVal(end) - posToVal(start))` (paper-drag model).
+- Zoom mode (ZoomIn icon): uPlot's native select rectangle → `hooks.setSelect` handler converts selection pixel bounds to data values, calls `setScale()` to zoom. Respects `cursor.drag.x`/`.y` (X disabled when live).
+
+**Wheel zoom:** near X-axis → zoom X only, near Y-axis → zoom Y only, middle → zoom both. Wheel zoom sets `followingRef = false` to stop auto-scroll override.
+
+**Toolbar layout (per-chart):**
+- Left: message type select, field checkboxes (no borders, bg-slate-800 only on checked state)
+- Right (transparent bg, `shrink-0` fixed positions): ↺ reset zoom → Pan/Zoom toggle → Auto/Fix toggle (`w-9 text-center`) → Pause/Play → buffer count (`tabular-nums`) → max input (`bg-slate-800`) → Clear (Trash2, hover red) → Remove (X)
+- Active state highlights: Auto → `bg-cyan-900/60`, Paused → `bg-amber-900/60`
+- Legend overlay: top-right, horizontal row, color stripe + field name, `pointer-events-none`
+
+**Other behaviors:**
+- Both axes `auto: false` in uPlot opts — all scale management is manual
 - X auto-scroll enforces minimum 5s window: `Math.max(range, 5)`
-- `cursor.drag: { x: true, y: true }` enables left-click pan (no `bind` override)
-- Wheel zoom: near X-axis → zoom X only, near Y-axis → zoom Y only, middle → zoom both
 - Resize handle at bottom of each panel (1.5px, `cursor-row-resize`), drag updates `config.height` + `plot.setSize()`
-- Play/Pause button: `pausedRef` skips buffer + uPlot append
-- Clear button (Trash2 icon): resets buffer + uPlot data + scales to initial state
-- Buffer stats display: `N / MAX` with editable MAX input
+- Reset zoom (↺): fits viewport to all buffered data with 10% padding
+- Clear buffer (Trash2): clears data but preserves current zoom
 
 **Series colors:** `['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa']`
 
