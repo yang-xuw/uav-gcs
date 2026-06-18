@@ -1,0 +1,348 @@
+import { create } from 'zustand';
+import type {
+  ChannelDescriptor,
+  ChannelSample,
+  DecodedMessage,
+  ParserCapabilities,
+  ParserDescriptor,
+  RawFrameEvent,
+  SessionConfig,
+  SessionLogEntry,
+  SessionStatus,
+  SessionStatusEvent,
+} from '../services/SessionBridge';
+
+// ---------------------------------------------------------------------------
+// Buffer limits
+// ---------------------------------------------------------------------------
+
+const MAX_RAW_FRAMES = 2000;
+const MAX_DECODED_PER_GROUP = 100;
+const MAX_SAMPLES_PER_CHANNEL = 60000;
+const MAX_LOGS = 500;
+
+// ---------------------------------------------------------------------------
+// Decoded message group (for rate calculation and detail display)
+// ---------------------------------------------------------------------------
+
+export interface DecodedMessageGroup {
+  messageKey: string;
+  messageName: string;
+  count: number;
+  lastMessage: DecodedMessage;
+  recentTimestamps: number[];
+}
+
+// ---------------------------------------------------------------------------
+// Session store state
+// ---------------------------------------------------------------------------
+
+interface SessionState {
+  // Session definitions
+  sessionsById: Record<string, SessionConfig>;
+  sessionOrder: string[];
+  activeSessionId: string | null;
+
+  // Parser registry
+  parserDescriptors: ParserDescriptor[];
+
+  // Runtime state
+  sessionStatusById: Record<string, SessionStatus>;
+
+  // Data buffers
+  rawFramesBySession: Record<string, RawFrameEvent[]>;
+  decodedGroupsBySession: Record<string, Record<string, DecodedMessageGroup>>;
+  channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
+  channelSamplesBySession: Record<string, Record<string, ChannelSample[]>>;
+  logsBySession: Record<string, SessionLogEntry[]>;
+
+  // Session start timestamps (for X-axis offset)
+  sessionStartedAtMsById: Record<string, number>;
+
+  // --- Actions ---
+
+  setParserDescriptors: (descriptors: ParserDescriptor[]) => void;
+
+  // Session CRUD
+  addSession: (config: SessionConfig) => void;
+  replaceSession: (config: SessionConfig) => void;
+  removeSessionDef: (sessionId: string) => void;
+  setActiveSession: (sessionId: string | null) => void;
+
+  // Event appliers
+  applySessionStatus: (event: SessionStatusEvent) => void;
+  applyRawFrames: (events: RawFrameEvent[]) => void;
+  applyDecodedMessages: (events: DecodedMessage[]) => void;
+  applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
+  applyChannelSamples: (events: ChannelSample[]) => void;
+  applyLogs: (events: SessionLogEntry[]) => void;
+
+  // Buffer management
+  clearRawFrames: (sessionId: string) => void;
+  clearDecodedGroups: (sessionId: string) => void;
+  clearChannelSamples: (sessionId: string) => void;
+  clearLogs: (sessionId: string) => void;
+}
+
+// ---------------------------------------------------------------------------
+// Selectors (exported as standalone functions for convenience)
+// ---------------------------------------------------------------------------
+
+export const selectActiveConfig = (s: SessionState): SessionConfig | null => {
+  if (!s.activeSessionId) return null;
+  return s.sessionsById[s.activeSessionId] ?? null;
+};
+
+export const selectActiveStatus = (s: SessionState): SessionStatus => {
+  if (!s.activeSessionId) return 'idle';
+  return s.sessionStatusById[s.activeSessionId] ?? 'idle';
+};
+
+export const selectActiveCapabilities = (s: SessionState): ParserCapabilities | null => {
+  const config = selectActiveConfig(s);
+  if (!config) return null;
+  const parserId = config.parser.id;
+  const desc = s.parserDescriptors.find((d) => d.id === parserId);
+  return desc?.capabilities ?? null;
+};
+
+export const selectActiveRawFrames = (s: SessionState): RawFrameEvent[] => {
+  if (!s.activeSessionId) return [];
+  return s.rawFramesBySession[s.activeSessionId] ?? [];
+};
+
+export const selectActiveDecodedGroups = (
+  s: SessionState,
+): Record<string, DecodedMessageGroup> => {
+  if (!s.activeSessionId) return {};
+  return s.decodedGroupsBySession[s.activeSessionId] ?? {};
+};
+
+export const selectActiveChannelDescriptors = (s: SessionState): ChannelDescriptor[] => {
+  if (!s.activeSessionId) return [];
+  return s.channelDescriptorsBySession[s.activeSessionId] ?? [];
+};
+
+export const selectActiveChannelSamples = (
+  s: SessionState,
+): Record<string, ChannelSample[]> => {
+  if (!s.activeSessionId) return {};
+  return s.channelSamplesBySession[s.activeSessionId] ?? {};
+};
+
+export const selectActiveLogs = (s: SessionState): SessionLogEntry[] => {
+  if (!s.activeSessionId) return [];
+  return s.logsBySession[s.activeSessionId] ?? [];
+};
+
+export const selectSessionStartedAtMs = (s: SessionState): number => {
+  if (!s.activeSessionId) return 0;
+  return s.sessionStartedAtMsById[s.activeSessionId] ?? 0;
+};
+
+// ---------------------------------------------------------------------------
+// Store
+// ---------------------------------------------------------------------------
+
+export const useSessionStore = create<SessionState>((set) => ({
+  sessionsById: {},
+  sessionOrder: [],
+  activeSessionId: null,
+  parserDescriptors: [],
+  sessionStatusById: {},
+  rawFramesBySession: {},
+  decodedGroupsBySession: {},
+  channelDescriptorsBySession: {},
+  channelSamplesBySession: {},
+  logsBySession: {},
+  sessionStartedAtMsById: {},
+
+  // --- Parser descriptors ---
+
+  setParserDescriptors: (descriptors) => set({ parserDescriptors: descriptors }),
+
+  // --- Session CRUD ---
+
+  addSession: (config) =>
+    set((s) => ({
+      sessionsById: { ...s.sessionsById, [config.id]: config },
+      sessionOrder: s.sessionOrder.includes(config.id)
+        ? s.sessionOrder
+        : [...s.sessionOrder, config.id],
+    })),
+
+  replaceSession: (config) =>
+    set((s) => ({
+      sessionsById: { ...s.sessionsById, [config.id]: config },
+      sessionOrder: s.sessionOrder.includes(config.id)
+        ? s.sessionOrder
+        : [...s.sessionOrder, config.id],
+    })),
+
+  removeSessionDef: (sessionId) =>
+    set((s) => {
+      const { [sessionId]: _, ...restById } = s.sessionsById;
+      const { [sessionId]: __, ...restRaw } = s.rawFramesBySession;
+      const { [sessionId]: ___, ...restDecoded } = s.decodedGroupsBySession;
+      const { [sessionId]: ____, ...restChDesc } = s.channelDescriptorsBySession;
+      const { [sessionId]: _____, ...restChSamples } = s.channelSamplesBySession;
+      const { [sessionId]: ______, ...restLogs } = s.logsBySession;
+      const { [sessionId]: _______, ...restStatus } = s.sessionStatusById;
+      const { [sessionId]: ________, ...restStartedAt } = s.sessionStartedAtMsById;
+      return {
+        sessionsById: restById,
+        sessionOrder: s.sessionOrder.filter((id) => id !== sessionId),
+        activeSessionId: s.activeSessionId === sessionId ? null : s.activeSessionId,
+        rawFramesBySession: restRaw,
+        decodedGroupsBySession: restDecoded,
+        channelDescriptorsBySession: restChDesc,
+        channelSamplesBySession: restChSamples,
+        logsBySession: restLogs,
+        sessionStatusById: restStatus,
+        sessionStartedAtMsById: restStartedAt,
+      };
+    }),
+
+  setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
+
+  // --- Event appliers ---
+
+  applySessionStatus: (event) =>
+    set((s) => {
+      const startedAt = s.sessionStartedAtMsById[event.sessionId];
+      return {
+        sessionStatusById: {
+          ...s.sessionStatusById,
+          [event.sessionId]: event.status,
+        },
+        sessionStartedAtMsById:
+          event.status === 'connected' && !startedAt
+            ? { ...s.sessionStartedAtMsById, [event.sessionId]: Date.now() }
+            : s.sessionStartedAtMsById,
+      };
+    }),
+
+  applyRawFrames: (events) =>
+    set((s) => {
+      const bySession: Record<string, RawFrameEvent[]> = {};
+      for (const e of events) {
+        (bySession[e.sessionId] ??= []).push(e);
+      }
+      const next = { ...s.rawFramesBySession };
+      for (const [sid, frames] of Object.entries(bySession)) {
+        const cur = next[sid] ?? [];
+        const merged = [...cur, ...frames].slice(-MAX_RAW_FRAMES);
+        next[sid] = merged;
+      }
+      return { rawFramesBySession: next };
+    }),
+
+  applyDecodedMessages: (events) =>
+    set((s) => {
+      const next = { ...s.decodedGroupsBySession };
+      for (const msg of events) {
+        const sid = msg.sessionId;
+        const groups = { ...(next[sid] ?? {}) };
+        const existing = groups[msg.messageKey];
+        if (existing) {
+          const timestamps = [...existing.recentTimestamps, msg.timestampMs].slice(-200);
+          groups[msg.messageKey] = {
+            ...existing,
+            count: existing.count + 1,
+            lastMessage: msg,
+            recentTimestamps: timestamps,
+          };
+        } else {
+          groups[msg.messageKey] = {
+            messageKey: msg.messageKey,
+            messageName: msg.messageName,
+            count: 1,
+            lastMessage: msg,
+            recentTimestamps: [msg.timestampMs],
+          };
+        }
+        // Cap group count.
+        const keys = Object.keys(groups);
+        if (keys.length > MAX_DECODED_PER_GROUP * 2) {
+          // Remove oldest groups.
+          const sorted = keys.sort((a, b) => groups[b].count - groups[a].count);
+          for (const k of sorted.slice(MAX_DECODED_PER_GROUP)) {
+            delete groups[k];
+          }
+        }
+        next[sid] = groups;
+      }
+      return { decodedGroupsBySession: next };
+    }),
+
+  applyChannelDescriptors: (events) =>
+    set((s) => {
+      const bySession: Record<string, ChannelDescriptor[]> = {};
+      for (const e of events) {
+        (bySession[e.sessionId] ??= []).push(e);
+      }
+      const next = { ...s.channelDescriptorsBySession };
+      for (const [sid, descs] of Object.entries(bySession)) {
+        const cur = next[sid] ?? [];
+        const existing = new Set(cur.map((d) => d.channelKey));
+        const added = descs.filter((d) => !existing.has(d.channelKey));
+        next[sid] = [...cur, ...added];
+      }
+      return { channelDescriptorsBySession: next };
+    }),
+
+  applyChannelSamples: (events) =>
+    set((s) => {
+      const bySession: Record<string, Record<string, ChannelSample[]>> = {};
+      for (const e of events) {
+        const chMap = (bySession[e.sessionId] ??= {});
+        (chMap[e.channelKey] ??= []).push(e);
+      }
+      const next = { ...s.channelSamplesBySession };
+      for (const [sid, chMap] of Object.entries(bySession)) {
+        const cur = { ...(next[sid] ?? {}) };
+        for (const [chKey, samples] of Object.entries(chMap)) {
+          const merged = [...(cur[chKey] ?? []), ...samples].slice(-MAX_SAMPLES_PER_CHANNEL);
+          cur[chKey] = merged;
+        }
+        next[sid] = cur;
+      }
+      return { channelSamplesBySession: next };
+    }),
+
+  applyLogs: (events) =>
+    set((s) => {
+      const bySession: Record<string, SessionLogEntry[]> = {};
+      for (const e of events) {
+        (bySession[e.sessionId] ??= []).push(e);
+      }
+      const next = { ...s.logsBySession };
+      for (const [sid, logs] of Object.entries(bySession)) {
+        const cur = next[sid] ?? [];
+        next[sid] = [...cur, ...logs].slice(-MAX_LOGS);
+      }
+      return { logsBySession: next };
+    }),
+
+  // --- Buffer management ---
+
+  clearRawFrames: (sessionId) =>
+    set((s) => ({
+      rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: [] },
+    })),
+
+  clearDecodedGroups: (sessionId) =>
+    set((s) => ({
+      decodedGroupsBySession: { ...s.decodedGroupsBySession, [sessionId]: {} },
+    })),
+
+  clearChannelSamples: (sessionId) =>
+    set((s) => ({
+      channelSamplesBySession: { ...s.channelSamplesBySession, [sessionId]: {} },
+    })),
+
+  clearLogs: (sessionId) =>
+    set((s) => ({
+      logsBySession: { ...s.logsBySession, [sessionId]: [] },
+    })),
+}));

@@ -18,8 +18,12 @@ import MavlinkInspector from './components/MavlinkInspector';
 import BootloaderDialog from './components/BootloaderDialog';
 import TelemetryPlot from './components/TelemetryPlot';
 import { initTelemetryBuffer, teardownTelemetryBuffer } from './services/TelemetryBuffer';
-import { Activity, BarChart3, Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload } from 'lucide-react';
+import { Activity, BarChart3, Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload, Layers } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, LayersControl, LayerGroup } from 'react-leaflet';
+import SessionSidebar from './components/session/SessionSidebar';
+import SessionWorkspace from './components/session/SessionWorkspace';
+import SessionCreateDialog from './components/session/SessionCreateDialog';
+import { useSessionEvents } from './services/useSessionEvents';
 
 const COMMON_BAUD_RATES = ['57600', '115200', '921600', '38400', '9600'];
 
@@ -58,6 +62,13 @@ function GroundStationApp() {
   const [showInspector, setShowInspector] = useState(false);
   const [showBootloaderDialog, setShowBootloaderDialog] = useState(false);
   const [showPlot, setShowPlot] = useState(false);
+
+  // Phase 2: workspace mode (temporary migration switch)
+  const [workspaceMode, setWorkspaceMode] = useState(false);
+  const [showCreateDialog, setShowCreateDialog] = useState(false);
+
+  // Wire generic session events into useSessionStore.
+  useSessionEvents();
 
   // Start persistent telemetry recording (survives overlay close)
   useEffect(() => {
@@ -125,6 +136,55 @@ function GroundStationApp() {
           {errorMsg}
         </div>
       )}
+
+      {/* Phase 2: workspace mode header */}
+      {workspaceMode && (
+        <>
+          <header className="bg-slate-800 h-16 shrink-0 rounded-xl border border-slate-700 flex items-center justify-between px-6 shadow-lg">
+            <div className="flex items-center gap-3 text-violet-400 font-bold text-xl tracking-widest">
+              <Layers size={28} />
+              <span>Session Workspace <span className="text-slate-500 text-sm">v2</span></span>
+            </div>
+            <div className="flex items-center gap-4">
+              <button
+                onClick={() => setShowBootloaderDialog(true)}
+                className="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-lg border border-amber-900/50 hover:bg-amber-900/30 transition-colors"
+              >
+                <Upload size={16} className="text-amber-400" />
+                <span>FLASH</span>
+              </button>
+              <button
+                onClick={() => setWorkspaceMode(false)}
+                className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 px-3 py-1.5 rounded transition-colors text-xs"
+              >
+                Back to Legacy UI
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 flex gap-4 min-h-0">
+            <div className="w-56 shrink-0">
+              <SessionSidebar onCreate={() => setShowCreateDialog(true)} />
+            </div>
+            <section className="flex-1 bg-slate-800 rounded-xl border border-slate-700 overflow-hidden shadow-lg">
+              <SessionWorkspace />
+            </section>
+          </main>
+
+          <SessionCreateDialog
+            open={showCreateDialog}
+            onClose={() => setShowCreateDialog(false)}
+          />
+
+          {showBootloaderDialog && (
+            <BootloaderDialog onClose={() => setShowBootloaderDialog(false)} />
+          )}
+        </>
+      )}
+
+      {/* Legacy UI */}
+      {!workspaceMode && (
+        <>
 
       <header className="bg-slate-800 h-16 shrink-0 rounded-xl border border-slate-700 flex items-center justify-between px-6 shadow-lg">
         <div className="flex items-center gap-3 text-cyan-400 font-bold text-xl tracking-widest">
@@ -253,6 +313,20 @@ function GroundStationApp() {
           >
             <BarChart3 size={16} className="text-emerald-400" />
             <span>Plot</span>
+          </button>
+
+          {/* Phase 2: temporary workspace mode toggle */}
+          <button
+            onClick={() => setWorkspaceMode((v) => !v)}
+            className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors ${
+              workspaceMode
+                ? 'bg-violet-900/50 border-violet-700 hover:bg-violet-900/70'
+                : 'bg-slate-900 border-slate-700 hover:bg-slate-800'
+            }`}
+            title="Toggle session workspace (Phase 2)"
+          >
+            <Layers size={16} className={workspaceMode ? 'text-violet-400' : 'text-slate-500'} />
+            <span className={workspaceMode ? 'text-violet-300' : 'text-slate-500'}>Workspace</span>
           </button>
 
           <div className="flex items-center gap-2 border-l border-slate-700 pl-6">
@@ -385,12 +459,14 @@ function GroundStationApp() {
         />
       )}
 
-      {showBootloaderDialog && (
+      {!workspaceMode && showBootloaderDialog && (
         <BootloaderDialog onClose={() => setShowBootloaderDialog(false)} />
       )}
 
       {showPlot && (
         <TelemetryPlot onClose={() => setShowPlot(false)} />
+      )}
+        </>
       )}
     </div>
   );

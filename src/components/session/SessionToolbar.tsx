@@ -1,0 +1,87 @@
+import { useSessionStore, selectActiveStatus } from '../../store/useSessionStore';
+import { disconnectSession, connectSession } from '../../services/SessionBridge';
+
+interface Props {
+  sessionId: string;
+}
+
+export default function SessionToolbar({ sessionId }: Props) {
+  const status = useSessionStore(selectActiveStatus);
+  const config = useSessionStore((s) => s.sessionsById[sessionId]);
+
+  const isConnected = status === 'connected' || status === 'ready';
+  const isConnecting = status === 'connecting' || status === 'loading';
+  const isDisconnecting = status === 'disconnecting';
+
+  const handleConnect = async () => {
+    try {
+      await connectSession(sessionId);
+    } catch (e) {
+      console.error('Connect failed:', e);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    try {
+      await disconnectSession(sessionId);
+    } catch (e) {
+      console.error('Disconnect failed:', e);
+    }
+  };
+
+  if (!config) return null;
+
+  return (
+    <div className="flex items-center gap-3 px-3 py-1.5 bg-slate-900 border-b border-slate-800">
+      {/* Session name */}
+      <span className="text-sm font-medium text-slate-200">{config.name}</span>
+
+      {/* Transport info */}
+      <span className="text-[10px] text-slate-500 uppercase">
+        {config.transport.kind}
+      </span>
+
+      {/* Parser */}
+      <span className="text-[10px] text-slate-500 uppercase bg-slate-800 px-1.5 py-0.5 rounded">
+        {config.parser.id}
+      </span>
+
+      {/* Status */}
+      <span
+        className={`text-[10px] px-1.5 py-0.5 rounded uppercase ${
+          isConnected
+            ? 'bg-emerald-900/40 text-emerald-400'
+            : isConnecting
+              ? 'bg-amber-900/40 text-amber-400'
+              : isDisconnecting
+                ? 'bg-orange-900/40 text-orange-400'
+                : status === 'error'
+                  ? 'bg-red-900/40 text-red-400'
+                  : 'bg-slate-800 text-slate-500'
+        }`}
+      >
+        {status}
+      </span>
+
+      <div className="flex-1" />
+
+      {/* Connect / Disconnect */}
+      {isConnected ? (
+        <button
+          onClick={handleDisconnect}
+          className="px-3 py-1 text-xs bg-red-800 hover:bg-red-700 text-red-200 rounded transition-colors"
+        >
+          Disconnect
+        </button>
+      ) : (
+        <button
+          onClick={handleConnect}
+          disabled={isConnecting || isDisconnecting}
+          className="px-3 py-1 text-xs bg-emerald-800 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-200 rounded transition-colors"
+        >
+          {isConnecting ? 'Connecting...' : 'Connect'}
+        </button>
+      )}
+    </div>
+  );
+}

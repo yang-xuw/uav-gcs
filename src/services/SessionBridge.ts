@@ -1,0 +1,253 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+
+// ---------------------------------------------------------------------------
+// Domain types (mirrors session/types.rs)
+// ---------------------------------------------------------------------------
+
+export type SessionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'loading'
+  | 'ready'
+  | 'disconnecting'
+  | 'error';
+
+export type TransportConfig =
+  | { kind: 'serial'; port: string; baudRate: number }
+  | { kind: 'tcp-client'; host: string; port: number }
+  | {
+      kind: 'udp';
+      localHost: string;
+      localPort: number;
+      remoteHost?: string;
+      remotePort?: number;
+    }
+  | { kind: 'file'; path: string; readOnly: boolean };
+
+export type ParserConfig =
+  | { id: 'raw'; options?: { textMode?: string } }
+  | { id: 'mavlink'; options?: { dialect?: string; allowV1?: boolean; allowV2?: boolean } }
+  | { id: 'hlog'; options?: { strictHeader?: boolean } }
+  | { id: string; options?: Record<string, unknown> };
+
+export interface ParserCapabilities {
+  decodedView: boolean;
+  numericChannels: boolean;
+  protocolPanel: string | null;
+  txTemplates: boolean;
+}
+
+export interface ParserDescriptor {
+  id: string;
+  displayName: string;
+  capabilities: ParserCapabilities;
+  defaultOptions?: Record<string, unknown>;
+}
+
+export interface BufferLimits {
+  rawFrames?: number;
+  decodedMessages?: number;
+  logs?: number;
+  numericSamplesPerChannel?: number;
+}
+
+export interface SessionConfig {
+  id: string;
+  name: string;
+  transport: TransportConfig;
+  parser: ParserConfig;
+  limits?: BufferLimits;
+}
+
+// ---------------------------------------------------------------------------
+// Event payloads
+// ---------------------------------------------------------------------------
+
+export interface SessionStatusEvent {
+  sessionId: string;
+  status: SessionStatus;
+  message?: string;
+}
+
+export interface RawFrameEvent {
+  sessionId: string;
+  frameId: string;
+  timestampMs: number;
+  direction: 'rx' | 'tx';
+  sizeBytes: number;
+  textPreview: string | null;
+  hexPreview: string;
+  truncated: boolean;
+}
+
+export type DecodedField =
+  | { kind: 'number'; key: string; value: number; unit?: string }
+  | { kind: 'string'; key: string; value: string }
+  | { kind: 'boolean'; key: string; value: boolean }
+  | { kind: 'array'; key: string; value: Array<number | string | boolean> };
+
+export interface DecodedMessage {
+  sessionId: string;
+  messageKey: string;
+  messageName: string;
+  timestampMs: number;
+  fields: DecodedField[];
+  meta?: Record<string, number | string | boolean | null>;
+}
+
+export interface ChannelDescriptor {
+  sessionId: string;
+  channelKey: string;
+  displayName: string;
+  unit?: string;
+  sourceMessageName?: string;
+  sourceFieldKey?: string;
+  tags?: string[];
+}
+
+export interface ChannelSample {
+  sessionId: string;
+  timestampMs: number;
+  channelKey: string;
+  value: number;
+}
+
+export interface SessionLogEntry {
+  sessionId: string;
+  timestampMs: number;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface ProtocolCommandRequest {
+  sessionId: string;
+  commandId: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface RemoteLogEntry {
+  sessionId: string;
+  logId: number;
+  fileName: string;
+  sizeBytes: number;
+  numLogs: number;
+  lastLogNum: number;
+}
+
+export interface RemoteLogDownloadProgress {
+  sessionId: string;
+  logId: number;
+  state:
+    | 'idle'
+    | 'listing'
+    | 'downloading'
+    | 'retrying'
+    | 'complete'
+    | 'partial'
+    | 'cancelled'
+    | 'error';
+  expectedSizeBytes: number;
+  receivedSizeBytes: number;
+  missingRanges: Array<{ start: number; end: number }>;
+  localPath?: string;
+  message?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Serial port (reuse legacy for now)
+// ---------------------------------------------------------------------------
+
+export interface SerialPortInfo {
+  name: string;
+  port_type: string;
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+export function listSerialPorts(): Promise<SerialPortInfo[]> {
+  return invoke('list_serial_ports');
+}
+
+export function listParsers(): Promise<ParserDescriptor[]> {
+  return invoke('list_parsers');
+}
+
+export function createSession(config: SessionConfig): Promise<void> {
+  return invoke('create_session', { config });
+}
+
+export function updateSession(config: SessionConfig): Promise<void> {
+  return invoke('update_session', { config });
+}
+
+export function removeSession(sessionId: string): Promise<void> {
+  return invoke('remove_session', { sessionId });
+}
+
+export function connectSession(sessionId: string): Promise<void> {
+  return invoke('connect_session', { sessionId });
+}
+
+export function disconnectSession(sessionId: string): Promise<void> {
+  return invoke('disconnect_session', { sessionId });
+}
+
+export function sendSessionText(sessionId: string, text: string): Promise<void> {
+  return invoke('send_session_text', { sessionId, text });
+}
+
+export function sendSessionHex(sessionId: string, hex: string): Promise<void> {
+  return invoke('send_session_hex', { sessionId, hex });
+}
+
+export function sendSessionBytes(sessionId: string, bytes: number[]): Promise<void> {
+  return invoke('send_session_bytes', { sessionId, bytes });
+}
+
+export function sendSessionProtocolCommand(request: ProtocolCommandRequest): Promise<void> {
+  return invoke('send_session_protocol_command', { request });
+}
+
+// ---------------------------------------------------------------------------
+// Event listeners
+// ---------------------------------------------------------------------------
+
+export function onSessionStatus(
+  callback: (event: SessionStatusEvent) => void,
+): Promise<() => void> {
+  return listen<SessionStatusEvent>('session-status', (e) => callback(e.payload));
+}
+
+export function onSessionRawFrames(
+  callback: (events: RawFrameEvent[]) => void,
+): Promise<() => void> {
+  return listen<RawFrameEvent[]>('session-raw-frames', (e) => callback(e.payload));
+}
+
+export function onSessionDecodedMessages(
+  callback: (events: DecodedMessage[]) => void,
+): Promise<() => void> {
+  return listen<DecodedMessage[]>('session-decoded-messages', (e) => callback(e.payload));
+}
+
+export function onSessionChannelDescriptors(
+  callback: (events: ChannelDescriptor[]) => void,
+): Promise<() => void> {
+  return listen<ChannelDescriptor[]>('session-channel-descriptors', (e) => callback(e.payload));
+}
+
+export function onSessionChannelSamples(
+  callback: (events: ChannelSample[]) => void,
+): Promise<() => void> {
+  return listen<ChannelSample[]>('session-channel-samples', (e) => callback(e.payload));
+}
+
+export function onSessionLogs(
+  callback: (events: SessionLogEntry[]) => void,
+): Promise<() => void> {
+  return listen<SessionLogEntry[]>('session-logs', (e) => callback(e.payload));
+}
