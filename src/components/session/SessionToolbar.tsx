@@ -12,6 +12,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
 
   const isConnected = status === 'connected' || status === 'ready';
   const isConnecting = status === 'connecting' || status === 'loading';
+  const isBusy = isConnected || isConnecting || status === 'disconnecting';
 
   const handleConnect = async () => {
     try {
@@ -69,8 +70,8 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       {onEdit && (
         <button
           onClick={onEdit}
-          disabled={isConnected}
-          title={isConnected ? 'Disconnect before editing' : 'Edit session'}
+          disabled={isBusy}
+          title={isBusy ? 'Disconnect before editing' : 'Edit session'}
           className="px-2 py-1 text-[10px] text-slate-500 hover:text-emerald-400 disabled:text-slate-700 transition-colors"
         >
           Edit

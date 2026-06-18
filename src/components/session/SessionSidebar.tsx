@@ -106,9 +106,13 @@ export default function SessionSidebar({ onCreate, onEdit }: Props) {
         ) : (
           sessions.map((s) => {
             const isActive = s.id === activeSessionId;
-            const isConnected =
-              sessionStatusById[s.id] === 'connected' ||
-              sessionStatusById[s.id] === 'ready';
+            const status = sessionStatusById[s.id];
+            const isBusy =
+              status === 'connected' ||
+              status === 'ready' ||
+              status === 'connecting' ||
+              status === 'loading' ||
+              status === 'disconnecting';
             return (
               <div
                 key={s.id}
@@ -134,8 +138,8 @@ export default function SessionSidebar({ onCreate, onEdit }: Props) {
                       e.stopPropagation();
                       onEdit(s.id);
                     }}
-                    disabled={isConnected}
-                    title={isConnected ? 'Disconnect before editing' : 'Edit session'}
+                    disabled={isBusy}
+                    title={isBusy ? 'Disconnect before editing' : 'Edit session'}
                     className="text-[10px] text-slate-500 hover:text-emerald-400 disabled:text-slate-700 transition-colors"
                   >
                     Edit
