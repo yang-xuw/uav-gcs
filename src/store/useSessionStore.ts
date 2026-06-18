@@ -270,15 +270,15 @@ export const useSessionStore = create<SessionState>((set) => ({
         const existing = groups[msg.messageKey];
         if (existing) {
           const pruned = existing.recentTimestamps
-            .filter((t) => t > cutoff)
-            .slice(-MAX_RATE_TIMESTAMPS_PER_GROUP);
+            .filter((t) => t > cutoff);
           pruned.push(now);
+          const trimmed = pruned.slice(-MAX_RATE_TIMESTAMPS_PER_GROUP);
           groups[msg.messageKey] = {
             ...existing,
             count: existing.count + 1,
             lastMessage: msg,
             lastSeenMs: now,
-            recentTimestamps: pruned,
+            recentTimestamps: trimmed,
           };
         } else {
           groups[msg.messageKey] = {
