@@ -17,6 +17,7 @@ import HudView from './components/HudView';
 import MavlinkInspector from './components/MavlinkInspector';
 import BootloaderDialog from './components/BootloaderDialog';
 import TelemetryPlot from './components/TelemetryPlot';
+import { initTelemetryBuffer, teardownTelemetryBuffer } from './services/TelemetryBuffer';
 import { Activity, BarChart3, Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, LayersControl, LayerGroup } from 'react-leaflet';
 
@@ -57,6 +58,12 @@ function GroundStationApp() {
   const [showInspector, setShowInspector] = useState(false);
   const [showBootloaderDialog, setShowBootloaderDialog] = useState(false);
   const [showPlot, setShowPlot] = useState(false);
+
+  // Start persistent telemetry recording (survives overlay close)
+  useEffect(() => {
+    initTelemetryBuffer();
+    return () => { teardownTelemetryBuffer(); };
+  }, []);
 
   useEffect(() => {
     const unsubs: (() => void)[] = [];

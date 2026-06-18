@@ -3,11 +3,17 @@ import { BarChart3, Move, Pause, Play, Plus, Trash2, X, ZoomIn } from 'lucide-re
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import {
-  setPlotActive,
-  onMavlinkFields,
   onLogMsg,
-  type MavlinkFieldFrame,
 } from '../services/TauriBridge';
+import {
+  subscribe,
+  getBuffer,
+  getAvailableTypes,
+  getFieldNames,
+  getGlobalT0,
+  getTotalFrames,
+  clearBuffer as clearGlobalBuffer,
+} from '../services/TelemetryBuffer';
 
 interface ChartConfig {
   id: string;
@@ -23,6 +29,28 @@ const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#
 
 function makeId() {
   return `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function getTickDecimals(step: number) {
+  if (!Number.isFinite(step) || step <= 0) return 0;
+
+  let scaled = step;
+  let decimals = 0;
+
+  while (decimals < 6 && Math.abs(Math.round(scaled) - scaled) > 1e-9) {
+    scaled *= 10;
+    decimals += 1;
+  }
+
+  return decimals;
+}
+
+function formatAxisTick(value: number, step: number) {
+  const decimals = getTickDecimals(step);
+  const text = value.toFixed(decimals);
+  const normalized = Math.abs(Number(text)) < 1e-9 ? '0' : text;
+  if (!normalized.includes('.')) return normalized;
+  return normalized.replace(/0+$/, '').replace(/\.$/, '');
 }
 
 // --- PlotChartPanel ---
@@ -63,6 +91,49 @@ function PlotChartPanel({
   dragModeRef.current = config.dragMode;
   const fields = config.selectedFields;
 
+  // Cursor tooltip state
+  const lastMouseRef = useRef<{ mx: number; my: number } | null>(null);
+  const [tooltip, setTooltip] = useState<{
+    x: number; y: number; time: number; vals: { label: string; value: number; color: string }[];
+  } | null>(null);
+
+  const updateTooltip = useCallback((mx: number, my: number) => {
+    const p = plotRef.current;
+    const data = p?.data;
+    if (!p || !data || data.length < 2 || data[0].length === 0) {
+      setTooltip(null);
+      return;
+    }
+    const xVal = p.posToVal(mx, 'x');
+    const xs = data[0] as number[];
+    let lo = 0, hi = xs.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (xs[mid] < xVal) lo = mid + 1;
+      else hi = mid;
+    }
+    let idx = lo;
+    if (idx > 0 && Math.abs(xs[idx - 1] - xVal) < Math.abs(xs[idx] - xVal)) idx--;
+    if (idx >= xs.length) idx = xs.length - 1;
+    const time = xs[idx];
+    const vals = fields.map((f, i) => ({
+      label: f,
+      value: (data[i + 1] as number[])?.[idx] ?? NaN,
+      color: SERIES_COLORS[i % SERIES_COLORS.length],
+    }));
+    setTooltip({ x: mx, y: my, time, vals });
+  }, [fields]);
+
+  // Seed buffer from global recorder when message type changes
+  useEffect(() => {
+    if (!config.messageType) return;
+    const buf = getBuffer(config.messageType);
+    if (buf.length > 0) {
+      dataBufferRef.current = buf.map((d) => ({ ts: d.ts, vals: { ...d.vals } }));
+      onDebugLog?.(`[plot] seeded ${buf.length} points from global buffer for ${config.messageType}`);
+    }
+  }, [config.messageType, onDebugLog]);
+
   // Resize state
   const resizeRef = useRef({ startY: 0, startHeight: 0, dragging: false, currentHeight: 0 });
 
@@ -95,11 +166,11 @@ function PlotChartPanel({
       }
     }
 
-    // Auto-scroll X: shift window to latest, enforce minimum 5s range
+    // Auto-scroll X: follow latest data, keep user's zoom level
     const sc = plot.scales;
     if (sc.x && sc.x.max !== undefined && data[0].length > 0) {
       const lastTs = data[0][data[0].length - 1];
-      const range = Math.max(sc.x.max! - sc.x.min!, 5);
+      const range = Math.max(sc.x.max! - sc.x.min!, 0.5);
       plot.setScale('x', { min: lastTs - range, max: lastTs });
     }
 
@@ -125,7 +196,11 @@ function PlotChartPanel({
       const msg = `[uPlot] data #${data[0].length}: t=${relTs.toFixed(2)}s val=${vals.join(',')}`;
       onDebugLog?.(msg);
     }
-  }, [fields, fields.length, onDebugLog]);
+
+    // Refresh tooltip with latest data at last known mouse position
+    const lm = lastMouseRef.current;
+    if (lm) updateTooltip(lm.mx, lm.my);
+  }, [fields, fields.length, onDebugLog, updateTooltip]);
 
   // Register with parent
   useEffect(() => {
@@ -158,7 +233,7 @@ function PlotChartPanel({
     dataRef.current = seedData;
 
     const rect = containerRef.current.getBoundingClientRect();
-    const w = rect.width || 800;
+    const w = Math.max(200, (rect.width || 800) - 54);
     const h = config.height;
 
     const opts: uPlot.Options = {
@@ -167,7 +242,7 @@ function PlotChartPanel({
       cursor: {
         drag: { x: config.paused, y: true, setScale: false, dist: 0 },
       },
-      select: { show: true },
+      select: { show: true, left: 0, top: 0, width: 0, height: 0 },
       legend: { show: false },
       focus: { alpha: 0 },
       hooks: {
@@ -177,8 +252,11 @@ function PlotChartPanel({
             const hasSel = width > 0 || height > 0;
             if (!hasSel) return;
 
-            const allowX = u.cursor.drag.x && width > 0;
-            const allowY = u.cursor.drag.y && height > 0;
+            const drag = u.cursor.drag;
+            if (!drag) return;
+
+            const allowX = drag.x && width > 0;
+            const allowY = drag.y && height > 0;
 
             if (dragModeRef.current === 'pan') {
               // Pan: shift viewport opposite to drag direction (like dragging paper)
@@ -215,16 +293,20 @@ function PlotChartPanel({
         {
           stroke: '#475569',
           grid: { stroke: '#1e293b', width: 1 },
-          ticks: { stroke: '#475569', width: 1, size: 4 },
+          ticks: { stroke: '#475569', width: 1, size: 3 },
           font: '10px monospace',
-          space: 50,
+          size: 24,
+          gap: 4,
+          space: 72,
+          values: (_u: uPlot, ticks: number[], _axisIdx: number, _space: number, incr: number) =>
+            ticks.map((v) => formatAxisTick(v, incr)),
         },
         {
           stroke: '#475569',
           grid: { stroke: '#1e293b', width: 1 },
           ticks: { stroke: '#475569', width: 1, size: 4 },
           font: '10px monospace',
-          size: 60,
+          size: 54,
         },
       ],
       scales: {
@@ -277,16 +359,19 @@ function PlotChartPanel({
         const my = e.clientY - rect.top;
         const factor = e.deltaY > 0 ? 1.15 : 0.87;
 
-        const nearXAxis = my > rect.height - 30;
-        const nearYAxis = mx < 60;
+        // Use canvas height for hit testing, not container (which may include axis space)
+        const chartH = plot.height;
+        const chartW = plot.width;
+        const nearXAxis = my > chartH - 30;
+        const nearYAxis = mx < 54;
 
         if (nearXAxis && !nearYAxis) {
-          zoomAxis(plot, 'x', factor, mx / rect.width);
+          zoomAxis(plot, 'x', factor, mx / chartW);
         } else if (nearYAxis && !nearXAxis) {
-          zoomAxis(plot, 'y', factor, 1 - my / rect.height);
+          zoomAxis(plot, 'y', factor, 1 - my / chartH);
         } else {
-          zoomAxis(plot, 'x', factor, mx / rect.width);
-          zoomAxis(plot, 'y', factor, 1 - my / rect.height);
+          zoomAxis(plot, 'x', factor, mx / chartW);
+          zoomAxis(plot, 'y', factor, 1 - my / chartH);
         }
       };
       container.addEventListener('wheel', onWheel, { passive: false });
@@ -346,7 +431,21 @@ function PlotChartPanel({
       (plot as unknown as Record<string, unknown>)._wheelCleanup = () => {
         container.removeEventListener('wheel', onWheel);
         container.removeEventListener('mousedown', onPanMouseDown, { capture: true });
+        container.removeEventListener('mousemove', onTooltipMove);
+        container.removeEventListener('mouseleave', hideTooltip);
       };
+
+      // Cursor tooltip: show nearest data point values
+      const onTooltipMove = (e: MouseEvent) => {
+        const rect = container.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        lastMouseRef.current = { mx, my };
+        updateTooltip(mx, my);
+      };
+      const hideTooltip = () => { lastMouseRef.current = null; setTooltip(null); };
+      container.addEventListener('mousemove', onTooltipMove);
+      container.addEventListener('mouseleave', hideTooltip);
 
       onDebugLog?.(`[uPlot] chart created OK`);
     } catch (err) {
@@ -419,9 +518,10 @@ function PlotChartPanel({
   // Update drag behavior dynamically: x-drag only when paused
   useEffect(() => {
     const plot = plotRef.current;
-    if (plot) {
-      plot.cursor.drag.x = config.paused;
-      onDebugLog?.(`[drag] mode=${config.dragMode} pause=${config.paused} x=${plot.cursor.drag.x}`);
+    const drag = plot?.cursor.drag;
+    if (plot && drag) {
+      drag.x = config.paused;
+      onDebugLog?.(`[drag] mode=${config.dragMode} pause=${config.paused} x=${drag.x}`);
     }
   }, [config.paused, config.dragMode, onDebugLog]);
 
@@ -486,6 +586,9 @@ function PlotChartPanel({
 
   // Clear buffer: empties data but preserves current zoom
   const clearBuffer = () => {
+    if (config.messageType) {
+      clearGlobalBuffer(config.messageType);
+    }
     dataBufferRef.current = [];
     setBufLen(0);
     if (plotRef.current && dataRef.current) {
@@ -506,7 +609,7 @@ function PlotChartPanel({
       const timestamps = buffer.map((e) => (e.ts - globalT0) / 1000);
       const xMin = timestamps[0];
       const xMax = timestamps[timestamps.length - 1];
-      const xRange = Math.max(xMax - xMin, 5);
+      const xRange = Math.max(xMax - xMin, 0.5);
       plot.setScale('x', { min: xMax - xRange, max: xMax });
 
       let dataMin = Infinity;
@@ -629,7 +732,7 @@ function PlotChartPanel({
         </div>
       ) : (
         <div className="relative">
-          <div ref={containerRef} className="w-full uplot-dark" />
+          <div ref={containerRef} className="w-full h-full uplot-dark" />
           <div className="absolute top-1.5 right-1.5 flex flex-wrap gap-x-3 gap-y-0.5 pointer-events-none">
             {fields.map((f, i) => (
               <span key={f} className="text-[10px] font-mono inline-flex items-center gap-1">
@@ -641,6 +744,23 @@ function PlotChartPanel({
               </span>
             ))}
           </div>
+          {tooltip && (
+            <div
+              className="absolute pointer-events-none bg-slate-900/95 border border-slate-600 rounded px-2 py-1 text-[10px] font-mono leading-relaxed shadow-lg z-10 whitespace-nowrap"
+              style={{
+                left: tooltip.x + 12,
+                top: Math.min(tooltip.y - 8, (config.height || 220) - 60),
+              }}
+            >
+              <div className="text-slate-400">t={tooltip.time.toFixed(2)}s</div>
+              {tooltip.vals.map((v) => (
+                <div key={v.label} className="inline-flex items-center gap-1 ml-2">
+                  <span className="inline-block w-2 h-0.5 rounded-sm shrink-0" style={{ backgroundColor: v.color }} />
+                  <span className="text-slate-200">{v.value.toFixed(3)}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
       <div
@@ -667,14 +787,20 @@ function zoomAxis(plot: uPlot, axis: string, factor: number, anchor: number) {
 
 export default function TelemetryPlot({ onClose }: { onClose: () => void }) {
   const [charts, setCharts] = useState<ChartConfig[]>([]);
-  const [globalT0] = useState(() => Date.now());
-  const [availableTypes, setAvailableTypes] = useState<string[]>([]);
-  const [fieldNames, setFieldNames] = useState<Map<string, string[]>>(new Map());
+  const globalT0 = getGlobalT0();
+  const [availableTypes, setAvailableTypes] = useState<string[]>(() => [...getAvailableTypes()]);
+  const [fieldNames, setFieldNames] = useState<Map<string, string[]>>(() => {
+    const m = new Map<string, string[]>();
+    for (const t of getAvailableTypes()) {
+      m.set(t, [...getFieldNames(t)]);
+    }
+    return m;
+  });
   const [plotLogs, setPlotLogs] = useState<string[]>([]);
   const appendFns = useRef<Map<string, AppendFn>>(new Map());
   const chartsRef = useRef(charts);
   chartsRef.current = charts;
-  const totalReceivedRef = useRef(0);
+  const totalReceivedRef = useRef(getTotalFrames());
 
   const addLog = useCallback((msg: string) => {
     setPlotLogs((prev) => [...prev.slice(-199), msg]);
@@ -700,16 +826,9 @@ export default function TelemetryPlot({ onClose }: { onClose: () => void }) {
     appendFns.current.set(id, fn);
   }, []);
 
+  // Subscribe to global buffer for real-time dispatch to charts
   useEffect(() => {
-    setPlotActive(true);
-    addLog('[plot] Backend field extraction activated');
-    return () => { setPlotActive(false); };
-  }, [addLog]);
-
-  useEffect(() => {
-    let cleanup: (() => void) | undefined;
-
-    onMavlinkFields((frames) => {
+    const unsub = subscribe((frames) => {
       totalReceivedRef.current += frames.length;
 
       for (const frame of frames) {
@@ -720,7 +839,7 @@ export default function TelemetryPlot({ onClose }: { onClose: () => void }) {
         setFieldNames((prev) => {
           const existing = prev.get(frame.name);
           if (!existing) {
-            const names = frame.values.map((v) => v[0]);
+            const names = getFieldNames(frame.name);
             const next = new Map(prev);
             next.set(frame.name, names);
             return next;
@@ -748,9 +867,8 @@ export default function TelemetryPlot({ onClose }: { onClose: () => void }) {
           if (append) append(frame.timestampMs, allVals);
         }
       }
-    }).then((fn) => { cleanup = fn; });
-
-    return () => { if (cleanup) cleanup(); };
+    });
+    return unsub;
   }, []);
 
   useEffect(() => {
@@ -762,7 +880,6 @@ export default function TelemetryPlot({ onClose }: { onClose: () => void }) {
   }, []);
 
   const handleClose = () => {
-    setPlotActive(false);
     onClose();
   };
 
