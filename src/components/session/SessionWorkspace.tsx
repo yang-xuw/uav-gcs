@@ -5,6 +5,7 @@ import SessionEmptyState from './SessionEmptyState';
 import RawConsolePanel from './RawConsolePanel';
 import SendPanel from './SendPanel';
 import SessionLogPanel from './SessionLogPanel';
+import DecodedMessagesPanel from './DecodedMessagesPanel';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -63,7 +64,7 @@ export default function SessionWorkspace({ onEditSession }: Props) {
       case 'logs':
         return <SessionLogPanel sessionId={activeSessionId} />;
       case 'decoded':
-        return <PlaceholderPanel label="Decoded Messages" />;
+        return <DecodedMessagesPanel sessionId={activeSessionId} />;
       case 'plot':
         return <PlaceholderPanel label="Plot Panel" />;
       case 'protocol':

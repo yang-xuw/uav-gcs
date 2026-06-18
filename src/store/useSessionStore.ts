@@ -17,9 +17,14 @@ import type {
 // ---------------------------------------------------------------------------
 
 const MAX_RAW_FRAMES = 2000;
-const MAX_DECODED_PER_GROUP = 100;
 const MAX_SAMPLES_PER_CHANNEL = 60000;
 const MAX_LOGS = 500;
+
+// Decoded constants (Phase 4).
+export const RATE_WINDOW_MS = 5000;
+export const RATE_DECAY_REFRESH_MS = 250;
+const MAX_RATE_TIMESTAMPS_PER_GROUP = 5000;
+const MAX_DECODED_GROUPS = 500;
 
 // ---------------------------------------------------------------------------
 // Decoded message group (for rate calculation and detail display)
@@ -30,6 +35,7 @@ export interface DecodedMessageGroup {
   messageName: string;
   count: number;
   lastMessage: DecodedMessage;
+  lastSeenMs: number;
   recentTimestamps: number[];
 }
 
@@ -258,14 +264,21 @@ export const useSessionStore = create<SessionState>((set) => ({
       for (const msg of events) {
         const sid = msg.sessionId;
         const groups = { ...(next[sid] ?? {}) };
+        const now = msg.timestampMs;
+        const cutoff = now - RATE_WINDOW_MS;
+
         const existing = groups[msg.messageKey];
         if (existing) {
-          const timestamps = [...existing.recentTimestamps, msg.timestampMs].slice(-200);
+          const pruned = existing.recentTimestamps
+            .filter((t) => t > cutoff)
+            .slice(-MAX_RATE_TIMESTAMPS_PER_GROUP);
+          pruned.push(now);
           groups[msg.messageKey] = {
             ...existing,
             count: existing.count + 1,
             lastMessage: msg,
-            recentTimestamps: timestamps,
+            lastSeenMs: now,
+            recentTimestamps: pruned,
           };
         } else {
           groups[msg.messageKey] = {
@@ -273,18 +286,22 @@ export const useSessionStore = create<SessionState>((set) => ({
             messageName: msg.messageName,
             count: 1,
             lastMessage: msg,
-            recentTimestamps: [msg.timestampMs],
+            lastSeenMs: now,
+            recentTimestamps: [now],
           };
         }
-        // Cap group count.
+
+        // Evict oldest groups if over cap.
         const keys = Object.keys(groups);
-        if (keys.length > MAX_DECODED_PER_GROUP * 2) {
-          // Remove oldest groups.
-          const sorted = keys.sort((a, b) => groups[b].count - groups[a].count);
-          for (const k of sorted.slice(MAX_DECODED_PER_GROUP)) {
+        if (keys.length > MAX_DECODED_GROUPS) {
+          const sorted = [...keys].sort(
+            (a, b) => (groups[a].lastSeenMs ?? 0) - (groups[b].lastSeenMs ?? 0),
+          );
+          for (const k of sorted.slice(0, keys.length - MAX_DECODED_GROUPS)) {
             delete groups[k];
           }
         }
+
         next[sid] = groups;
       }
       return { decodedGroupsBySession: next };
