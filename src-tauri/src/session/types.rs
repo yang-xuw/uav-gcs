@@ -1,0 +1,346 @@
+use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------
+// Session identity
+// ---------------------------------------------------------------------------
+
+pub type SessionId = String;
+
+// ---------------------------------------------------------------------------
+// Session status
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionStatus {
+    Idle,
+    Connecting,
+    Connected,
+    Loading,
+    Ready,
+    Disconnecting,
+    Error,
+}
+
+// ---------------------------------------------------------------------------
+// Transport configuration
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TransportConfig {
+    #[serde(rename = "serial")]
+    Serial { port: String, baud_rate: u32 },
+    #[serde(rename = "tcp-client")]
+    TcpClient { host: String, port: u16 },
+    #[serde(rename = "udp")]
+    Udp {
+        local_host: String,
+        local_port: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        remote_host: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        remote_port: Option<u16>,
+    },
+    #[serde(rename = "file")]
+    File {
+        path: String,
+        #[serde(default = "default_file_read_only")]
+        read_only: bool,
+    },
+}
+
+fn default_file_read_only() -> bool {
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Parser configuration
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "id", rename_all = "camelCase")]
+pub enum ParserConfig {
+    #[serde(rename = "raw")]
+    Raw {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        options: Option<RawParserOptions>,
+    },
+    #[serde(rename = "mavlink")]
+    Mavlink {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        options: Option<MavlinkParserOptions>,
+    },
+    #[serde(rename = "hlog")]
+    Hlog {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        options: Option<HlogParserOptions>,
+    },
+    #[serde(untagged)]
+    Custom {
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        options: Option<serde_json::Value>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawParserOptions {
+    pub text_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MavlinkParserOptions {
+    pub dialect: Option<String>,
+    pub allow_v1: Option<bool>,
+    pub allow_v2: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HlogParserOptions {
+    pub strict_header: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// Parser capabilities and descriptor
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParserCapabilities {
+    pub decoded_view: bool,
+    pub numeric_channels: bool,
+    pub protocol_panel: Option<String>,
+    pub tx_templates: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParserDescriptor {
+    pub id: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    pub capabilities: ParserCapabilities,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_options: Option<serde_json::Value>,
+}
+
+// ---------------------------------------------------------------------------
+// Session configuration
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionConfig {
+    pub id: String,
+    pub name: String,
+    pub transport: TransportConfig,
+    pub parser: ParserConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<BufferLimits>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferLimits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_frames: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decoded_messages: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logs: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub numeric_samples_per_channel: Option<usize>,
+}
+
+// ---------------------------------------------------------------------------
+// Raw frame event
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawFrameEvent {
+    pub session_id: String,
+    pub frame_id: String,
+    pub timestamp_ms: u64,
+    pub direction: RawDirection,
+    pub size_bytes: usize,
+    pub text_preview: Option<String>,
+    pub hex_preview: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RawDirection {
+    Rx,
+    Tx,
+}
+
+// ---------------------------------------------------------------------------
+// Decoded message
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecodedMessage {
+    pub session_id: String,
+    pub message_key: String,
+    pub message_name: String,
+    pub timestamp_ms: u64,
+    pub fields: Vec<DecodedField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DecodedField {
+    #[serde(rename = "number")]
+    Number {
+        key: String,
+        value: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+    },
+    #[serde(rename = "string")]
+    String { key: String, value: String },
+    #[serde(rename = "boolean")]
+    Boolean { key: String, value: bool },
+    #[serde(rename = "array")]
+    Array {
+        key: String,
+        value: Vec<serde_json::Value>,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Channel descriptor and sample
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDescriptor {
+    pub session_id: String,
+    pub channel_key: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_message_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_field_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelSample {
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub channel_key: String,
+    pub value: f64,
+}
+
+// ---------------------------------------------------------------------------
+// Session log entry
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLogEntry {
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub level: LogLevel,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+// ---------------------------------------------------------------------------
+// Protocol command
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtocolCommandRequest {
+    pub session_id: String,
+    pub command_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payload: Option<serde_json::Value>,
+}
+
+// ---------------------------------------------------------------------------
+// Remote log (MAVLink SD log)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLogEntry {
+    pub session_id: String,
+    pub log_id: u32,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub num_logs: u32,
+    pub last_log_num: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLogDownloadProgress {
+    pub session_id: String,
+    pub log_id: u32,
+    pub state: RemoteLogDownloadState,
+    pub expected_size_bytes: u64,
+    pub received_size_bytes: u64,
+    pub missing_ranges: Vec<ByteRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteLogDownloadState {
+    Idle,
+    Listing,
+    Downloading,
+    Retrying,
+    Complete,
+    Partial,
+    Cancelled,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByteRange {
+    pub start: u64,
+    pub end: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Session status event (for the session-status event)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStatusEvent {
+    pub session_id: String,
+    pub status: SessionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}

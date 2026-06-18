@@ -1,11 +1,16 @@
 mod bootloader;
 mod mavlink_service;
+mod protocol;
+mod session;
 mod telemetry;
+mod transport;
 
 use bootloader::BootloaderError;
 use mavlink_service::{MavLinkState, ServiceCommand};
 use serde::Serialize;
 use serialport::{SerialPortInfo as SerialPortInfoRaw, SerialPortType};
+use session::manager::SessionManager;
+use session::types::{ProtocolCommandRequest, SessionConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::path::PathBuf;
@@ -109,6 +114,91 @@ fn open_mavlink_inspector(state: State<'_, MavLinkState>) -> Result<(), String> 
     Ok(())
 }
 
+// --- Generic session commands ---
+
+#[tauri::command]
+fn list_parsers(
+    session_mgr: State<'_, SessionManager>,
+) -> Vec<session::types::ParserDescriptor> {
+    session_mgr.list_parsers()
+}
+
+#[tauri::command]
+fn create_session(
+    session_mgr: State<'_, SessionManager>,
+    config: SessionConfig,
+) -> Result<(), String> {
+    session_mgr.create_session(config)
+}
+
+#[tauri::command]
+fn update_session(
+    session_mgr: State<'_, SessionManager>,
+    config: SessionConfig,
+) -> Result<(), String> {
+    session_mgr.update_session(config)
+}
+
+#[tauri::command]
+fn remove_session(
+    session_mgr: State<'_, SessionManager>,
+    session_id: String,
+) -> Result<(), String> {
+    session_mgr.remove_session(&session_id)
+}
+
+#[tauri::command]
+fn connect_session(
+    session_mgr: State<'_, SessionManager>,
+    app_handle: AppHandle,
+    session_id: String,
+) -> Result<(), String> {
+    session_mgr.connect_session(&session_id, app_handle)
+}
+
+#[tauri::command]
+fn disconnect_session(
+    session_mgr: State<'_, SessionManager>,
+    session_id: String,
+) -> Result<(), String> {
+    session_mgr.disconnect_session(&session_id)
+}
+
+#[tauri::command]
+fn send_session_text(
+    session_mgr: State<'_, SessionManager>,
+    session_id: String,
+    text: String,
+) -> Result<(), String> {
+    session_mgr.send_session_text(&session_id, &text)
+}
+
+#[tauri::command]
+fn send_session_hex(
+    session_mgr: State<'_, SessionManager>,
+    session_id: String,
+    hex: String,
+) -> Result<(), String> {
+    session_mgr.send_session_hex(&session_id, &hex)
+}
+
+#[tauri::command]
+fn send_session_bytes(
+    session_mgr: State<'_, SessionManager>,
+    session_id: String,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    session_mgr.send_session_bytes(&session_id, bytes)
+}
+
+#[tauri::command]
+fn send_session_protocol_command(
+    session_mgr: State<'_, SessionManager>,
+    request: ProtocolCommandRequest,
+) -> Result<(), String> {
+    session_mgr.send_session_protocol_command(request)
+}
+
 // --- Bootloader state and commands ---
 
 pub struct BootloaderState {
@@ -207,6 +297,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(MavLinkState::new())
         .manage(BootloaderState::new())
+        .manage(SessionManager::new())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -219,6 +310,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // Legacy MAVLink commands
             connect,
             disconnect,
             send_command,
@@ -226,6 +318,18 @@ pub fn run() {
             open_mavlink_inspector,
             set_inspector_active,
             set_plot_active,
+            // Generic session commands
+            list_parsers,
+            create_session,
+            update_session,
+            remove_session,
+            connect_session,
+            disconnect_session,
+            send_session_text,
+            send_session_hex,
+            send_session_bytes,
+            send_session_protocol_command,
+            // Bootloader
             start_bootloader_detection,
             stop_bootloader_detection,
             flash_bootloader_firmware,
