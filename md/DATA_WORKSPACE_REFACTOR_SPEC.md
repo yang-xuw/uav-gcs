@@ -1094,6 +1094,10 @@ Exit criteria:
 
 ## Phase 2: frontend session shell
 
+Detailed execution plan:
+
+- [PHASE_2_FRONTEND_SESSION_SHELL_EXECUTION_PLAN.md](./PHASE_2_FRONTEND_SESSION_SHELL_EXECUTION_PLAN.md)
+
 Tasks:
 
 1. Add `useSessionStore`.
@@ -1111,6 +1115,10 @@ Exit criteria:
 
 ## Phase 3: raw console and send panel
 
+Detailed execution plan:
+
+- [PHASE_3_RAW_CONSOLE_SEND_PANEL_EXECUTION_PLAN.md](./PHASE_3_RAW_CONSOLE_SEND_PANEL_EXECUTION_PLAN.md)
+
 Tasks:
 
 1. Implement raw console panel.
@@ -1125,6 +1133,10 @@ Exit criteria:
 
 ## Phase 4: generic decoded panel
 
+Detailed execution plan:
+
+- [PHASE_4_DECODED_PANEL_EXECUTION_PLAN.md](./PHASE_4_DECODED_PANEL_EXECUTION_PLAN.md)
+
 Tasks:
 
 1. Replace MAVLink inspector overlay with generic decoded panel.
@@ -1137,6 +1149,10 @@ Exit criteria:
 - no MAVLink overlay is needed for inspection
 
 ## Phase 5: generic plot panel
+
+Detailed execution plan:
+
+- [PHASE_5_GENERIC_PLOT_EXECUTION_PLAN.md](./PHASE_5_GENERIC_PLOT_EXECUTION_PLAN.md)
 
 Tasks:
 
@@ -1152,6 +1168,10 @@ Exit criteria:
 
 ## Phase 6: MAVLink protocol-specific panel
 
+Detailed execution plan:
+
+- [PHASE_6_MAVLINK_PROTOCOL_PANEL_EXECUTION_PLAN.md](./PHASE_6_MAVLINK_PROTOCOL_PANEL_EXECUTION_PLAN.md)
+
 Tasks:
 
 1. Extract current HUD / map / command controls into `MavlinkFlightPanel`.
@@ -1163,6 +1183,10 @@ Exit criteria:
 - MAVLink-specific flight tools work inside protocol panel host
 
 ## Phase 7: HLOG offline file-session support
+
+Detailed execution plan:
+
+- [PHASE_7_HLOG_FILE_SESSION_EXECUTION_PLAN.md](./PHASE_7_HLOG_FILE_SESSION_EXECUTION_PLAN.md)
 
 Tasks:
 
@@ -1180,6 +1204,10 @@ Exit criteria:
 - partial files still yield valid prefix data
 
 ## Phase 8: MAVLink SD log browser and download
+
+Detailed execution plan:
+
+- [PHASE_8_MAVLINK_SD_LOG_EXECUTION_PLAN.md](./PHASE_8_MAVLINK_SD_LOG_EXECUTION_PLAN.md)
 
 Tasks:
 
@@ -1199,6 +1227,10 @@ Exit criteria:
 - partial downloads can still be opened when their HLOG prefix is valid
 
 ## Phase 9: cutover and cleanup
+
+Detailed execution plan:
+
+- [PHASE_9_CUTOVER_CLEANUP_EXECUTION_PLAN.md](./PHASE_9_CUTOVER_CLEANUP_EXECUTION_PLAN.md)
 
 Tasks:
 
