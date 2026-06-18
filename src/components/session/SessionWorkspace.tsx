@@ -1,12 +1,22 @@
+import { useState } from 'react';
 import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore';
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
+import RawConsolePanel from './RawConsolePanel';
+import SendPanel from './SendPanel';
+import SessionLogPanel from './SessionLogPanel';
+
+// ---------------------------------------------------------------------------
+// Props
+// ---------------------------------------------------------------------------
 
 interface Props {
   onEditSession?: (sessionId: string) => void;
 }
 
-// --- Placeholder panels (filled in later phases) ---
+// ---------------------------------------------------------------------------
+// Placeholder (still used by decoded / plot / protocol)
+// ---------------------------------------------------------------------------
 
 function PlaceholderPanel({ label }: { label: string }) {
   return (
@@ -16,7 +26,9 @@ function PlaceholderPanel({ label }: { label: string }) {
   );
 }
 
-// --- Tab definition ---
+// ---------------------------------------------------------------------------
+// Tab definition
+// ---------------------------------------------------------------------------
 
 type TabId = 'raw' | 'send' | 'decoded' | 'plot' | 'protocol' | 'logs';
 
@@ -30,8 +42,8 @@ const TABS: { id: TabId; label: string }[] = [
 ];
 
 // ---------------------------------------------------------------------------
-
-import { useState } from 'react';
+// Component
+// ---------------------------------------------------------------------------
 
 export default function SessionWorkspace({ onEditSession }: Props) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
@@ -45,23 +57,22 @@ export default function SessionWorkspace({ onEditSession }: Props) {
   const renderTabContent = () => {
     switch (activeTab) {
       case 'raw':
-        return <PlaceholderPanel label="Raw Console" />;
+        return <RawConsolePanel sessionId={activeSessionId} />;
       case 'send':
-        return <PlaceholderPanel label="Send Panel" />;
+        return <SendPanel sessionId={activeSessionId} />;
+      case 'logs':
+        return <SessionLogPanel sessionId={activeSessionId} />;
       case 'decoded':
         return <PlaceholderPanel label="Decoded Messages" />;
       case 'plot':
         return <PlaceholderPanel label="Plot Panel" />;
       case 'protocol':
         return <PlaceholderPanel label="Protocol Panel" />;
-      case 'logs':
-        return <PlaceholderPanel label="Session Logs" />;
     }
   };
 
   return (
     <div className="flex flex-col h-full">
-      {/* Toolbar */}
       <SessionToolbar
         sessionId={activeSessionId}
         onEdit={onEditSession ? () => onEditSession(activeSessionId) : undefined}
