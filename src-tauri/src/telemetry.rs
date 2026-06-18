@@ -47,3 +47,11 @@ pub struct MavlinkMessageEvent {
     pub packet_sequence: u8,
     pub payload: String,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MavlinkFieldFrame {
+    pub name: String,
+    pub timestamp_ms: u64,
+    pub values: Vec<(String, f64)>,
+}

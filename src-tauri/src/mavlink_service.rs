@@ -9,7 +9,7 @@ use mavlink::error::MessageReadError;
 use mavlink::{Connection, MavConnection, MavHeader, Message};
 use tauri::{AppHandle, Emitter};
 
-use crate::telemetry::{ConnStatus, MavlinkMessageEvent, TelemetryData};
+use crate::telemetry::{ConnStatus, MavlinkFieldFrame, MavlinkMessageEvent, TelemetryData};
 
 const INSPECTOR_BATCH_INTERVAL: Duration = Duration::from_millis(16);
 const INSPECTOR_MAX_BATCH_SIZE: usize = 512;
@@ -29,6 +29,7 @@ pub struct MavLinkState {
     bytes_received: Arc<Mutex<u64>>,
     conn_type: Arc<Mutex<String>>,
     inspector_active: Arc<AtomicBool>,
+    plot_active: Arc<AtomicBool>,
 }
 
 impl MavLinkState {
@@ -40,6 +41,7 @@ impl MavLinkState {
             bytes_received: Arc::new(Mutex::new(0)),
             conn_type: Arc::new(Mutex::new(String::new())),
             inspector_active: Arc::new(AtomicBool::new(false)),
+            plot_active: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -78,6 +80,7 @@ impl MavLinkState {
         let telemetry = self.telemetry.clone();
         let bytes_received = self.bytes_received.clone();
         let inspector_active = self.inspector_active.clone();
+        let plot_active = self.plot_active.clone();
         let (tx, rx) = mpsc::channel::<ServiceCommand>();
 
         *self.command_tx.lock().unwrap() = Some(tx);
@@ -111,6 +114,7 @@ impl MavLinkState {
                     &conn_type,
                     rx,
                     &inspector_active,
+                    &plot_active,
                 );
             }
             Err(e) => {
@@ -138,6 +142,7 @@ impl MavLinkState {
         _conn_type: &str,
         cmd_rx: mpsc::Receiver<ServiceCommand>,
         inspector_active: &AtomicBool,
+        plot_active: &AtomicBool,
     ) {
         let mut telemetry_local = TelemetryData::default();
         let mut msg_count: u64 = 0;
@@ -150,6 +155,7 @@ impl MavLinkState {
         let mut read_error_count: u64 = 0;
         let mut inspector_batch: Vec<MavlinkMessageEvent> = Vec::new();
         let mut last_inspector_emit_at = Instant::now();
+        let mut plot_field_batch: Vec<MavlinkFieldFrame> = Vec::new();
         let mut last_rx_debug_at = Instant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(Instant::now);
@@ -161,6 +167,7 @@ impl MavLinkState {
             let mut received_any = false;
 
             let inspector_available = inspector_active.load(Ordering::SeqCst);
+            let plot_available = plot_active.load(Ordering::SeqCst);
 
             // Process commands first so high-rate telemetry cannot delay user actions.
             while let Ok(cmd) = cmd_rx.try_recv() {
@@ -242,6 +249,12 @@ impl MavLinkState {
                             }
                         }
 
+                        if plot_available {
+                            if let Some(frame) = extract_fields(&msg) {
+                                plot_field_batch.push(frame);
+                            }
+                        }
+
                         if last_rx_debug_at.elapsed() >= Duration::from_secs(1) {
                             let _ = app_handle.emit(
                                 "log-msg",
@@ -308,6 +321,11 @@ impl MavLinkState {
                     bytes_dirty = false;
                 }
 
+                if !plot_field_batch.is_empty() {
+                    let _ = app_handle.emit("mavlink-fields", plot_field_batch.as_slice());
+                    plot_field_batch.clear();
+                }
+
                 last_emit_at = now;
             }
 
@@ -352,6 +370,10 @@ impl MavLinkState {
 
     pub fn set_inspector_active(&self, active: bool) {
         self.inspector_active.store(active, Ordering::SeqCst);
+    }
+
+    pub fn set_plot_active(&self, active: bool) {
+        self.plot_active.store(active, Ordering::SeqCst);
     }
 
     pub fn is_inspector_active(&self) -> bool {
@@ -419,6 +441,41 @@ fn flush_inspector_batch(
     let _ = app_handle.emit("mavlink-messages", batch.as_slice());
     batch.clear();
     *last_emit_at = Instant::now();
+}
+
+fn extract_fields(msg: &MavMessage) -> Option<MavlinkFieldFrame> {
+    let value = serde_json::to_value(msg).ok()?;
+    let obj = value.as_object()?;
+
+    let mut values = Vec::new();
+    for (key, val) in obj {
+        match val {
+            serde_json::Value::Number(n) => {
+                if let Some(f) = n.as_f64() {
+                    values.push((key.clone(), f));
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                // Flatten arrays like [f32; N] into indexed fields
+                for (i, v) in arr.iter().enumerate() {
+                    if let Some(f) = v.as_f64() {
+                        values.push((format!("{}_{}", key, i), f));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if values.is_empty() {
+        return None;
+    }
+
+    Some(MavlinkFieldFrame {
+        name: msg.message_name().to_string(),
+        timestamp_ms: now_millis(),
+        values,
+    })
 }
 
 fn parse_message(msg: &MavMessage, t: &mut TelemetryData) -> bool {

@@ -15,6 +15,7 @@ Working features:
 - Manual serial port and baud-rate selection before connecting.
 - Main ground-station UI with HUD, map, command panel, logs, connection status, RX counter, GPS count, and battery state.
 - Real-time MAVLink Inspector overlay for viewing received message groups and latest payload details.
+- Real-time telemetry plotting overlay (uPlot) with multi-chart dashboard, field selection, pause/resume, Y-axis auto/fix mode, mouse drag pan, scroll-wheel zoom, resizable panels, and per-chart persistent data buffer.
 - PX4 bootloader firmware flash with auto-detection, erase, program, and CRC verification.
 - MAVLink v1 and v2 receive support via `set_allow_recv_any_version(true)`.
 
@@ -29,6 +30,7 @@ Working features:
 | State | Zustand 5 |
 | Map | React-Leaflet 5 / Leaflet |
 | Icons | Lucide React |
+| Charting | uPlot (Canvas-based real-time charts) |
 | MAVLink | Rust `mavlink` crate 0.18, `ardupilotmega` dialect |
 | Serial | Rust `serialport` crate 4.9 |
 | File dialog | `tauri-plugin-dialog` 2 |
@@ -46,7 +48,7 @@ Rust backend:
   src-tauri/src/bootloader.rs         (PX4 bootloader protocol)
         |
         | Tauri events: telemetry, conn-status, bytes-received, log-msg,
-        |              mavlink-messages, flash-progress, bootloader-found
+        |              mavlink-messages, mavlink-fields, flash-progress, bootloader-found
         v
 Frontend bridge: src/services/TauriBridge.ts
         |
@@ -71,7 +73,8 @@ uav-gcs/
 │   ├── components/
 │   │   ├── HudView.tsx                  # Artificial horizon HUD
 │   │   ├── MavlinkInspector.tsx         # MAVLink message inspector overlay
-│   │   └── BootloaderDialog.tsx         # PX4 firmware flash overlay
+│   │   ├── BootloaderDialog.tsx         # PX4 firmware flash overlay
+│   │   └── TelemetryPlot.tsx            # Real-time telemetry charting overlay (uPlot)
 │   ├── services/
 │   │   └── TauriBridge.ts               # Tauri invoke/listen wrappers + shared types
 │   └── store/
@@ -104,6 +107,7 @@ Main application shell. Layout: full-screen flex column with header, then horizo
 - Logo: "WEB GCS v1.0" with Navigation icon
 - Connection block: status dot + status text + RX KB; when DISCONNECTED shows USB picker dropdown (serial port list + port/baud inputs + Connect) and TCP/UDP button (`tcpout:localhost:8080`); when CONNECTED shows Disconnect button
 - MAVLink button (Activity icon): opens MavlinkInspector overlay, calls `setInspectorActive(true)`
+- Plot button (BarChart3 icon, emerald): opens TelemetryPlot overlay
 - FLASH button (Upload icon, amber): opens BootloaderDialog overlay
 - GPS SATS and Battery% indicators
 
@@ -117,6 +121,7 @@ Main application shell. Layout: full-screen flex column with header, then horizo
 **Overlays (conditionally rendered):**
 - Error toast: absolute top-center, z-[9999], auto-dismiss 5s
 - MavlinkInspector: shown when `showInspector` is true
+- TelemetryPlot: shown when `showPlot` is true
 - BootloaderDialog: shown when `showBootloaderDialog` is true
 
 Common baud rates: `['57600', '115200', '921600', '38400', '9600']`
@@ -125,7 +130,7 @@ Common baud rates: `['57600', '115200', '921600', '38400', '9600']`
 
 Thin IPC wrapper around Tauri `invoke()` and `listen()`.
 
-**Types:** `ConnStatus`, `TelemetryData`, `MavlinkMessageEvent`, `SerialPortInfo`, `FlashProgress`, `BootloaderFound`
+**Types:** `ConnStatus`, `TelemetryData`, `MavlinkMessageEvent`, `MavlinkFieldFrame`, `SerialPortInfo`, `FlashProgress`, `BootloaderFound`
 
 **Commands:**
 
@@ -136,6 +141,7 @@ Thin IPC wrapper around Tauri `invoke()` and `listen()`.
 | `sendCommand(command)` | `send_command` | Send `arm`, `disarm`, or `rtl` |
 | `listSerialPorts()` | `list_serial_ports` | Enumerate available serial ports |
 | `setInspectorActive(active)` | `set_inspector_active` | Enable/disable backend Inspector batching |
+| `setPlotActive(active)` | `set_plot_active` | Enable/disable backend field extraction for plotting |
 | `startBootloaderDetection()` | `start_bootloader_detection` | Start background bootloader scan |
 | `stopBootloaderDetection()` | `stop_bootloader_detection` | Stop bootloader scan |
 | `flashBootloaderFirmware(port, path)` | `flash_bootloader_firmware` | Flash firmware to detected device |
@@ -148,6 +154,7 @@ Thin IPC wrapper around Tauri `invoke()` and `listen()`.
 | `onConnStatus()` | `conn-status` | `{ status, connType }` |
 | `onTelemetry()` | `telemetry` | `TelemetryData` |
 | `onMavlinkMessages()` | `mavlink-messages` | `MavlinkMessageEvent[]` |
+| `onMavlinkFields()` | `mavlink-fields` | `MavlinkFieldFrame[]` |
 | `onBytesReceived()` | `bytes-received` | number |
 | `onError()` | `conn-error` | string |
 | `onLogMsg()` | `log-msg` | string |
@@ -178,11 +185,50 @@ PX4 firmware flash overlay (z-[9999]). Auto-detection on mount via `startBootloa
 
 Features: device info display (port, BL rev, board ID, flash size); firmware .bin file picker via `@tauri-apps/plugin-dialog`; Start Flash button (disabled until device+file ready); Cancel during flash; progress bar with indeterminate pulse animation during erase stage; "Flash Another" + "Close" buttons after completion; auto-scrolling log panel.
 
+### `src/components/TelemetryPlot.tsx`
+
+Real-time MAVLink telemetry charting overlay (z-[9999]). Full-screen, multi-chart dashboard with uPlot (Canvas).
+
+**Architecture:**
+- `TelemetryPlot` (overlay container): manages chart list, global time origin (`globalT0 = Date.now()` on mount), dispatches MAVLink field frames to each chart panel
+- `PlotChartPanel` (per-chart): owns uPlot instance, persistent data buffer, zoom/pan state
+- `AppendFn = (ts: number, allVals: Record<string, number>) => void` — receives ALL numeric fields of a MAVLink message, not just selected ones
+
+**ChartConfig fields:** `id, messageType, selectedFields[], yAuto, height, paused`
+
+**Data flow:**
+```
+Backend extract_fields() → emit("mavlink-fields", MavlinkFieldFrame[])
+  → TauriBridge.onMavlinkFields()
+    → TelemetryPlot: build allVals record per frame, dispatch to matching charts
+      → PlotChartPanel.appendData(): buffer all fields, extract selected fields for uPlot
+```
+
+**Persistent buffer (`dataBufferRef`):** stores `{ts: number, vals: Record<string, number>}[]` per chart. Survives field add/remove — when fields change, chart rebuilds from buffer with NaN for missing historical data. Default max 60000 points, editable in toolbar.
+
+**X axis:** relative seconds from overlay open time (`(frameTs - globalT0) / 1000`). Shows plain numbers (0, 5, 10...), no AM/PM.
+
+**Y axis modes:**
+- Auto: `appendData()` computes min/max from all data with 10% padding, applies `setScale('y', ...)` on each frame
+- Fix: initial `[-1, 1]`, user scroll-wheel zoom persists (no auto-scale override). Switching fields preserves Y range (saved/restored). Toggling Fix→Auto recalculates from data; Auto→Fix keeps current Y range.
+
+**Key behaviors:**
+- Both axes `auto: false` in uPlot opts — all scale management is manual to prevent cross-axis reset
+- X auto-scroll enforces minimum 5s window: `Math.max(range, 5)`
+- `cursor.drag: { x: true, y: true }` enables left-click pan (no `bind` override)
+- Wheel zoom: near X-axis → zoom X only, near Y-axis → zoom Y only, middle → zoom both
+- Resize handle at bottom of each panel (1.5px, `cursor-row-resize`), drag updates `config.height` + `plot.setSize()`
+- Play/Pause button: `pausedRef` skips buffer + uPlot append
+- Clear button (Trash2 icon): resets buffer + uPlot data + scales to initial state
+- Buffer stats display: `N / MAX` with editable MAX input
+
+**Series colors:** `['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa']`
+
 ## Backend Files
 
 ### `src-tauri/src/lib.rs`
 
-Tauri app builder. Manages `MavLinkState` and `BootloaderState`. Registers `tauri-plugin-log` (debug) and `tauri-plugin-dialog`. Exposes 10 commands: `connect`, `disconnect`, `send_command`, `list_serial_ports`, `set_inspector_active`, `open_mavlink_inspector`, `start_bootloader_detection`, `stop_bootloader_detection`, `flash_bootloader_firmware`, `cancel_bootloader_flash`.
+Tauri app builder. Manages `MavLinkState` and `BootloaderState`. Registers `tauri-plugin-log` (debug) and `tauri-plugin-dialog`. Exposes commands: `connect`, `disconnect`, `send_command`, `list_serial_ports`, `set_inspector_active`, `set_plot_active`, `open_mavlink_inspector`, `start_bootloader_detection`, `stop_bootloader_detection`, `flash_bootloader_firmware`, `cancel_bootloader_flash`.
 
 Serial port labeling: USB ports show product/manufacturer, VID/PID in hex, serial number. Bluetooth/PCI/Unknown get fallback labels.
 
@@ -193,6 +239,7 @@ Shared serializable event payloads (all `#[serde(rename_all = "camelCase")]`):
 - `TelemetryData`: roll, pitch, yaw, alt, battery, flightMode, isArmed, gpsCount
 - `ConnStatus`: status ("DISCONNECTED"|"CONNECTING"|"CONNECTED"), connType
 - `MavlinkMessageEvent`: sequence, timestampMs (u64), name, messageId, systemId, componentId, packetSequence, payload
+- `MavlinkFieldFrame`: name (message type), timestampMs (u64), values (Vec<(String, f64)> — all numeric fields)
 
 ### `src-tauri/src/mavlink_service.rs`
 
@@ -200,11 +247,13 @@ Core MAVLink service.
 
 **Constants:** `INSPECTOR_BATCH_INTERVAL = 16ms`, `INSPECTOR_MAX_BATCH_SIZE = 512`, `INSPECTOR_MAX_PAYLOAD_LEN = 2048`.
 
-**`MavLinkState` fields:** `command_tx` (mpsc channel), `telemetry` (Arc<Mutex<>>), `running` (AtomicBool), `bytes_received`, `conn_type`, `inspector_active` (AtomicBool).
+**`MavLinkState` fields:** `command_tx` (mpsc channel), `telemetry` (Arc<Mutex<>>), `running` (AtomicBool), `bytes_received`, `conn_type`, `inspector_active` (AtomicBool), `plot_active` (AtomicBool).
 
 **Connection:** `connect()` spawns a background thread → `mavlink::connect::<MavMessage>(&address)` → `run_recv_loop()`.
 
-**Recv loop:** Drains up to 256 frames per iteration via `conn.try_recv()`. Processes commands (ArmDisarm/Rtl/SetMode/Disconnect) first each cycle. Emits telemetry at ~30 Hz (33ms), bytes-received at same rate. Inspector messages batched every 16ms or 512 messages. Debug RX log at 1 Hz. Freezes 5s warning. Sleeps 1ms busy / 5ms idle.
+**Recv loop:** Drains up to 256 frames per iteration via `conn.try_recv()`. Processes commands (ArmDisarm/Rtl/SetMode/Disconnect) first each cycle. Emits telemetry at ~30 Hz (33ms), bytes-received at same rate. Inspector messages batched every 16ms or 512 messages. When `plot_active`: calls `extract_fields()` on each message (via `serde_json::to_value()`) to get all numeric fields, batches into `MavlinkFieldFrame`, emits `mavlink-fields` at ~33ms cadence. Debug RX log at 1 Hz. Freezes 5s warning. Sleeps 1ms busy / 5ms idle.
+
+**`extract_fields()`:** Uses `serde_json::to_value(msg)` for dynamic field extraction from ALL MAVLink message types. Extracts all JSON numbers as f64; flattens arrays into indexed fields (`fieldname_0`, `fieldname_1`...). Skips non-numeric values (strings, enums, bitmasks).
 
 **MAVLink receive:** `conn.set_allow_recv_any_version(true)` accepts both v1 and v2.
 

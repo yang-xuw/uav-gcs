@@ -116,3 +116,19 @@ export function onFlashProgress(callback: (data: FlashProgress) => void): Promis
 export function onBootloaderFound(callback: (data: BootloaderFound) => void): Promise<() => void> {
   return listen<BootloaderFound>('bootloader-found', (event) => callback(event.payload));
 }
+
+// --- Telemetry Plot ---
+
+export interface MavlinkFieldFrame {
+  name: string;
+  timestampMs: number;
+  values: [string, number][];
+}
+
+export function setPlotActive(active: boolean): Promise<void> {
+  return invoke('set_plot_active', { active });
+}
+
+export function onMavlinkFields(callback: (frames: MavlinkFieldFrame[]) => void): Promise<() => void> {
+  return listen<MavlinkFieldFrame[]>('mavlink-fields', (event) => callback(event.payload));
+}

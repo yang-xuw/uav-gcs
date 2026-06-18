@@ -117,3 +117,12 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+/* uPlot dark theme overrides */
+.uplot-dark .uplot canvas {
+  display: block;
+}
+.uplot-dark .u-over,
+.uplot-dark .u-under {
+  display: none;
+}

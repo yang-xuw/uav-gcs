@@ -16,7 +16,8 @@ import {
 import HudView from './components/HudView';
 import MavlinkInspector from './components/MavlinkInspector';
 import BootloaderDialog from './components/BootloaderDialog';
-import { Activity, Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload } from 'lucide-react';
+import TelemetryPlot from './components/TelemetryPlot';
+import { Activity, BarChart3, Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, LayersControl, LayerGroup } from 'react-leaflet';
 
 const COMMON_BAUD_RATES = ['57600', '115200', '921600', '38400', '9600'];
@@ -55,6 +56,7 @@ function GroundStationApp() {
   const [logs, setLogs] = useState<string[]>([]);
   const [showInspector, setShowInspector] = useState(false);
   const [showBootloaderDialog, setShowBootloaderDialog] = useState(false);
+  const [showPlot, setShowPlot] = useState(false);
 
   useEffect(() => {
     const unsubs: (() => void)[] = [];
@@ -203,7 +205,7 @@ function GroundStationApp() {
                 </div>
 
                 <button
-                  onClick={() => tauriConnect('tcpout:localhost:8080')}
+                  onClick={() => tauriConnect('tcpout:127.0.0.1:8080')}
                   className="flex items-center gap-1 bg-slate-700 hover:bg-slate-600 px-3 py-1.5 rounded transition-colors"
                 >
                   <Wifi size={16} /> TCP/UDP
@@ -236,6 +238,14 @@ function GroundStationApp() {
           >
             <Upload size={16} className="text-amber-400" />
             <span>FLASH</span>
+          </button>
+
+          <button
+            onClick={() => setShowPlot(true)}
+            className="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-lg border border-emerald-900/50 hover:bg-emerald-900/30 transition-colors"
+          >
+            <BarChart3 size={16} className="text-emerald-400" />
+            <span>Plot</span>
           </button>
 
           <div className="flex items-center gap-2 border-l border-slate-700 pl-6">
@@ -370,6 +380,10 @@ function GroundStationApp() {
 
       {showBootloaderDialog && (
         <BootloaderDialog onClose={() => setShowBootloaderDialog(false)} />
+      )}
+
+      {showPlot && (
+        <TelemetryPlot onClose={() => setShowPlot(false)} />
       )}
     </div>
   );

@@ -98,6 +98,12 @@ fn set_inspector_active(state: State<'_, MavLinkState>, active: bool) -> Result<
 }
 
 #[tauri::command]
+fn set_plot_active(state: State<'_, MavLinkState>, active: bool) -> Result<(), String> {
+    state.set_plot_active(active);
+    Ok(())
+}
+
+#[tauri::command]
 fn open_mavlink_inspector(state: State<'_, MavLinkState>) -> Result<(), String> {
     state.set_inspector_active(true);
     Ok(())
@@ -219,6 +225,7 @@ pub fn run() {
             list_serial_ports,
             open_mavlink_inspector,
             set_inspector_active,
+            set_plot_active,
             start_bootloader_detection,
             stop_bootloader_detection,
             flash_bootloader_firmware,
