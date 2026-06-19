@@ -37,10 +37,6 @@ impl UdpTransport {
 }
 
 impl Transport for UdpTransport {
-    fn kind(&self) -> &'static str {
-        "udp"
-    }
-
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self.socket.recv_from(buf) {
             Ok((len, _src)) => Ok(len),

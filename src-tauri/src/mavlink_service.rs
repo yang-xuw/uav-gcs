@@ -18,7 +18,6 @@ const INSPECTOR_MAX_PAYLOAD_LEN: usize = 2048;
 pub enum ServiceCommand {
     ArmDisarm(bool),
     Rtl,
-    SetMode(String),
     Disconnect,
 }
 
@@ -30,6 +29,16 @@ pub struct MavLinkState {
     conn_type: Arc<Mutex<String>>,
     inspector_active: Arc<AtomicBool>,
     plot_active: Arc<AtomicBool>,
+}
+
+struct RecvLoopContext<'a> {
+    app_handle: &'a AppHandle,
+    running: &'a AtomicBool,
+    telemetry: &'a Arc<Mutex<TelemetryData>>,
+    bytes_received: &'a Arc<Mutex<u64>>,
+    cmd_rx: mpsc::Receiver<ServiceCommand>,
+    inspector_active: &'a AtomicBool,
+    plot_active: &'a AtomicBool,
 }
 
 impl MavLinkState {
@@ -52,8 +61,6 @@ impl MavLinkState {
 
         let conn_type = if address.starts_with("serial:") {
             "SERIAL"
-        } else if address.starts_with("tcp") {
-            "NETWORK"
         } else {
             "NETWORK"
         }
@@ -107,14 +114,15 @@ impl MavLinkState {
                 running.store(true, Ordering::SeqCst);
                 Self::run_recv_loop(
                     conn,
-                    &app_handle,
-                    &running,
-                    &telemetry,
-                    &bytes_received,
-                    &conn_type,
-                    rx,
-                    &inspector_active,
-                    &plot_active,
+                    RecvLoopContext {
+                        app_handle: &app_handle,
+                        running: &running,
+                        telemetry: &telemetry,
+                        bytes_received: &bytes_received,
+                        cmd_rx: rx,
+                        inspector_active: &inspector_active,
+                        plot_active: &plot_active,
+                    },
                 );
             }
             Err(e) => {
@@ -133,17 +141,16 @@ impl MavLinkState {
         Ok(())
     }
 
-    fn run_recv_loop(
-        conn: Connection<MavMessage>,
-        app_handle: &AppHandle,
-        running: &AtomicBool,
-        telemetry: &Arc<Mutex<TelemetryData>>,
-        bytes_received: &Arc<Mutex<u64>>,
-        _conn_type: &str,
-        cmd_rx: mpsc::Receiver<ServiceCommand>,
-        inspector_active: &AtomicBool,
-        plot_active: &AtomicBool,
-    ) {
+    fn run_recv_loop(conn: Connection<MavMessage>, ctx: RecvLoopContext<'_>) {
+        let RecvLoopContext {
+            app_handle,
+            running,
+            telemetry,
+            bytes_received,
+            cmd_rx,
+            inspector_active,
+            plot_active,
+        } = ctx;
         let mut telemetry_local = TelemetryData::default();
         let mut msg_count: u64 = 0;
         let mut last_data_at = Instant::now();
@@ -189,12 +196,6 @@ impl MavLinkState {
                             0.0,
                         ) {
                             log::error!("Send RTL failed: {:?}", e);
-                        }
-                    }
-                    ServiceCommand::SetMode(mode) => {
-                        // Mode change via COMMAND_LONG
-                        if let Err(e) = send_set_mode(&conn, &mode) {
-                            log::error!("Send set mode failed: {:?}", e);
                         }
                     }
                     ServiceCommand::Disconnect => {
@@ -376,10 +377,6 @@ impl MavLinkState {
         self.plot_active.store(active, Ordering::SeqCst);
     }
 
-    pub fn is_inspector_active(&self) -> bool {
-        self.inspector_active.load(Ordering::SeqCst)
-    }
-
     pub fn disconnect(&self) {
         self.running.store(false, Ordering::SeqCst);
         // Send disconnect to unblock any pending operations
@@ -387,10 +384,6 @@ impl MavLinkState {
             let _ = tx.send(ServiceCommand::Disconnect);
         }
         *self.command_tx.lock().unwrap() = None;
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
     }
 }
 
@@ -490,13 +483,9 @@ fn parse_message(msg: &MavMessage, t: &mut TelemetryData) -> bool {
             t.alt = data.relative_alt as f64 / 1000.0;
             true
         }
-        MavMessage::SYS_STATUS(data) => {
-            if data.battery_remaining >= 0 {
-                t.battery = data.battery_remaining as i32;
-                true
-            } else {
-                false
-            }
+        MavMessage::SYS_STATUS(data) if data.battery_remaining >= 0 => {
+            t.battery = data.battery_remaining as i32;
+            true
         }
         MavMessage::GPS_RAW_INT(data) => {
             t.gps_count = data.satellites_visible;
@@ -536,8 +525,4 @@ fn send_command_long(
     conn.send(&MavHeader::default(), &msg)
         .map(|_| ())
         .map_err(|e| format!("{:?}", e))
-}
-
-fn send_set_mode(conn: &dyn MavConnection<MavMessage>, _mode: &str) -> Result<(), String> {
-    send_command_long(conn, dialect::MavCmd::MAV_CMD_DO_SET_MODE, 1.0)
 }

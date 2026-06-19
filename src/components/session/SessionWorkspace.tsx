@@ -1,13 +1,14 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore';
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
-import RawConsolePanel from './RawConsolePanel';
-import SendPanel from './SendPanel';
-import SessionLogPanel from './SessionLogPanel';
-import DecodedMessagesPanel from './DecodedMessagesPanel';
-import PlotPanel from './PlotPanel';
-import ProtocolPanelHost from './ProtocolPanelHost';
+
+const RawConsolePanel = lazy(() => import('./RawConsolePanel'));
+const SendPanel = lazy(() => import('./SendPanel'));
+const SessionLogPanel = lazy(() => import('./SessionLogPanel'));
+const DecodedMessagesPanel = lazy(() => import('./DecodedMessagesPanel'));
+const PlotPanel = lazy(() => import('./PlotPanel'));
+const ProtocolPanelHost = lazy(() => import('./ProtocolPanelHost'));
 
 // ---------------------------------------------------------------------------
 // Props
@@ -50,6 +51,12 @@ export default function SessionWorkspace({ onEditSession }: Props) {
   if (!activeSessionId || !config) {
     return <SessionEmptyState />;
   }
+
+  const tabFallback = (
+    <div className="flex h-full items-center justify-center text-xs text-slate-600">
+      Loading panel...
+    </div>
+  );
 
   const renderTabContent = () => {
     switch (activeTab) {
@@ -106,7 +113,11 @@ export default function SessionWorkspace({ onEditSession }: Props) {
       </div>
 
       {/* Tab content */}
-      <div className="flex-1 overflow-hidden">{renderTabContent()}</div>
+      <div className="flex-1 overflow-hidden">
+        <Suspense fallback={tabFallback}>
+          {renderTabContent()}
+        </Suspense>
+      </div>
     </div>
   );
 }

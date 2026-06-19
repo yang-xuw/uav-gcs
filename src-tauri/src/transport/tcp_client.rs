@@ -21,10 +21,6 @@ impl TcpClientTransport {
 }
 
 impl Transport for TcpClientTransport {
-    fn kind(&self) -> &'static str {
-        "tcp-client"
-    }
-
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self.stream.read(buf) {
             Ok(0) => Err(io::Error::new(

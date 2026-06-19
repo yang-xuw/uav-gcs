@@ -11,9 +11,6 @@ use std::io;
 // ---------------------------------------------------------------------------
 
 pub trait Transport: Send {
-    /// Returns the transport kind identifier (e.g. "serial", "tcp-client", "udp").
-    fn kind(&self) -> &'static str;
-
     /// Read bytes from the transport into `buf`. Returns the number of bytes read.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
 

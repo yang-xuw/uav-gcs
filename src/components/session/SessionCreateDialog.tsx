@@ -73,6 +73,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
   const isEdit = !!editSessionId;
   const isFileTransport = transportKind === 'file';
+  const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog');
 
   // Prefill on edit.
   useEffect(() => {
@@ -333,7 +334,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           </div>
         ) : (
           <div className="flex gap-2 mb-4">
-            {parserDescriptors.map((p) => (
+            {selectableParsers.map((p) => (
               <button
                 key={p.id}
                 onClick={() => setParserId(p.id)}
@@ -346,7 +347,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 {p.displayName}
               </button>
             ))}
-            {parserDescriptors.length === 0 && (
+            {selectableParsers.length === 0 && (
               <span className="text-xs text-slate-600">Loading parsers...</span>
             )}
           </div>

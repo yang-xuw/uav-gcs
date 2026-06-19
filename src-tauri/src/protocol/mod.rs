@@ -4,8 +4,8 @@ pub mod raw;
 pub mod registry;
 
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedMessage, ParserCapabilities,
-    ProtocolCommandRequest, RemoteLogDownloadProgress, RemoteLogEntry, SessionLogEntry,
+    ChannelDescriptor, ChannelSample, DecodedMessage, ProtocolCommandRequest,
+    RemoteLogDownloadProgress, RemoteLogEntry, SessionLogEntry,
 };
 
 // ---------------------------------------------------------------------------
@@ -18,7 +18,11 @@ pub struct ProtocolOutput {
     pub new_channels: Vec<ChannelDescriptor>,
     pub channel_samples: Vec<ChannelSample>,
     pub logs: Vec<SessionLogEntry>,
+    /// Full remote-log catalog snapshot. May be empty when the target reports
+    /// no logs, so emission is gated by `remote_log_catalog_changed`.
     pub remote_log_catalog: Vec<RemoteLogEntry>,
+    /// Whether `remote_log_catalog` should be emitted even if it is empty.
+    pub remote_log_catalog_changed: bool,
     pub remote_log_progress: Vec<RemoteLogDownloadProgress>,
     /// Byte frames to send through the transport (for on_idle-driven TX like
     /// retry LOG_REQUEST_DATA and LOG_REQUEST_END).
@@ -28,15 +32,6 @@ pub struct ProtocolOutput {
 impl ProtocolOutput {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.decoded_messages.is_empty()
-            && self.new_channels.is_empty()
-            && self.channel_samples.is_empty()
-            && self.logs.is_empty()
-            && self.remote_log_catalog.is_empty()
-            && self.remote_log_progress.is_empty()
     }
 }
 
@@ -81,15 +76,6 @@ pub struct InputCloseOutput {
 // ---------------------------------------------------------------------------
 
 pub trait ProtocolAdapter: Send {
-    /// Protocol identifier (e.g. "raw", "mavlink", "hlog").
-    fn id(&self) -> &'static str;
-
-    /// Human-readable display name.
-    fn display_name(&self) -> &'static str;
-
-    /// Capabilities of this parser.
-    fn capabilities(&self) -> ParserCapabilities;
-
     /// Called when a session using this adapter becomes connected.
     fn on_connect(&mut self) -> Result<(), String> {
         Ok(())

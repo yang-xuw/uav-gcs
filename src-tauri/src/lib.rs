@@ -205,6 +205,12 @@ pub struct BootloaderState {
     cancel_flag: Arc<AtomicBool>,
 }
 
+impl Default for BootloaderState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BootloaderState {
     pub fn new() -> Self {
         Self {

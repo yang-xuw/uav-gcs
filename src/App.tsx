@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useUavStore } from './store/useUavStore';
 import {
   connect as tauriConnect,
@@ -14,37 +14,33 @@ import {
   type SerialPortInfo,
 } from './services/TauriBridge';
 import HudView from './components/HudView';
-import MavlinkInspector from './components/MavlinkInspector';
-import BootloaderDialog from './components/BootloaderDialog';
-import TelemetryPlot from './components/TelemetryPlot';
 import { initTelemetryBuffer, teardownTelemetryBuffer } from './services/TelemetryBuffer';
 import { Activity, BarChart3, Battery, Signal, Navigation, ShieldAlert, Power, Cable, Wifi, Unplug, ChevronDown, Upload, Layers } from 'lucide-react';
-import { MapContainer, TileLayer, Marker, Popup, useMap, LayersControl, LayerGroup } from 'react-leaflet';
-import SessionSidebar from './components/session/SessionSidebar';
-import SessionWorkspace from './components/session/SessionWorkspace';
-import SessionCreateDialog from './components/session/SessionCreateDialog';
 import { useSessionEvents } from './services/useSessionEvents';
 
 const COMMON_BAUD_RATES = ['57600', '115200', '921600', '38400', '9600'];
+const MavlinkInspector = lazy(() => import('./components/MavlinkInspector'));
+const BootloaderDialog = lazy(() => import('./components/BootloaderDialog'));
+const TelemetryPlot = lazy(() => import('./components/TelemetryPlot'));
+const LegacyMapPanel = lazy(() => import('./components/LegacyMapPanel'));
+const SessionSidebar = lazy(() => import('./components/session/SessionSidebar'));
+const SessionWorkspace = lazy(() => import('./components/session/SessionWorkspace'));
+const SessionCreateDialog = lazy(() => import('./components/session/SessionCreateDialog'));
 
-function FixMapCenter() {
-  const map = useMap();
+function PanelFallback({ label }: { label: string }) {
+  return (
+    <div className="flex h-full items-center justify-center text-xs text-slate-500">
+      {label}
+    </div>
+  );
+}
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      map.invalidateSize();
-    }, 100);
-
-    const handleResize = () => map.invalidateSize();
-    window.addEventListener('resize', handleResize);
-
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('resize', handleResize);
-    };
-  }, [map]);
-
-  return null;
+function OverlayFallback({ label }: { label: string }) {
+  return (
+    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-950/70 text-sm text-slate-300 backdrop-blur-sm">
+      {label}
+    </div>
+  );
 }
 
 export default function App() {
@@ -165,38 +161,46 @@ function GroundStationApp() {
 
           <main className="flex-1 flex gap-4 min-h-0">
             <div className="w-56 shrink-0">
-              <SessionSidebar
-                onCreate={() => {
-                  setEditSessionId(undefined);
-                  setShowCreateDialog(true);
-                }}
-                onEdit={(id) => {
-                  setEditSessionId(id);
-                  setShowCreateDialog(true);
-                }}
-              />
+              <Suspense fallback={<PanelFallback label="Loading sessions..." />}>
+                <SessionSidebar
+                  onCreate={() => {
+                    setEditSessionId(undefined);
+                    setShowCreateDialog(true);
+                  }}
+                  onEdit={(id) => {
+                    setEditSessionId(id);
+                    setShowCreateDialog(true);
+                  }}
+                />
+              </Suspense>
             </div>
             <section className="flex-1 bg-slate-800 rounded-xl border border-slate-700 overflow-hidden shadow-lg">
-              <SessionWorkspace
-                onEditSession={(id) => {
-                  setEditSessionId(id);
-                  setShowCreateDialog(true);
-                }}
-              />
+              <Suspense fallback={<PanelFallback label="Loading workspace..." />}>
+                <SessionWorkspace
+                  onEditSession={(id) => {
+                    setEditSessionId(id);
+                    setShowCreateDialog(true);
+                  }}
+                />
+              </Suspense>
             </section>
           </main>
 
-          <SessionCreateDialog
-            open={showCreateDialog}
-            onClose={() => {
-              setShowCreateDialog(false);
-              setEditSessionId(undefined);
-            }}
-            editSessionId={editSessionId}
-          />
+          <Suspense fallback={showCreateDialog ? <OverlayFallback label="Loading dialog..." /> : null}>
+            <SessionCreateDialog
+              open={showCreateDialog}
+              onClose={() => {
+                setShowCreateDialog(false);
+                setEditSessionId(undefined);
+              }}
+              editSessionId={editSessionId}
+            />
+          </Suspense>
 
           {showBootloaderDialog && (
-            <BootloaderDialog onClose={() => setShowBootloaderDialog(false)} />
+            <Suspense fallback={<OverlayFallback label="Loading bootloader..." />}>
+              <BootloaderDialog onClose={() => setShowBootloaderDialog(false)} />
+            </Suspense>
           )}
         </>
       )}
@@ -422,68 +426,34 @@ function GroundStationApp() {
         </aside>
 
         <section className="flex-1 bg-slate-800 rounded-xl border border-slate-700 overflow-hidden relative shadow-lg">
-           <div className="absolute inset-0 pointer-events-none bg-blue-900/10 z-[400]"></div>
-
-          <MapContainer
-            center={[30.6586, 104.0648]}
-            zoom={15}
-            style={{ height: '100%', width: '100%', zIndex: 0 }}
-            zoomControl={false}
-          >
-            <FixMapCenter />
-
-            <LayersControl position="topright">
-
-              <LayersControl.BaseLayer checked name="Street Map">
-                <TileLayer
-                  url="http://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}"
-                  attribution="&copy; Gaode"
-                />
-              </LayersControl.BaseLayer>
-
-              <LayersControl.BaseLayer name="Satellite">
-                <TileLayer
-                  url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-                  attribution="&copy; Esri"
-                />
-              </LayersControl.BaseLayer>
-
-              <LayersControl.BaseLayer name="Hybrid (Satellite + Streets)">
-                <LayerGroup>
-                  <TileLayer
-                    url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-                  />
-                  <TileLayer
-                    url="http://webst01.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}"
-                  />
-                </LayerGroup>
-              </LayersControl.BaseLayer>
-
-            </LayersControl>
-
-            <Marker position={[30.6586, 104.0648]}>
-              <Popup>UAV Position</Popup>
-            </Marker>
-          </MapContainer>
+          <Suspense fallback={<PanelFallback label="Loading map..." />}>
+            <LegacyMapPanel />
+          </Suspense>
         </section>
 
       </main>
 
       {showInspector && (
-        <MavlinkInspector
-          onClose={() => {
-            setShowInspector(false);
-            setInspectorActive(false);
-          }}
-        />
+        <Suspense fallback={<OverlayFallback label="Loading MAVLink inspector..." />}>
+          <MavlinkInspector
+            onClose={() => {
+              setShowInspector(false);
+              setInspectorActive(false);
+            }}
+          />
+        </Suspense>
       )}
 
       {!workspaceMode && showBootloaderDialog && (
-        <BootloaderDialog onClose={() => setShowBootloaderDialog(false)} />
+        <Suspense fallback={<OverlayFallback label="Loading bootloader..." />}>
+          <BootloaderDialog onClose={() => setShowBootloaderDialog(false)} />
+        </Suspense>
       )}
 
       {showPlot && (
-        <TelemetryPlot onClose={() => setShowPlot(false)} />
+        <Suspense fallback={<OverlayFallback label="Loading plot..." />}>
+          <TelemetryPlot onClose={() => setShowPlot(false)} />
+        </Suspense>
       )}
         </>
       )}

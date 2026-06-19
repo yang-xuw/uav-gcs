@@ -74,21 +74,18 @@ mod tests {
     fn create_raw_parser() {
         let adapter = create_parser("raw");
         assert!(adapter.is_ok());
-        assert_eq!(adapter.unwrap().id(), "raw");
     }
 
     #[test]
     fn create_mavlink_parser() {
         let adapter = create_parser("mavlink");
         assert!(adapter.is_ok());
-        assert_eq!(adapter.unwrap().id(), "mavlink");
     }
 
     #[test]
     fn create_hlog_parser() {
         let adapter = create_parser("hlog");
         assert!(adapter.is_ok());
-        assert_eq!(adapter.unwrap().id(), "hlog");
     }
 
     #[test]

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::protocol::registry;
 use crate::protocol::{ProtocolAdapter, ProtocolOutput};
@@ -116,7 +116,7 @@ impl SessionManager {
 
         // Configure download root for MAVLink adapter (remote-log saves).
         if parser_id == "mavlink" {
-            let dl_dir = crate::session::manager::make_download_dir(session_id);
+            let dl_dir = crate::session::manager::make_download_dir(&app_handle, session_id);
             parser.set_download_root(dl_dir);
         }
 
@@ -214,10 +214,23 @@ impl SessionManager {
         let handle = active
             .get(&session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
+        let (reply_tx, reply_rx) = mpsc::channel();
         handle
             .tx
-            .send(WorkerCommand::SendProtocolCommand(request))
-            .map_err(|_| format!("Session {} worker is gone", session_id))
+            .send(WorkerCommand::SendProtocolCommand { request, reply_tx })
+            .map_err(|_| format!("Session {} worker is gone", session_id))?;
+
+        match reply_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+                "Session {} protocol command timed out in worker",
+                session_id
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!(
+                "Session {} worker stopped before handling command",
+                session_id
+            )),
+        }
     }
 
     pub fn send_session_text(&self, session_id: &str, text: &str) -> Result<(), String> {
@@ -226,7 +239,7 @@ impl SessionManager {
     }
 
     pub fn send_session_hex(&self, session_id: &str, hex: &str) -> Result<(), String> {
-        let hex = hex.replace(' ', "").replace('\n', "").replace('\r', "");
+        let hex = hex.replace([' ', '\n', '\r'], "");
         if hex.len() % 2 != 0 {
             return Err("Hex string must have even length".into());
         }
@@ -262,7 +275,10 @@ impl SessionManager {
 
 enum WorkerCommand {
     SendBytes(Vec<u8>),
-    SendProtocolCommand(ProtocolCommandRequest),
+    SendProtocolCommand {
+        request: ProtocolCommandRequest,
+        reply_tx: mpsc::Sender<Result<(), String>>,
+    },
     Disconnect,
 }
 
@@ -317,10 +333,13 @@ impl SessionWorker {
             while let Ok(cmd) = worker.cmd_rx.try_recv() {
                 match cmd {
                     WorkerCommand::SendBytes(data) => {
-                        worker.handle_tx_bytes(&data);
+                        if let Err(e) = worker.handle_tx_bytes(&data) {
+                            worker.emit_log(LogLevel::Error, format!("TX write error: {}", e));
+                        }
                     }
-                    WorkerCommand::SendProtocolCommand(request) => {
-                        worker.handle_tx_protocol_command(request);
+                    WorkerCommand::SendProtocolCommand { request, reply_tx } => {
+                        let result = worker.handle_tx_protocol_command(request);
+                        let _ = reply_tx.send(result);
                     }
                     WorkerCommand::Disconnect => {
                         worker.running = false;
@@ -463,9 +482,8 @@ impl SessionWorker {
 
         // Wait for disconnect.
         for cmd in cmd_rx {
-            match cmd {
-                WorkerCommand::Disconnect => break,
-                _ => {} // ignore TX commands for file sessions
+            if let WorkerCommand::Disconnect = cmd {
+                break;
             }
         }
 
@@ -488,13 +506,14 @@ impl SessionWorker {
         );
     }
 
-    fn handle_tx_bytes(&mut self, data: &[u8]) {
+    fn handle_tx_bytes(&mut self, data: &[u8]) -> Result<(), String> {
         let ts = now_millis();
-        if let Err(e) = self.transport.write_all(data) {
-            self.emit_log(LogLevel::Error, format!("TX write error: {}", e));
-            return;
-        }
-        let _ = self.transport.flush();
+        self.transport
+            .write_all(data)
+            .map_err(|e| format!("Transport write failed: {}", e))?;
+        self.transport
+            .flush()
+            .map_err(|e| format!("Transport flush failed: {}", e))?;
 
         // Emit raw TX frame preview.
         self.emit_raw_frame(RawDirection::Tx, data, ts);
@@ -502,17 +521,20 @@ impl SessionWorker {
         // Also feed TX bytes to the parser (some parsers may track their own TX).
         let output = self.parser.on_rx(data, ts);
         self.emit_protocol_output(output);
+        Ok(())
     }
 
-    fn handle_tx_protocol_command(&mut self, request: ProtocolCommandRequest) {
+    fn handle_tx_protocol_command(&mut self, request: ProtocolCommandRequest) -> Result<(), String> {
         match self.parser.build_tx(request.into()) {
             Ok(frames) => {
                 for frame in &frames {
-                    self.handle_tx_bytes(frame);
+                    self.handle_tx_bytes(frame)?;
                 }
+                Ok(())
             }
             Err(e) => {
                 self.emit_log(LogLevel::Error, format!("Protocol command failed: {}", e));
+                Err(e)
             }
         }
     }
@@ -533,12 +555,12 @@ impl SessionWorker {
     fn emit_log(&self, level: LogLevel, message: String) {
         let _ = self.app_handle.emit(
             "session-logs",
-            SessionLogEntry {
+            vec![SessionLogEntry {
                 session_id: self.session_id.clone(),
                 timestamp_ms: now_millis(),
                 level,
                 message,
-            },
+            }],
         );
     }
 
@@ -557,7 +579,7 @@ impl SessionWorker {
 
         let _ = self.app_handle.emit(
             "session-raw-frames",
-            RawFrameEvent {
+            vec![RawFrameEvent {
                 session_id: self.session_id.clone(),
                 frame_id: self.frame_id_counter.to_string(),
                 timestamp_ms: ts,
@@ -566,7 +588,7 @@ impl SessionWorker {
                 text_preview: Some(text_preview),
                 hex_preview,
                 truncated,
-            },
+            }],
         );
     }
 
@@ -616,17 +638,21 @@ impl SessionWorker {
             );
         }
 
-        for log_entry in &output.logs {
+        if !output.logs.is_empty() {
             let _ = self.app_handle.emit(
                 "session-logs",
-                SessionLogEntry {
-                    session_id: sid.clone(),
-                    ..log_entry.clone()
-                },
+                output
+                    .logs
+                    .iter()
+                    .map(|log_entry| SessionLogEntry {
+                        session_id: sid.clone(),
+                        ..log_entry.clone()
+                    })
+                    .collect::<Vec<_>>(),
             );
         }
 
-        if !output.remote_log_catalog.is_empty() {
+        if output.remote_log_catalog_changed {
             let _ = self.app_handle.emit(
                 "session-remote-log-catalog",
                 output
@@ -713,17 +739,21 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
         );
     }
 
-    for log_entry in &output.logs {
+    if !output.logs.is_empty() {
         let _ = app_handle.emit(
             "session-logs",
-            SessionLogEntry {
-                session_id: sid.to_string(),
-                ..log_entry.clone()
-            },
+            output
+                .logs
+                .iter()
+                .map(|log_entry| SessionLogEntry {
+                    session_id: sid.to_string(),
+                    ..log_entry.clone()
+                })
+                .collect::<Vec<_>>(),
         );
     }
 
-    if !output.remote_log_catalog.is_empty() {
+    if output.remote_log_catalog_changed {
         let _ = app_handle.emit(
             "session-remote-log-catalog",
             output
@@ -779,14 +809,12 @@ fn now_millis() -> u64 {
 // ---------------------------------------------------------------------------
 
 /// Determine the per-session download directory for remote logs.
-pub(crate) fn make_download_dir(session_id: &str) -> std::path::PathBuf {
-    let base = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(base)
-        .join(".local")
-        .join("share")
-        .join("uav-gcs")
+pub(crate) fn make_download_dir(app_handle: &AppHandle, session_id: &str) -> std::path::PathBuf {
+    let base = app_handle
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    base
         .join("remote-logs")
         .join(session_id)
 }

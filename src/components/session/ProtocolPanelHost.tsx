@@ -1,6 +1,8 @@
+import { lazy, Suspense } from 'react';
 import { selectActiveCapabilities } from '../../store/useSessionStore';
 import { useSessionStore } from '../../store/useSessionStore';
-import MavlinkFlightPanel from './mavlink/MavlinkFlightPanel';
+
+const MavlinkFlightPanel = lazy(() => import('./mavlink/MavlinkFlightPanel'));
 
 // ---------------------------------------------------------------------------
 // Props
@@ -29,7 +31,17 @@ export default function ProtocolPanelHost({ sessionId }: Props) {
 
   switch (panelId) {
     case 'mavlink-flight':
-      return <MavlinkFlightPanel sessionId={sessionId} />;
+      return (
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center h-full text-xs text-slate-600">
+              Loading protocol panel...
+            </div>
+          }
+        >
+          <MavlinkFlightPanel sessionId={sessionId} />
+        </Suspense>
+      );
     default:
       return (
         <div className="flex items-center justify-center h-full text-xs text-slate-600">

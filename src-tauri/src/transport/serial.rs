@@ -19,10 +19,6 @@ impl SerialTransport {
 }
 
 impl Transport for SerialTransport {
-    fn kind(&self) -> &'static str {
-        "serial"
-    }
-
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.port.read(buf)
     }

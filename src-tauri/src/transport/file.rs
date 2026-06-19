@@ -19,10 +19,6 @@ impl FileTransport {
 }
 
 impl Transport for FileTransport {
-    fn kind(&self) -> &'static str {
-        "file"
-    }
-
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.eof {
             return Ok(0);

@@ -2,8 +2,7 @@ use crate::protocol::{
     InputCloseOutput, InputCompleteness, ProtocolAdapter, ProtocolOutput, ProtocolTxRequest,
 };
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, ParserCapabilities,
-    SessionLogEntry,
+    ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
 };
 
 // ---------------------------------------------------------------------------
@@ -374,29 +373,11 @@ impl HlogAdapter {
 // ---------------------------------------------------------------------------
 
 impl ProtocolAdapter for HlogAdapter {
-    fn id(&self) -> &'static str {
-        "hlog"
-    }
-
-    fn display_name(&self) -> &'static str {
-        "HLOG"
-    }
-
-    fn capabilities(&self) -> ParserCapabilities {
-        ParserCapabilities {
-            decoded_view: true,
-            numeric_channels: true,
-            protocol_panel: None,
-            tx_templates: false,
-        }
-    }
-
     fn on_rx(&mut self, bytes: &[u8], _timestamp_ms: u64) -> ProtocolOutput {
         self.buf.extend_from_slice(bytes);
 
-        match &self.state {
-            HlogState::Failed(_) => return ProtocolOutput::new(),
-            _ => {}
+        if let HlogState::Failed(_) = &self.state {
+            return ProtocolOutput::new();
         }
 
         // Try to parse header.
@@ -749,7 +730,7 @@ mod tests {
         rec.extend_from_slice(&10u16.to_le_bytes());
         rec.extend_from_slice(&200u16.to_le_bytes()); // wrong length
         rec.extend_from_slice(&0u32.to_le_bytes());
-        rec.extend_from_slice(&vec![0u8; 200]);
+        rec.extend_from_slice(&[0u8; 200]);
 
         data.extend_from_slice(&rec);
         adapter.on_rx(&data, 0);

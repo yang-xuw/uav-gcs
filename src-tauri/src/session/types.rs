@@ -1,15 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-// ---------------------------------------------------------------------------
-// Session identity
-// ---------------------------------------------------------------------------
-
-pub type SessionId = String;
-
-// ---------------------------------------------------------------------------
-// Session status
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionStatus {
@@ -281,7 +271,6 @@ pub struct SessionLogEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
-    Debug,
     Info,
     Warn,
     Error,

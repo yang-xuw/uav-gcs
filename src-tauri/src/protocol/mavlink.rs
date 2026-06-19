@@ -9,8 +9,7 @@ use mavlink::{MavFrame, MavHeader, MavlinkVersion, MAVLinkV2MessageRaw};
 use crate::protocol::{ProtocolAdapter, ProtocolOutput, ProtocolTxRequest};
 use crate::session::types::{
     ByteRange, ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel,
-    ParserCapabilities, RemoteLogDownloadProgress, RemoteLogDownloadState, RemoteLogEntry,
-    SessionLogEntry,
+    RemoteLogDownloadProgress, RemoteLogDownloadState, RemoteLogEntry, SessionLogEntry,
 };
 
 // ---------------------------------------------------------------------------
@@ -23,6 +22,8 @@ const CATALOG_TIMEOUT_MS: u64 = 750;
 const DOWNLOAD_STALL_TIMEOUT_MS: u64 = 1000;
 /// Maximum retry rounds before giving up.
 const MAX_RETRY_ROUNDS: u32 = 5;
+/// Minimum contiguous prefix required for a saved partial HLOG to be potentially openable.
+const MIN_HLOG_SAVEABLE_PREFIX_BYTES: usize = 32;
 
 // ---------------------------------------------------------------------------
 // MAVLink protocol adapter
@@ -131,6 +132,9 @@ impl MavlinkAdapter {
         if self.catalog_listing {
             return Err("Catalog refresh already in progress".into());
         }
+        if self.download_active {
+            return Err("Cannot refresh catalog while a download is active".into());
+        }
 
         // Reset catalog state.
         self.catalog_entries.clear();
@@ -139,6 +143,10 @@ impl MavlinkAdapter {
         self.catalog_emitted = false;
         self.catalog_start_ms = now_millis();
         self.catalog_last_entry_ms = 0;
+        self.pending_download_progress = Some(self.build_catalog_progress(
+            RemoteLogDownloadState::Listing,
+            None,
+        ));
 
         // Send LOG_REQUEST_LIST.
         let msg = MavMessage::LOG_REQUEST_LIST(
@@ -157,6 +165,9 @@ impl MavlinkAdapter {
             .target_system
             .ok_or_else(|| "No HEARTBEAT target — cannot download".to_string())?;
 
+        if self.catalog_listing {
+            return Err("Catalog refresh is still in progress".into());
+        }
         if self.download_active {
             return Err("A download is already active".into());
         }
@@ -222,7 +233,7 @@ impl MavlinkAdapter {
 
     // -- Record handling ----------------------------------------------------
 
-    fn handle_heartbeat(&mut self, msg: &mavlink::dialects::ardupilotmega::HEARTBEAT_DATA, header: &MavHeader) {
+    fn handle_heartbeat(&mut self, _msg: &mavlink::dialects::ardupilotmega::HEARTBEAT_DATA, header: &MavHeader) {
         self.target_system = Some(header.system_id);
     }
 
@@ -269,6 +280,7 @@ impl MavlinkAdapter {
 
         // count == 0 means end of current transfer attempt.
         if msg.count == 0 {
+            self.download_last_progress_ms = 0;
             return;
         }
 
@@ -297,12 +309,15 @@ impl MavlinkAdapter {
         self.download_buffer[buf_ofs..buf_end].copy_from_slice(src_data);
 
         // Update received count and missing ranges.
+        let prev_received = self.download_received;
         self.update_missing_ranges(ofs, write_end);
         self.update_received_bytes();
-        self.download_last_progress_ms = now_millis();
 
-        // Emit progress.
-        self.pending_download_progress = Some(self.build_progress(RemoteLogDownloadState::Downloading));
+        if self.download_received > prev_received {
+            self.download_last_progress_ms = now_millis();
+            self.pending_download_progress =
+                Some(self.build_progress(RemoteLogDownloadState::Downloading));
+        }
     }
 
     // -- Missing-range management -------------------------------------------
@@ -332,7 +347,6 @@ impl MavlinkAdapter {
 
     fn update_received_bytes(&mut self) {
         let mut covered: u64 = 0;
-        let mut last_end: u64 = 0;
         let mut sorted = self.download_missing.clone();
         sorted.sort_by_key(|r| r.start);
 
@@ -341,6 +355,23 @@ impl MavlinkAdapter {
             covered += range.end - range.start;
         }
         self.download_received = self.download_expected_size.saturating_sub(covered);
+    }
+
+    fn build_catalog_progress(
+        &self,
+        state: RemoteLogDownloadState,
+        message: Option<String>,
+    ) -> RemoteLogDownloadProgress {
+        RemoteLogDownloadProgress {
+            session_id: String::new(),
+            log_id: 0,
+            state,
+            expected_size_bytes: 0,
+            received_size_bytes: 0,
+            missing_ranges: vec![],
+            local_path: None,
+            message,
+        }
     }
 
     fn build_progress(&self, state: RemoteLogDownloadState) -> RemoteLogDownloadProgress {
@@ -382,22 +413,17 @@ impl MavlinkAdapter {
             if elapsed >= CATALOG_TIMEOUT_MS * 2 {
                 // No entries and no explicit empty — treat as error.
                 self.catalog_listing = false;
+                output.remote_log_catalog_changed = true;
                 output.logs.push(SessionLogEntry {
                     session_id: String::new(),
                     timestamp_ms: now_millis(),
                     level: LogLevel::Error,
                     message: "Catalog refresh timed out with no response".into(),
                 });
-                self.pending_download_progress = Some(RemoteLogDownloadProgress {
-                    session_id: String::new(),
-                    log_id: 0,
-                    state: RemoteLogDownloadState::Error,
-                    expected_size_bytes: 0,
-                    received_size_bytes: 0,
-                    missing_ranges: vec![],
-                    local_path: None,
-                    message: Some("Catalog refresh timed out".into()),
-                });
+                self.pending_download_progress = Some(self.build_catalog_progress(
+                    RemoteLogDownloadState::Error,
+                    Some("Catalog refresh timed out".into()),
+                ));
             }
         }
 
@@ -417,13 +443,13 @@ impl MavlinkAdapter {
                     last_log_num: e.last_log_num,
                 })
                 .collect();
-            entries.sort_by(|a, b| b.log_id.cmp(&a.log_id)); // newest first
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.log_id)); // newest first
+            output.remote_log_catalog_changed = true;
             output.remote_log_catalog = entries;
-
-            // If catalog is complete but empty, emit empty array.
-            if output.remote_log_catalog.is_empty() && self.catalog_emitted {
-                // The empty vec itself signals empty catalog.
-            }
+            self.pending_download_progress = Some(self.build_catalog_progress(
+                RemoteLogDownloadState::Idle,
+                None,
+            ));
         }
 
         // Download timeout and retry.
@@ -436,7 +462,11 @@ impl MavlinkAdapter {
             } else if elapsed >= DOWNLOAD_STALL_TIMEOUT_MS {
                 if self.download_retry_count >= MAX_RETRY_ROUNDS {
                     // Retries exhausted — save partial.
-                    self.finalize_download_partial(&mut output, "Retry budget exhausted");
+                    self.finalize_download_incomplete(
+                        &mut output,
+                        "Retry budget exhausted",
+                        RemoteLogDownloadState::Partial,
+                    );
                 } else {
                     // Retry first missing range.
                     self.download_retry_count += 1;
@@ -481,14 +511,20 @@ impl MavlinkAdapter {
         if self.download_active && self.download_cancelled {
             self.download_cancelled = false; // consume the flag
             if self.download_received > 0 {
-                self.finalize_download_partial(&mut output, "Cancelled by user");
+                self.finalize_download_incomplete(
+                    &mut output,
+                    "Cancelled by user",
+                    RemoteLogDownloadState::Cancelled,
+                );
             } else {
+                let log_id = self.download_log_id;
+                let expected_size = self.download_expected_size;
                 self.cleanup_download();
                 self.pending_download_progress = Some(RemoteLogDownloadProgress {
                     session_id: String::new(),
-                    log_id: self.download_log_id,
+                    log_id,
                     state: RemoteLogDownloadState::Cancelled,
-                    expected_size_bytes: self.download_expected_size,
+                    expected_size_bytes: expected_size,
                     received_size_bytes: 0,
                     missing_ranges: vec![],
                     local_path: None,
@@ -506,54 +542,147 @@ impl MavlinkAdapter {
     }
 
     fn finalize_download_complete(&mut self, output: &mut ProtocolOutput) {
-        let local_path = self.save_download(".hlog");
         let log_id = self.download_log_id;
+        self.queue_request_end(output);
 
-        // Send LOG_REQUEST_END.
-        if let Some(sysid) = self.target_system {
-            let end_msg = MavMessage::LOG_REQUEST_END(
-                mavlink::dialects::ardupilotmega::LOG_REQUEST_END_DATA {
-                    target_system: sysid,
-                    target_component: 0,
-                },
-            );
-            output.pending_tx.push(serialize_message(&end_msg));
+        match self.save_download(".hlog", self.download_buffer.len()) {
+            Ok(local_path) => {
+                self.pending_download_progress = Some(RemoteLogDownloadProgress {
+                    session_id: String::new(),
+                    log_id,
+                    state: RemoteLogDownloadState::Complete,
+                    expected_size_bytes: self.download_expected_size,
+                    received_size_bytes: self.download_received,
+                    missing_ranges: vec![],
+                    local_path: Some(local_path),
+                    message: None,
+                });
+
+                output.logs.push(SessionLogEntry {
+                    session_id: String::new(),
+                    timestamp_ms: now_millis(),
+                    level: LogLevel::Info,
+                    message: format!(
+                        "Download complete: {} ({} bytes)",
+                        log_id, self.download_received
+                    ),
+                });
+            }
+            Err(err) => {
+                self.pending_download_progress = Some(RemoteLogDownloadProgress {
+                    session_id: String::new(),
+                    log_id,
+                    state: RemoteLogDownloadState::Error,
+                    expected_size_bytes: self.download_expected_size,
+                    received_size_bytes: self.download_received,
+                    missing_ranges: vec![],
+                    local_path: None,
+                    message: Some(format!("Download complete but save failed: {}", err)),
+                });
+
+                output.logs.push(SessionLogEntry {
+                    session_id: String::new(),
+                    timestamp_ms: now_millis(),
+                    level: LogLevel::Error,
+                    message: format!(
+                        "Download complete but failed to save log {}: {}",
+                        log_id, err
+                    ),
+                });
+            }
         }
+
+        self.cleanup_download();
+    }
+
+    fn finalize_download_incomplete(
+        &mut self,
+        output: &mut ProtocolOutput,
+        reason: &str,
+        requested_state: RemoteLogDownloadState,
+    ) {
+        let log_id = self.download_log_id;
+        let prefix_len = self.contiguous_prefix_len();
+        let saveable_prefix = prefix_len >= MIN_HLOG_SAVEABLE_PREFIX_BYTES;
+
+        self.queue_request_end(output);
+
+        let (final_state, local_path, progress_message, log_level) = if saveable_prefix {
+            match self.save_download(".partial.hlog", prefix_len) {
+                Ok(path) => (
+                    requested_state,
+                    Some(path),
+                    format!("{}; saved {}-byte contiguous prefix", reason, prefix_len),
+                    LogLevel::Warn,
+                ),
+                Err(err) => (
+                    RemoteLogDownloadState::Error,
+                    None,
+                    format!("Failed to save partial file: {}", err),
+                    LogLevel::Error,
+                ),
+            }
+        } else if matches!(requested_state, RemoteLogDownloadState::Cancelled) {
+            (
+                RemoteLogDownloadState::Cancelled,
+                None,
+                format!("{}; no usable HLOG prefix to save", reason),
+                LogLevel::Warn,
+            )
+        } else {
+            (
+                RemoteLogDownloadState::Error,
+                None,
+                format!("{}; no usable HLOG prefix to save", reason),
+                LogLevel::Error,
+            )
+        };
 
         self.pending_download_progress = Some(RemoteLogDownloadProgress {
             session_id: String::new(),
             log_id,
-            state: RemoteLogDownloadState::Complete,
+            state: final_state.clone(),
             expected_size_bytes: self.download_expected_size,
             received_size_bytes: self.download_received,
-            missing_ranges: vec![],
-            local_path: local_path.clone(),
-            message: None,
+            missing_ranges: self.download_missing.clone(),
+            local_path,
+            message: Some(progress_message.clone()),
         });
 
         output.logs.push(SessionLogEntry {
             session_id: String::new(),
             timestamp_ms: now_millis(),
-            level: LogLevel::Info,
-            message: format!(
-                "Download complete: {} ({} bytes)",
-                log_id,
-                self.download_received
-            ),
+            level: log_level,
+            message: match final_state {
+                RemoteLogDownloadState::Partial => format!(
+                    "Download partial: {} ({} / {} bytes): {}",
+                    log_id, self.download_received, self.download_expected_size, progress_message
+                ),
+                RemoteLogDownloadState::Cancelled => format!(
+                    "Download cancelled: {} ({} / {} bytes): {}",
+                    log_id, self.download_received, self.download_expected_size, progress_message
+                ),
+                RemoteLogDownloadState::Error => format!(
+                    "Download failed: {} ({} / {} bytes): {}",
+                    log_id, self.download_received, self.download_expected_size, progress_message
+                ),
+                _ => unreachable!(),
+            },
         });
 
         self.cleanup_download();
     }
 
-    fn finalize_download_partial(&mut self, output: &mut ProtocolOutput, reason: &str) {
-        let local_path = if self.download_received > 0 {
-            self.save_download(".partial.hlog")
-        } else {
-            None
-        };
-        let log_id = self.download_log_id;
+    fn contiguous_prefix_len(&self) -> usize {
+        let mut sorted = self.download_missing.clone();
+        sorted.sort_by_key(|range| range.start);
+        if let Some(first_missing) = sorted.first() {
+            return usize::try_from(first_missing.start).unwrap_or(self.download_buffer.len());
+        }
+        self.download_buffer.len()
+    }
 
-        // Send LOG_REQUEST_END.
+    fn queue_request_end(&self, output: &mut ProtocolOutput) {
         if let Some(sysid) = self.target_system {
             let end_msg = MavMessage::LOG_REQUEST_END(
                 mavlink::dialects::ardupilotmega::LOG_REQUEST_END_DATA {
@@ -563,32 +692,6 @@ impl MavlinkAdapter {
             );
             output.pending_tx.push(serialize_message(&end_msg));
         }
-
-        self.pending_download_progress = Some(RemoteLogDownloadProgress {
-            session_id: String::new(),
-            log_id,
-            state: RemoteLogDownloadState::Partial,
-            expected_size_bytes: self.download_expected_size,
-            received_size_bytes: self.download_received,
-            missing_ranges: self.download_missing.clone(),
-            local_path: local_path.clone(),
-            message: Some(reason.to_string()),
-        });
-
-        output.logs.push(SessionLogEntry {
-            session_id: String::new(),
-            timestamp_ms: now_millis(),
-            level: LogLevel::Warn,
-            message: format!(
-                "Download partial: {} ({} / {} bytes): {}",
-                log_id,
-                self.download_received,
-                self.download_expected_size,
-                reason
-            ),
-        });
-
-        self.cleanup_download();
     }
 
     fn cleanup_download(&mut self) {
@@ -599,30 +702,37 @@ impl MavlinkAdapter {
         self.download_buffer.clear();
         self.download_missing.clear();
         self.download_received = 0;
+        self.download_last_progress_ms = 0;
         self.download_retry_count = 0;
         self.download_requests_sent = 0;
     }
 
     // -- File save -----------------------------------------------------------
 
-    fn save_download(&self, suffix: &str) -> Option<String> {
-        let root = self.download_root.as_ref()?;
+    fn save_download(&self, suffix: &str, byte_len: usize) -> Result<String, String> {
+        let root = self
+            .download_root
+            .as_ref()
+            .ok_or_else(|| "Download directory is not configured".to_string())?;
         let file_name = format!("LOG{:05}{}", self.download_log_id, suffix);
         let path = root.join(&file_name);
 
-        if let Err(e) = std::fs::create_dir_all(root) {
-            eprintln!("Failed to create download dir {:?}: {}", root, e);
-            return None;
+        if byte_len > self.download_buffer.len() {
+            return Err(format!(
+                "Requested save length {} exceeds buffer length {}",
+                byte_len,
+                self.download_buffer.len()
+            ));
         }
 
-        // Write all received bytes (may have gaps filled with zeros from
-        // the initialized buffer).
-        if let Err(e) = std::fs::write(&path, &self.download_buffer) {
-            eprintln!("Failed to save download to {:?}: {}", path, e);
-            return None;
+        std::fs::create_dir_all(root)
+            .map_err(|e| format!("Failed to create download dir {:?}: {}", root, e))?;
+
+        if let Err(e) = std::fs::write(&path, &self.download_buffer[..byte_len]) {
+            return Err(format!("Failed to save download to {:?}: {}", path, e));
         }
 
-        Some(path.to_string_lossy().to_string())
+        Ok(path.to_string_lossy().to_string())
     }
 }
 
@@ -631,23 +741,6 @@ impl MavlinkAdapter {
 // ---------------------------------------------------------------------------
 
 impl ProtocolAdapter for MavlinkAdapter {
-    fn id(&self) -> &'static str {
-        "mavlink"
-    }
-
-    fn display_name(&self) -> &'static str {
-        "MAVLink"
-    }
-
-    fn capabilities(&self) -> ParserCapabilities {
-        ParserCapabilities {
-            decoded_view: true,
-            numeric_channels: true,
-            protocol_panel: Some("mavlink-flight".into()),
-            tx_templates: true,
-        }
-    }
-
     fn on_rx(&mut self, bytes: &[u8], _timestamp_ms: u64) -> ProtocolOutput {
         let mut output = ProtocolOutput::new();
 
@@ -888,7 +981,7 @@ fn extract_decoded_fields(msg: &MavMessage) -> Vec<DecodedField> {
                 });
             }
             serde_json::Value::Array(arr) => {
-                let values: Vec<serde_json::Value> = arr.iter().cloned().collect();
+                let values: Vec<serde_json::Value> = arr.to_vec();
                 if !values.is_empty() {
                     let all_numbers = values.iter().all(|v| v.is_number());
                     if all_numbers {
@@ -966,4 +1059,80 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("uav-gcs-{}-{}", label, now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn empty_catalog_still_emits_snapshot() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        adapter.handle_refresh().unwrap();
+
+        adapter.handle_log_entry(&mavlink::dialects::ardupilotmega::LOG_ENTRY_DATA {
+            id: 0,
+            num_logs: 0,
+            last_log_num: 0,
+            time_utc: 0,
+            size: 0,
+        });
+
+        let output = adapter.process_idle();
+        assert!(output.remote_log_catalog_changed);
+        assert!(output.remote_log_catalog.is_empty());
+        assert_eq!(output.remote_log_progress.len(), 1);
+        assert!(matches!(
+            output.remote_log_progress[0].state,
+            RemoteLogDownloadState::Idle
+        ));
+    }
+
+    #[test]
+    fn cancelled_download_saves_only_contiguous_prefix() {
+        let mut adapter = MavlinkAdapter::new();
+        let temp_dir = make_temp_dir("cancelled-prefix");
+
+        adapter.download_root = Some(temp_dir.clone());
+        adapter.target_system = Some(1);
+        adapter.download_log_id = 3;
+        adapter.download_expected_size = 64;
+        adapter.download_buffer = (0u8..64u8).collect();
+        adapter.download_missing = vec![ByteRange { start: 40, end: 64 }];
+        adapter.download_received = 40;
+        adapter.download_active = true;
+
+        let mut output = ProtocolOutput::new();
+        adapter.finalize_download_incomplete(
+            &mut output,
+            "Cancelled by user",
+            RemoteLogDownloadState::Cancelled,
+        );
+
+        let progress = adapter.pending_download_progress.as_ref().unwrap();
+        assert!(matches!(progress.state, RemoteLogDownloadState::Cancelled));
+        let path = progress.local_path.as_ref().unwrap();
+        let saved = std::fs::read(path).unwrap();
+        assert_eq!(saved.len(), 40);
+        assert_eq!(saved, (0u8..40u8).collect::<Vec<_>>());
+
+        std::fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[test]
+    fn refresh_is_rejected_while_download_active() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        adapter.download_active = true;
+
+        let err = adapter.handle_refresh().unwrap_err();
+        assert!(err.contains("download is active"));
+    }
 }

@@ -1,5 +1,4 @@
 use crate::protocol::{ProtocolAdapter, ProtocolOutput, ProtocolTxRequest};
-use crate::session::types::ParserCapabilities;
 
 /// Raw protocol adapter — no structured decoding.
 /// Emits no decoded messages, no numeric channels.
@@ -7,23 +6,6 @@ use crate::session::types::ParserCapabilities;
 pub struct RawAdapter;
 
 impl ProtocolAdapter for RawAdapter {
-    fn id(&self) -> &'static str {
-        "raw"
-    }
-
-    fn display_name(&self) -> &'static str {
-        "Raw"
-    }
-
-    fn capabilities(&self) -> ParserCapabilities {
-        ParserCapabilities {
-            decoded_view: false,
-            numeric_channels: false,
-            protocol_panel: None,
-            tx_templates: false,
-        }
-    }
-
     fn on_connect(&mut self) -> Result<(), String> {
         Ok(())
     }

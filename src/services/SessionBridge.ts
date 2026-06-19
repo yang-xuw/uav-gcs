@@ -117,7 +117,7 @@ export interface ChannelSample {
 export interface SessionLogEntry {
   sessionId: string;
   timestampMs: number;
-  level: 'debug' | 'info' | 'warn' | 'error';
+  level: 'info' | 'warn' | 'error';
   message: string;
 }
 
@@ -225,7 +225,9 @@ export function onSessionStatus(
 export function onSessionRawFrames(
   callback: (events: RawFrameEvent[]) => void,
 ): Promise<() => void> {
-  return listen<RawFrameEvent[]>('session-raw-frames', (e) => callback(e.payload));
+  return listen<RawFrameEvent | RawFrameEvent[]>('session-raw-frames', (e) =>
+    callback(Array.isArray(e.payload) ? e.payload : [e.payload]),
+  );
 }
 
 export function onSessionDecodedMessages(
@@ -249,7 +251,9 @@ export function onSessionChannelSamples(
 export function onSessionLogs(
   callback: (events: SessionLogEntry[]) => void,
 ): Promise<() => void> {
-  return listen<SessionLogEntry[]>('session-logs', (e) => callback(e.payload));
+  return listen<SessionLogEntry | SessionLogEntry[]>('session-logs', (e) =>
+    callback(Array.isArray(e.payload) ? e.payload : [e.payload]),
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -32,6 +32,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const hasActiveDownload =
     downloadProgress?.state === 'downloading' ||
     downloadProgress?.state === 'retrying';
+  const canStartDownload = isLive && !isListing && !hasActiveDownload;
 
   const handleRefresh = async () => {
     setWorkspaceError(null);
@@ -110,8 +111,16 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
           )}
           <button
             onClick={handleRefresh}
-            disabled={!isLive || isListing}
-            title={!isLive ? 'Session not connected' : isListing ? 'Listing in progress...' : 'Refresh catalog'}
+            disabled={!isLive || isListing || hasActiveDownload}
+            title={
+              !isLive
+                ? 'Session not connected'
+                : isListing
+                  ? 'Listing in progress...'
+                  : hasActiveDownload
+                    ? 'Download in progress...'
+                    : 'Refresh catalog'
+            }
             className="px-2 py-0.5 text-[10px] bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             {isListing ? 'Listing...' : 'Refresh'}
@@ -163,6 +172,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
                   key={entry.logId}
                   entry={entry}
                   downloadProgress={downloadProgress}
+                  canDownload={canStartDownload}
                   onDownload={handleDownload}
                   onOpen={handleOpenDownloaded}
                 />
@@ -262,11 +272,13 @@ function DownloadProgressBar({
 function LogRow({
   entry,
   downloadProgress,
+  canDownload,
   onDownload,
   onOpen,
 }: {
   entry: RemoteLogEntry;
   downloadProgress: RemoteLogDownloadProgress | null;
+  canDownload: boolean;
   onDownload: (logId: number) => void;
   onOpen: (logId: number, path: string) => void;
 }) {
@@ -301,7 +313,8 @@ function LogRow({
         ) : (
           <button
             onClick={() => onDownload(entry.logId)}
-            className="text-[10px] text-slate-400 hover:text-cyan-400 transition-colors"
+            disabled={!canDownload}
+            className="text-[10px] text-slate-400 hover:text-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             Download
           </button>
