@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
 
 use crate::transport::Transport;
 
@@ -10,7 +11,13 @@ pub struct TcpClientTransport {
 impl TcpClientTransport {
     pub fn open(host: &str, port: u16) -> Result<Self, String> {
         let addr = format!("{}:{}", host, port);
-        let stream = TcpStream::connect(&addr)
+        let mut addrs = addr
+            .to_socket_addrs()
+            .map_err(|e| format!("Failed to resolve {}: {}", addr, e))?;
+        let socket_addr = addrs
+            .next()
+            .ok_or_else(|| format!("No socket address resolved for {}", addr))?;
+        let stream = TcpStream::connect_timeout(&socket_addr, Duration::from_secs(2))
             .map_err(|e| format!("Failed to connect to {}: {}", addr, e))?;
         stream
             .set_nonblocking(true)

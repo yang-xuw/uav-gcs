@@ -1,4 +1,4 @@
-import { useSessionStore, selectActiveStatus, selectActiveRemoteLogCatalog, selectActiveRemoteLogDownload } from '../../../store/useSessionStore';
+import { EMPTY_REMOTE_LOG_CATALOG, useSessionStore } from '../../../store/useSessionStore';
 import {
   refreshMavlinkRemoteLogs,
   downloadMavlinkRemoteLog,
@@ -20,9 +20,11 @@ function formatSize(bytes: number): string {
 }
 
 export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
-  const status = useSessionStore(selectActiveStatus);
-  const catalog = useSessionStore(selectActiveRemoteLogCatalog);
-  const downloadProgress = useSessionStore(selectActiveRemoteLogDownload);
+  const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
+  const catalog = useSessionStore(
+    (s) => s.remoteLogCatalogBySession[sessionId] ?? EMPTY_REMOTE_LOG_CATALOG,
+  );
+  const downloadProgress = useSessionStore((s) => s.remoteLogDownloadBySession[sessionId] ?? null);
   const addSession = useSessionStore((s) => s.addSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);

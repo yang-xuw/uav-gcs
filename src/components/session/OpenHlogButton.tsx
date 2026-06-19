@@ -3,6 +3,7 @@ import {
   createSession,
   connectSession,
 } from '../../services/SessionBridge';
+import { appendAppLog } from '../../store/useAppLogStore';
 import { useSessionStore } from '../../store/useSessionStore';
 
 export default function OpenHlogButton() {
@@ -44,6 +45,11 @@ export default function OpenHlogButton() {
       addSession(config);
       setActiveSession(id);
       await connectSession(id);
+      appendAppLog({
+        level: 'info',
+        scope: 'hlog',
+        message: `Opened HLOG file: ${name}`,
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Failed to open HLOG:', e);
@@ -54,7 +60,7 @@ export default function OpenHlogButton() {
   return (
     <button
       onClick={handleOpen}
-      className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-emerald-400 hover:text-emerald-300 hover:bg-slate-800 rounded transition-colors w-full"
+      className="flex h-9 w-full items-center gap-2 rounded-md border border-slate-800 px-3 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-900 hover:text-emerald-300"
       title="Open local .hlog file"
     >
       <svg

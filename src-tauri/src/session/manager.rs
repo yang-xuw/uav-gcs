@@ -102,75 +102,87 @@ impl SessionManager {
             }
         }
 
-        // Open transport.
-        let transport = crate::transport::open_transport(&config.transport)?;
-
-        // Instantiate parser.
-        let parser_id = match &config.parser {
-            crate::session::types::ParserConfig::Raw { .. } => "raw",
-            crate::session::types::ParserConfig::Mavlink { .. } => "mavlink",
-            crate::session::types::ParserConfig::Hlog { .. } => "hlog",
-            crate::session::types::ParserConfig::Custom { id, .. } => id.as_str(),
-        };
-        let mut parser = registry::create_parser(parser_id)?;
-
-        // Configure download root for MAVLink adapter (remote-log saves).
-        if parser_id == "mavlink" {
-            let dl_dir = crate::session::manager::make_download_dir(&app_handle, session_id);
-            parser.set_download_root(dl_dir);
-        }
-
         let is_file = matches!(config.transport, TransportConfig::File { .. });
         let sid = session_id.to_string();
         let worker_id = self.next_worker_id.fetch_add(1, Ordering::Relaxed);
 
-        if is_file {
-            // File session: emit loading, not connecting.
-            let _ = app_handle.emit(
-                "session-status",
-                SessionStatusEvent {
-                    session_id: sid.clone(),
-                    status: SessionStatus::Loading,
-                    message: None,
+        let _ = app_handle.emit(
+            "session-status",
+            SessionStatusEvent {
+                session_id: sid.clone(),
+                status: if is_file {
+                    SessionStatus::Loading
+                } else {
+                    SessionStatus::Connecting
                 },
-            );
+                message: None,
+            },
+        );
 
-            let (tx, rx) = mpsc::channel::<WorkerCommand>();
-            {
-                let mut active = self.active_tx.lock().unwrap();
-                active.insert(sid.clone(), ActiveWorkerHandle { worker_id, tx });
-            }
-
-            let sid_clone = sid.clone();
-            let active_tx = Arc::clone(&self.active_tx);
-            std::thread::spawn(move || {
-                SessionWorker::run_file_session(sid_clone, app_handle, transport, parser, rx);
-                cleanup_worker_slot(&active_tx, &sid, worker_id);
-            });
-        } else {
-            // Live session: emit connecting.
-            let _ = app_handle.emit(
-                "session-status",
-                SessionStatusEvent {
-                    session_id: sid.clone(),
-                    status: SessionStatus::Connecting,
-                    message: None,
-                },
-            );
-
-            let (tx, rx) = mpsc::channel::<WorkerCommand>();
-            {
-                let mut active = self.active_tx.lock().unwrap();
-                active.insert(sid.clone(), ActiveWorkerHandle { worker_id, tx });
-            }
-
-            let sid_clone = sid.clone();
-            let active_tx = Arc::clone(&self.active_tx);
-            std::thread::spawn(move || {
-                SessionWorker::run(sid_clone, app_handle, transport, parser, rx);
-                cleanup_worker_slot(&active_tx, &sid, worker_id);
-            });
+        let (tx, rx) = mpsc::channel::<WorkerCommand>();
+        {
+            let mut active = self.active_tx.lock().unwrap();
+            active.insert(sid.clone(), ActiveWorkerHandle { worker_id, tx });
         }
+
+        let sid_clone = sid.clone();
+        let active_tx = Arc::clone(&self.active_tx);
+        let config_for_worker = config.clone();
+        let app_for_worker = app_handle.clone();
+
+        std::thread::spawn(move || {
+            let transport = match crate::transport::open_transport(&config_for_worker.transport) {
+                Ok(transport) => transport,
+                Err(error) => {
+                    let _ = app_for_worker.emit(
+                        "session-status",
+                        SessionStatusEvent {
+                            session_id: sid_clone.clone(),
+                            status: SessionStatus::Error,
+                            message: Some(error),
+                        },
+                    );
+                    cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+                    return;
+                }
+            };
+
+            let parser_id = match &config_for_worker.parser {
+                crate::session::types::ParserConfig::Raw { .. } => "raw",
+                crate::session::types::ParserConfig::Mavlink { .. } => "mavlink",
+                crate::session::types::ParserConfig::Hlog { .. } => "hlog",
+                crate::session::types::ParserConfig::Custom { id, .. } => id.as_str(),
+            };
+
+            let mut parser = match registry::create_parser(parser_id) {
+                Ok(parser) => parser,
+                Err(error) => {
+                    let _ = app_for_worker.emit(
+                        "session-status",
+                        SessionStatusEvent {
+                            session_id: sid_clone.clone(),
+                            status: SessionStatus::Error,
+                            message: Some(error),
+                        },
+                    );
+                    cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+                    return;
+                }
+            };
+
+            if parser_id == "mavlink" {
+                let dl_dir = crate::session::manager::make_download_dir(&app_for_worker, &sid_clone);
+                parser.set_download_root(dl_dir);
+            }
+
+            if is_file {
+                SessionWorker::run_file_session(sid_clone.clone(), app_for_worker, transport, parser, rx);
+            } else {
+                SessionWorker::run(sid_clone.clone(), app_for_worker, transport, parser, rx);
+            }
+
+            cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+        });
 
         Ok(())
     }

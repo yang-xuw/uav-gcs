@@ -1,19 +1,29 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
-import { Move, Pause, Play, Trash2, ZoomIn } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Move, Pause, Play, Trash2, X, ZoomIn } from 'lucide-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
-import type { ChannelDescriptor, ChannelSample } from '../../services/SessionBridge';
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
+import type { ChannelSample } from '../../services/SessionBridge';
 
 export type DragMode = 'pan' | 'zoom';
 export type YMode = 'auto' | 'fixed';
 export type TimelineMode = 'runtime-relative' | 'source-relative';
 
+export interface PlotFieldOption {
+  channelKey: string;
+  fieldKey: string;
+  displayName: string;
+  unit?: string;
+}
+
+export interface PlotMessageOption {
+  messageName: string;
+  displayName: string;
+  fields: PlotFieldOption[];
+}
+
 export interface PlotChartConfig {
   id: string;
+  selectedMessageName: string;
   selectedChannelKeys: string[];
   height: number;
   paused: boolean;
@@ -23,9 +33,8 @@ export interface PlotChartConfig {
 }
 
 interface Props {
-  sessionId: string;
   config: PlotChartConfig;
-  availableChannels: ChannelDescriptor[];
+  messageOptions: PlotMessageOption[];
   sampleMap: Record<string, ChannelSample[]>;
   sessionStartedAtMs: number;
   timelineMode: TimelineMode;
@@ -34,25 +43,77 @@ interface Props {
   clearEpoch: number;
 }
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
+interface CursorSeriesValue {
+  key: string;
+  label: string;
+  unit?: string;
+  value: number | null;
+  color: string;
+}
+
+interface CursorInfo {
+  left: number;
+  top: number;
+  containerWidth: number;
+  x: number;
+  values: CursorSeriesValue[];
+}
 
 const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa'];
 const LIVE_WINDOW_S = 5;
 const MIN_CHART_HEIGHT = 120;
+const MIN_X_SPAN_S = 0.05;
+const MIN_Y_SPAN = 1e-6;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
 
-/** Convert timestampMs to session-relative seconds. */
 function toRelSec(tsMs: number, startedAtMs: number, mode: TimelineMode): number {
   if (mode === 'source-relative') return tsMs / 1000;
   return (tsMs - startedAtMs) / 1000;
 }
 
-/** Build uPlot AlignedData from channel samples. */
+function getTickDecimals(step: number) {
+  if (!Number.isFinite(step) || step <= 0) return 0;
+
+  let scaled = step;
+  let decimals = 0;
+
+  while (decimals < 6 && Math.abs(Math.round(scaled) - scaled) > 1e-9) {
+    scaled *= 10;
+    decimals += 1;
+  }
+
+  return decimals;
+}
+
+function formatAxisTick(value: number, step: number, suffix = '') {
+  const decimals = getTickDecimals(step);
+  const text = value.toFixed(decimals);
+  const normalized = Math.abs(Number(text)) < 1e-9 ? '0' : text;
+  const compact = normalized.includes('.')
+    ? normalized.replace(/0+$/, '').replace(/\.$/, '')
+    : normalized;
+  return `${compact}${suffix}`;
+}
+
+function fmtNumber(value: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const abs = Math.abs(value);
+  if (abs >= 1000 || (abs > 0 && abs < 0.01)) {
+    return value.toExponential(2);
+  }
+  return value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+function emptyAlignedData(seriesCount: number): uPlot.AlignedData {
+  return [
+    [0, 1],
+    ...Array.from({ length: seriesCount }, () => [null, null]),
+  ] as uPlot.AlignedData;
+}
+
 function buildAlignedData(
   sampleMap: Record<string, ChannelSample[]>,
   selectedKeys: string[],
@@ -63,69 +124,124 @@ function buildAlignedData(
 
   const tsSet = new Set<number>();
   for (const key of selectedKeys) {
-    for (const s of sampleMap[key] ?? []) {
-      tsSet.add(s.timestampMs);
+    for (const sample of sampleMap[key] ?? []) {
+      tsSet.add(sample.timestampMs);
     }
   }
+
   if (tsSet.size === 0) return null;
-  if (tsSet.size === 1) tsSet.add([...tsSet][0] + 1);
+
   const sortedTs = [...tsSet].sort((a, b) => a - b);
+  if (sortedTs.length === 1) {
+    sortedTs.push(sortedTs[0] + 1);
+  }
 
-  const xs = sortedTs.map((t) => toRelSec(t, startedAtMs, mode));
-
-  const series: (number | null)[][] = selectedKeys.map((key) => {
-    const samples = sampleMap[key] ?? [];
-    const valMap = new Map<number, number>();
-    for (const s of samples) {
-      // Keep latest value for duplicate timestamps.
-      valMap.set(s.timestampMs, s.value);
+  const xs = sortedTs.map((ts) => toRelSec(ts, startedAtMs, mode));
+  const ys = selectedKeys.map((key) => {
+    const valueByTs = new Map<number, number>();
+    for (const sample of sampleMap[key] ?? []) {
+      valueByTs.set(sample.timestampMs, sample.value);
     }
-    return sortedTs.map((t) => {
-      const v = valMap.get(t);
-      return v !== undefined ? v : null;
-    });
+    return sortedTs.map((ts) => valueByTs.get(ts) ?? null);
   });
 
-  return [xs, ...series] as uPlot.AlignedData;
+  return [xs, ...ys] as uPlot.AlignedData;
 }
 
-/** Compute the follow-live X window: full extent if < LIVE_WINDOW_S, else latest N seconds. */
-function computeLiveWindow(xs: number[]): { min: number; max: number } {
+function computeFullWindow(xs: number[]): { min: number; max: number } {
   if (xs.length === 0) return { min: 0, max: LIVE_WINDOW_S };
-  const xMin = xs[0];
-  const xMax = xs[xs.length - 1];
-  const extent = xMax - xMin;
-  if (extent < LIVE_WINDOW_S) return { min: xMin, max: xMax };
-  return { min: xMax - LIVE_WINDOW_S, max: xMax };
+
+  const first = xs[0];
+  const last = xs[xs.length - 1];
+  if (last - first < MIN_X_SPAN_S) {
+    return { min: first, max: first + Math.max(1, LIVE_WINDOW_S / 5) };
+  }
+
+  return { min: first, max: last };
 }
 
-/** Auto-scale Y from points in [xMin, xMax]. */
-function autoScaleY(plot: uPlot, data: uPlot.AlignedData, xMin: number, xMax: number) {
+function computeFollowWindow(xs: number[], span = LIVE_WINDOW_S): { min: number; max: number } {
+  const safeSpan = Math.max(span, MIN_X_SPAN_S);
+  if (xs.length === 0) return { min: 0, max: safeSpan };
+
+  const first = xs[0];
+  const last = xs[xs.length - 1];
+  if (last - first <= safeSpan) {
+    return {
+      min: first,
+      max: Math.max(last, first + safeSpan),
+    };
+  }
+
+  return {
+    min: last - safeSpan,
+    max: last,
+  };
+}
+
+function zoomRange(
+  min: number,
+  max: number,
+  anchor: number,
+  factor: number,
+  minSpan: number,
+): { min: number; max: number } | null {
+  const nextMin = anchor - (anchor - min) * factor;
+  const nextMax = anchor + (max - anchor) * factor;
+  if (nextMax - nextMin < minSpan) return null;
+  return { min: nextMin, max: nextMax };
+}
+
+function autoScaleY(
+  plot: uPlot,
+  data: uPlot.AlignedData,
+  selectedKeys: string[],
+  hiddenKeys: Set<string>,
+  xMin: number,
+  xMax: number,
+) {
   const xs = data[0] as number[];
-  let dMin = Infinity;
-  let dMax = -Infinity;
-  for (let i = 1; i < data.length; i++) {
-    const ys = data[i] as (number | null)[];
-    for (let j = 0; j < xs.length; j++) {
-      if (xs[j] < xMin || xs[j] > xMax) continue;
-      const v = ys[j];
-      if (v != null && v < dMin) dMin = v;
-      if (v != null && v > dMax) dMax = v;
+  let min = Infinity;
+  let max = -Infinity;
+
+  for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
+    if (hiddenKeys.has(selectedKeys[seriesIndex - 1])) continue;
+
+    const ys = data[seriesIndex] as (number | null)[];
+    for (let pointIndex = 0; pointIndex < xs.length; pointIndex += 1) {
+      if (xs[pointIndex] < xMin || xs[pointIndex] > xMax) continue;
+      const value = ys[pointIndex];
+      if (value == null || Number.isNaN(value)) continue;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
     }
   }
-  if (dMin === Infinity) return;
-  const pad = (dMax - dMin) * 0.1 || 1;
-  plot.setScale('y', { min: dMin - pad, max: dMax + pad });
+
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    plot.setScale('y', { min: -1, max: 1 });
+    return;
+  }
+
+  const pad = (max - min) * 0.1 || 1;
+  plot.setScale('y', { min: min - pad, max: max + pad });
 }
 
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
+function hasDataSamples(data: uPlot.AlignedData | null): boolean {
+  if (!data || data.length < 2) return false;
+
+  for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
+    const ys = data[seriesIndex] as (number | null)[];
+    if (ys.some((value) => value != null && !Number.isNaN(value))) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 export default function PlotChartPanel({
-  sessionId,
   config,
-  availableChannels,
+  messageOptions,
   sampleMap,
   sessionStartedAtMs,
   timelineMode,
@@ -133,143 +249,521 @@ export default function PlotChartPanel({
   onRemove,
   clearEpoch,
 }: Props) {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const plotHostRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<uPlot | null>(null);
   const dataRef = useRef<uPlot.AlignedData | null>(null);
-  const followingRef = useRef(true);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const interactionsCleanupRef = useRef<(() => void) | null>(null);
+
+  const pausedRef = useRef(config.paused);
   const dragModeRef = useRef(config.dragMode);
-  dragModeRef.current = config.dragMode;
   const yModeRef = useRef(config.yMode);
+  const fixedYRangeRef = useRef(config.fixedYRange);
+  const selectedKeysRef = useRef<string[]>([]);
+  const hiddenKeysRef = useRef<Set<string>>(new Set());
+  const mouseInsideRef = useRef(false);
+  const viewRef = useRef<{
+    x: { min: number; max: number } | null;
+    y: { min: number; max: number } | null;
+  }>({ x: null, y: null });
+  const clearEpochRef = useRef(clearEpoch);
+
+  const onConfigChangeRef = useRef(onConfigChange);
+  onConfigChangeRef.current = onConfigChange;
+
+  const [cursorInfo, setCursorInfo] = useState<CursorInfo | null>(null);
+  const [tooltipWidth, setTooltipWidth] = useState(0);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [hiddenChannelKeys, setHiddenChannelKeys] = useState<string[]>([]);
+
+  pausedRef.current = config.paused;
+  dragModeRef.current = config.dragMode;
   yModeRef.current = config.yMode;
 
-  const [channelQuery, setChannelQuery] = useState('');
-
-  // Reset following on clearEpoch.
-  useEffect(() => {
-    followingRef.current = true;
-    if (plotRef.current) {
-      const empty: uPlot.AlignedData = [[0], ...config.selectedChannelKeys.map(() => [NaN])];
-      plotRef.current.setData(empty);
-      dataRef.current = empty;
+  const fieldByKey = useMemo(() => {
+    const map = new Map<string, PlotFieldOption>();
+    for (const message of messageOptions) {
+      for (const field of message.fields) {
+        map.set(field.channelKey, field);
+      }
     }
-  }, [clearEpoch]);
+    return map;
+  }, [messageOptions]);
 
-  // Channel query filter.
-  const filteredChannels = useMemo(() => {
-    if (!channelQuery.trim()) return availableChannels;
-    const q = channelQuery.toLowerCase();
-    return availableChannels.filter((ch) => {
-      if (ch.displayName.toLowerCase().includes(q)) return true;
-      if (ch.channelKey.toLowerCase().includes(q)) return true;
-      if (ch.sourceMessageName?.toLowerCase().includes(q)) return true;
-      if (ch.sourceFieldKey?.toLowerCase().includes(q)) return true;
-      return ch.tags?.some((t) => t.toLowerCase().includes(q)) ?? false;
-    });
-  }, [availableChannels, channelQuery]);
-
-  const toggleChannel = (key: string) => {
-    const keys = config.selectedChannelKeys;
-    const next = keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key];
-    onConfigChange({ ...config, selectedChannelKeys: next });
-  };
-
-  // Boolean that only flips on the 0↔N boundary.  Used by the creation
-  // effect to detect empty→non-empty and non-empty→empty transitions
-  // without re-triggering on every new sample (1→2→3…).
-  const hasSamples = config.selectedChannelKeys.some(
-    (k) => (sampleMap[k]?.length ?? 0) > 0,
+  const selectedMessage = useMemo(
+    () =>
+      messageOptions.find((message) => message.messageName === config.selectedMessageName) ?? null,
+    [config.selectedMessageName, messageOptions],
   );
 
-  // Build/render uPlot.
-  useEffect(() => {
-    if (!containerRef.current) return;
+  const selectableFields = selectedMessage?.fields ?? [];
 
-    // While paused, preserve the currently frozen view exactly as-is.
-    // This also prevents 0→N sample transitions from creating a new plot
-    // from live store data until the user explicitly resumes.
-    if (config.paused) {
-      return;
-    }
+  const selectedFieldOptions = useMemo(
+    () =>
+      config.selectedChannelKeys
+        .map((key) => fieldByKey.get(key))
+        .filter(Boolean) as PlotFieldOption[],
+    [config.selectedChannelKeys, fieldByKey],
+  );
+
+  const selectedFieldOptionsRef = useRef(selectedFieldOptions);
+  selectedFieldOptionsRef.current = selectedFieldOptions;
+
+  const hiddenKeySet = useMemo(() => new Set(hiddenChannelKeys), [hiddenChannelKeys]);
+  hiddenKeysRef.current = hiddenKeySet;
+  selectedKeysRef.current = selectedFieldOptions.map((field) => field.channelKey);
+
+  const selectedFieldKeySignature = useMemo(
+    () => selectedFieldOptions.map((field) => field.channelKey).join('\u0000'),
+    [selectedFieldOptions],
+  );
+
+  const hiddenKeySignature = useMemo(
+    () => hiddenChannelKeys.join('\u0000'),
+    [hiddenChannelKeys],
+  );
+  const hasCursorInfo = cursorInfo !== null;
+
+  useLayoutEffect(() => {
+    const tooltip = tooltipRef.current;
+    if (!tooltip) return;
+
+    const updateWidth = () => {
+      const nextWidth = tooltip.getBoundingClientRect().width;
+      setTooltipWidth((currentWidth) =>
+        Math.abs(currentWidth - nextWidth) < 0.5 ? currentWidth : nextWidth,
+      );
+    };
+
+    updateWidth();
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(tooltip);
+    return () => observer.disconnect();
+  }, [hasCursorInfo, selectedFieldKeySignature]);
+
+  const hasSamples = selectedFieldOptions.some(
+    (field) => (sampleMap[field.channelKey]?.length ?? 0) > 0,
+  );
+
+  const destroyPlot = useCallback(() => {
+    interactionsCleanupRef.current?.();
+    interactionsCleanupRef.current = null;
 
     if (plotRef.current) {
       plotRef.current.destroy();
       plotRef.current = null;
     }
+  }, []);
 
-    if (config.selectedChannelKeys.length === 0) {
-      dataRef.current = null;
+  const applyYScaleForCurrentWindow = useCallback((plot: uPlot) => {
+    const data = dataRef.current;
+    if (!data) return;
+
+    const xScale = plot.scales.x;
+    if (xScale.min == null || xScale.max == null) return;
+
+    autoScaleY(
+      plot,
+      data,
+      selectedKeysRef.current,
+      hiddenKeysRef.current,
+      xScale.min,
+      xScale.max,
+    );
+
+    const yScale = plot.scales.y;
+    if (yScale.min != null && yScale.max != null) {
+      viewRef.current.y = { min: yScale.min, max: yScale.max };
+    }
+  }, []);
+
+  const updateCursorOverlay = useCallback(
+    (plot: uPlot) => {
+      const data = dataRef.current;
+      const idx = plot.cursor.idx;
+
+      if (!data || idx == null || idx < 0) return;
+
+      const xs = data[0] as number[];
+      if (idx >= xs.length) return;
+
+      const options = selectedFieldOptionsRef.current;
+      const values: CursorSeriesValue[] = [];
+      options.forEach((field, seriesIndex) => {
+        if (hiddenKeysRef.current.has(field.channelKey)) return;
+        values.push({
+          key: field.channelKey,
+          label: field.displayName,
+          unit: field.unit,
+          color: SERIES_COLORS[seriesIndex % SERIES_COLORS.length],
+          value: ((data[seriesIndex + 1] as (number | null)[])[idx] ?? null),
+        });
+      });
+
+      const overRect = plot.over.getBoundingClientRect();
+      const wrapper = wrapperRef.current;
+      const wrapperRect = wrapper?.getBoundingClientRect();
+      setCursorInfo({
+        left:
+          overRect.left -
+          (wrapperRect?.left ?? 0) +
+          (plot.cursor.left ?? plot.valToPos(xs[idx], 'x')),
+        top:
+          overRect.top -
+          (wrapperRect?.top ?? 0) +
+          (plot.cursor.top ?? plot.over.clientHeight / 2),
+        containerWidth: wrapper?.clientWidth ?? overRect.right,
+        x: xs[idx],
+        values,
+      });
+    },
+    [],
+  );
+
+  const setCursorToIndex = useCallback(
+    (plot: uPlot, index: number) => {
+      const data = dataRef.current;
+      if (!data) return;
+
+      const xs = data[0] as number[];
+      if (index < 0 || index >= xs.length) return;
+
+      const xPos = plot.valToPos(xs[index], 'x');
+      const yPos = plot.cursor.top ?? plot.over.clientHeight / 2;
+      plot.setCursor({ left: xPos, top: yPos }, false);
+      updateCursorOverlay(plot);
+    },
+    [updateCursorOverlay],
+  );
+
+  const syncCursorToLatest = useCallback(
+    (plot: uPlot) => {
+      const data = dataRef.current;
+      if (!hasDataSamples(data)) {
+        setCursorInfo(null);
+        return;
+      }
+
+      const xs = data?.[0] as number[];
+      setCursorToIndex(plot, xs.length - 1);
+    },
+    [setCursorToIndex],
+  );
+
+  const applySeriesVisibility = useCallback(
+    (plot: uPlot) => {
+      const options = selectedFieldOptionsRef.current;
+      options.forEach((field, seriesIndex) => {
+        plot.setSeries(
+          seriesIndex + 1,
+          { show: !hiddenKeysRef.current.has(field.channelKey) },
+          false,
+        );
+      });
+
+      if (yModeRef.current === 'auto') {
+        applyYScaleForCurrentWindow(plot);
+      } else if (fixedYRangeRef.current) {
+        plot.setScale('y', fixedYRangeRef.current);
+        viewRef.current.y = { ...fixedYRangeRef.current };
+      }
+      updateCursorOverlay(plot);
+    },
+    [applyYScaleForCurrentWindow, updateCursorOverlay],
+  );
+
+  const attachInteractions = useCallback(
+    (plot: uPlot) => {
+      const wrapper = wrapperRef.current;
+      const over = plot.over;
+      if (!wrapper) return;
+
+      let panning = false;
+      let lastClientX = 0;
+      let lastClientY = 0;
+
+      const handleWheel = (event: WheelEvent) => {
+        event.preventDefault();
+
+        const overRect = over.getBoundingClientRect();
+        const plotX = clamp(event.clientX - overRect.left, 0, overRect.width);
+        const plotY = clamp(event.clientY - overRect.top, 0, overRect.height);
+
+        const inPlotRegion =
+          event.clientX >= overRect.left &&
+          event.clientX <= overRect.right &&
+          event.clientY >= overRect.top &&
+          event.clientY <= overRect.bottom;
+        const inXAxisRegion =
+          event.clientX >= overRect.left &&
+          event.clientX <= overRect.right &&
+          event.clientY > overRect.bottom;
+        const inYAxisRegion =
+          event.clientY >= overRect.top &&
+          event.clientY <= overRect.bottom &&
+          event.clientX < overRect.left;
+
+        const xScale = plot.scales.x;
+        const yScale = plot.scales.y;
+        const factor = event.deltaY < 0 ? 0.85 : 1.15;
+
+        let nextX: { min: number; max: number } | null = null;
+        let nextY: { min: number; max: number } | null = null;
+
+        if ((inPlotRegion || inXAxisRegion) && xScale.min != null && xScale.max != null) {
+          const anchorX = plot.posToVal(plotX, 'x');
+          nextX = zoomRange(xScale.min, xScale.max, anchorX, factor, MIN_X_SPAN_S);
+        }
+
+        if (
+          yModeRef.current === 'fixed' &&
+          (inPlotRegion || inYAxisRegion) &&
+          yScale.min != null &&
+          yScale.max != null
+        ) {
+          const anchorY = plot.posToVal(plotY, 'y');
+          nextY = zoomRange(yScale.min, yScale.max, anchorY, factor, MIN_Y_SPAN);
+        }
+
+        if (inXAxisRegion && nextX) {
+          plot.setScale('x', nextX);
+          viewRef.current.x = nextX;
+          if (yModeRef.current === 'auto') {
+            applyYScaleForCurrentWindow(plot);
+          }
+          updateCursorOverlay(plot);
+          return;
+        }
+
+        if (inYAxisRegion && nextY) {
+          plot.setScale('y', nextY);
+          viewRef.current.y = nextY;
+          updateCursorOverlay(plot);
+          return;
+        }
+
+        if (nextX) {
+          plot.setScale('x', nextX);
+          viewRef.current.x = nextX;
+        }
+
+        if (nextY) {
+          plot.setScale('y', nextY);
+          viewRef.current.y = nextY;
+        } else if (nextX && yModeRef.current === 'auto') {
+          applyYScaleForCurrentWindow(plot);
+        }
+
+        updateCursorOverlay(plot);
+      };
+
+      const handleMouseDown = (event: MouseEvent) => {
+        if (dragModeRef.current !== 'pan' || event.button !== 0) return;
+        event.preventDefault();
+        panning = true;
+        lastClientX = event.clientX;
+        lastClientY = event.clientY;
+      };
+
+      const handleMouseMove = (event: MouseEvent) => {
+        if (!panning) return;
+
+        const xScale = plot.scales.x;
+        const yScale = plot.scales.y;
+        if (xScale.min == null || xScale.max == null) return;
+
+        const width = over.clientWidth || 1;
+        const height = over.clientHeight || 1;
+        const dxPx = event.clientX - lastClientX;
+        const dyPx = event.clientY - lastClientY;
+        lastClientX = event.clientX;
+        lastClientY = event.clientY;
+
+        const xSpan = xScale.max - xScale.min;
+        const dxValue = (dxPx / width) * xSpan;
+        plot.setScale('x', { min: xScale.min - dxValue, max: xScale.max - dxValue });
+        viewRef.current.x = { min: xScale.min - dxValue, max: xScale.max - dxValue };
+
+        if (
+          yModeRef.current === 'fixed' &&
+          yScale.min != null &&
+          yScale.max != null
+        ) {
+          const ySpan = yScale.max - yScale.min;
+          const dyValue = -(dyPx / height) * ySpan;
+          const nextY = { min: yScale.min - dyValue, max: yScale.max - dyValue };
+          plot.setScale('y', nextY);
+          viewRef.current.y = nextY;
+        }
+
+        updateCursorOverlay(plot);
+      };
+
+      const stopPanning = () => {
+        panning = false;
+      };
+
+      const handleMouseEnter = () => {
+        mouseInsideRef.current = true;
+      };
+
+      const handleMouseLeave = () => {
+        mouseInsideRef.current = false;
+      };
+
+      wrapper.addEventListener('wheel', handleWheel, { passive: false });
+      over.addEventListener('mousedown', handleMouseDown);
+      over.addEventListener('mouseenter', handleMouseEnter);
+      over.addEventListener('mouseleave', handleMouseLeave);
+      window.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseup', stopPanning);
+
+      interactionsCleanupRef.current = () => {
+        wrapper.removeEventListener('wheel', handleWheel);
+        over.removeEventListener('mousedown', handleMouseDown);
+        over.removeEventListener('mouseenter', handleMouseEnter);
+        over.removeEventListener('mouseleave', handleMouseLeave);
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', stopPanning);
+      };
+    },
+    [applyYScaleForCurrentWindow, updateCursorOverlay],
+  );
+
+  // Validate selectedChannelKeys — prune invalid keys
+  useEffect(() => {
+    const validKeys = new Set(fieldByKey.keys());
+    const nextKeys = config.selectedChannelKeys.filter((key) => validKeys.has(key));
+
+    if (nextKeys.length !== config.selectedChannelKeys.length) {
+      onConfigChangeRef.current({
+        ...config,
+        selectedChannelKeys: nextKeys,
+      });
+    }
+  }, [config.selectedChannelKeys, fieldByKey, config]);
+
+  // Validate selectedMessageName — clear if the message no longer exists
+  useEffect(() => {
+    if (!config.selectedMessageName || selectedMessage) return;
+
+    onConfigChangeRef.current({
+      ...config,
+      selectedMessageName: '',
+    });
+  }, [config.selectedMessageName, selectedMessage, config]);
+
+  // Clean up hidden keys when selected keys change
+  useEffect(() => {
+    setHiddenChannelKeys((prev) => {
+      const valid = new Set(config.selectedChannelKeys);
+      const next = prev.filter((key) => valid.has(key));
+      if (next.length === prev.length && next.every((key, index) => key === prev[index])) {
+        return prev;
+      }
+      return next;
+    });
+  }, [config.selectedChannelKeys]);
+
+  // Create / destroy uPlot
+  useEffect(() => {
+    destroyPlot();
+    dataRef.current = null;
+    setCursorInfo(null);
+
+    if (!plotHostRef.current || selectedFieldOptions.length === 0) {
       return;
     }
 
-    const rect = containerRef.current.getBoundingClientRect();
-    const w = Math.max(300, (rect.width || 800) - 48);
+    const aligned = buildAlignedData(
+      sampleMap,
+      selectedFieldOptions.map((field) => field.channelKey),
+      sessionStartedAtMs,
+      timelineMode,
+    );
+    const initialData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
+    dataRef.current = initialData;
 
-    const aligned = buildAlignedData(sampleMap, config.selectedChannelKeys, sessionStartedAtMs, timelineMode);
-    if (!aligned) return;
+    const width = Math.max(
+      360,
+      Math.floor((wrapperRef.current?.getBoundingClientRect().width ?? 840) - 2),
+    );
 
-    dataRef.current = aligned;
-    followingRef.current = true;
-
-    const seriesOpts: uPlot.Series[] = [
-      {},
-      ...config.selectedChannelKeys.map((key, i) => {
-        const desc = availableChannels.find((c) => c.channelKey === key);
-        return {
-          label: desc?.displayName ?? key,
-          stroke: SERIES_COLORS[i % SERIES_COLORS.length],
-          width: 1.5,
-          spanGaps: true,
-          scale: 'y',
-        };
-      }),
-    ];
-
-    const opts: uPlot.Options = {
-      width: w,
+    const options: uPlot.Options = {
+      width,
       height: config.height,
-      cursor: { drag: { x: true, y: true, setScale: false, dist: 0 } },
-      select: { show: true, left: 0, top: 0, width: 0, height: 0 },
       legend: { show: false },
-      focus: { alpha: 0 },
+      focus: { alpha: 1 },
+      cursor: {
+        x: true,
+        y: true,
+        points: { show: false },
+        drag: { x: false, y: false, dist: 5, setScale: false },
+      },
+      select: { show: true, left: 0, top: 0, width: 0, height: 0 },
       hooks: {
+        setCursor: [(plot) => updateCursorOverlay(plot)],
         setSelect: [
-          (u) => {
-            const { left, top, width, height } = u.select;
-            if (width === 0 && height === 0) return;
-            followingRef.current = false;
+          (plot) => {
+            if (dragModeRef.current !== 'zoom') {
+              plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+              return;
+            }
 
-            const allowX = u.cursor.drag!.x && width > 0;
-            const allowY = u.cursor.drag!.y && height > 0;
+            const { left, top, width: selectWidth, height: selectHeight } = plot.select;
+            if (selectWidth <= 0 && selectHeight <= 0) return;
 
-            if (dragModeRef.current === 'pan') {
-              const sc = u.scales;
-              if (allowX && sc.x?.min != null && sc.x?.max != null) {
-                const dx = u.posToVal(left + width, 'x') - u.posToVal(left, 'x');
-                u.setScale('x', { min: sc.x.min - dx, max: sc.x.max - dx });
-              }
-              if (allowY && sc.y?.min != null && sc.y?.max != null && yModeRef.current === 'fixed') {
-                const dy = u.posToVal(top, 'y') - u.posToVal(top + height, 'y');
-                u.setScale('y', { min: sc.y.min - dy, max: sc.y.max - dy });
-              }
-            } else {
-              if (allowX) {
-                const xMin = u.posToVal(left, 'x');
-                const xMax = u.posToVal(left + width, 'x');
-                u.setScale('x', { min: Math.min(xMin, xMax), max: Math.max(xMin, xMax) });
-              }
-              if (allowY) {
-                const yMax = u.posToVal(top, 'y');
-                const yMin = u.posToVal(top + height, 'y');
-                u.setScale('y', { min: Math.min(yMin, yMax), max: Math.max(yMin, yMax) });
+            let didZoom = false;
+
+            if (selectWidth > 0) {
+              const xMin = plot.posToVal(left, 'x');
+              const xMax = plot.posToVal(left + selectWidth, 'x');
+              const nextX = { min: Math.min(xMin, xMax), max: Math.max(xMin, xMax) };
+              if (nextX.max - nextX.min >= MIN_X_SPAN_S) {
+                plot.setScale('x', nextX);
+                viewRef.current.x = nextX;
+                didZoom = true;
               }
             }
-            u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
 
-            // Recompute auto Y after X-range change.
-            if (yModeRef.current === 'auto' && dataRef.current) {
-              const sx = u.scales.x;
-              if (sx?.min != null && sx?.max != null) {
-                autoScaleY(u, dataRef.current, sx.min, sx.max);
+            if (yModeRef.current === 'fixed' && selectHeight > 0) {
+              const yMax = plot.posToVal(top, 'y');
+              const yMin = plot.posToVal(top + selectHeight, 'y');
+              const nextY = { min: Math.min(yMin, yMax), max: Math.max(yMin, yMax) };
+              if (nextY.max - nextY.min >= MIN_Y_SPAN) {
+                plot.setScale('y', nextY);
+                viewRef.current.y = nextY;
+                didZoom = true;
+              }
+            }
+
+            if (didZoom) {
+              updateCursorOverlay(plot);
+            }
+
+            plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+          },
+        ],
+        setScale: [
+          (plot, scaleKey) => {
+            if (scaleKey === 'x') {
+              const scale = plot.scales.x;
+              if (scale.min != null && scale.max != null) {
+                viewRef.current.x = { min: scale.min, max: scale.max };
+                if (yModeRef.current === 'auto') {
+                  applyYScaleForCurrentWindow(plot);
+                }
+              }
+            }
+
+            if (scaleKey === 'y') {
+              const scale = plot.scales.y;
+              if (scale.min != null && scale.max != null) {
+                viewRef.current.y = { min: scale.min, max: scale.max };
+                if (yModeRef.current === 'fixed') {
+                  fixedYRangeRef.current = { min: scale.min, max: scale.max };
+                }
               }
             }
           },
@@ -281,312 +775,581 @@ export default function PlotChartPanel({
           grid: { stroke: '#1e293b', width: 1 },
           ticks: { stroke: '#475569', width: 1, size: 3 },
           font: '10px monospace',
-          size: 24,
+          size: 28,
           gap: 4,
-          values: (_, ticks) => ticks.map((v) => v.toFixed(1) + 's'),
+          space: 72,
+          values: (_plot, ticks, _axisIdx, _space, incr) =>
+            ticks.map((value) => formatAxisTick(value, incr, 's')),
         },
         {
           stroke: '#475569',
           grid: { stroke: '#1e293b', width: 1 },
-          ticks: { stroke: '#475569', width: 1, size: 3 },
+          ticks: { stroke: '#475569', width: 1, size: 4 },
           font: '10px monospace',
-          size: 50,
+          size: 56,
           gap: 4,
-          values: (_, ticks) => ticks.map((v) => {
-            if (Math.abs(v) < 1e-9) return '0';
-            const s = v.toFixed(2);
-            return s.replace(/0+$/, '').replace(/\.$/, '');
-          }),
+          values: (_plot, ticks, _axisIdx, _space, incr) =>
+            ticks.map((value) => formatAxisTick(value, incr)),
         },
       ],
-      series: seriesOpts,
       scales: {
         x: { time: false, auto: false },
         y: { auto: false },
       },
+      series: [
+        {},
+        ...selectedFieldOptions.map((field, index) => ({
+          label: field.displayName,
+          stroke: SERIES_COLORS[index % SERIES_COLORS.length],
+          width: 1.6,
+          points: { show: false },
+          spanGaps: true,
+        })),
+      ],
     };
 
-    const plot = new uPlot(opts, aligned, containerRef.current);
+    const plot = new uPlot(options, initialData, plotHostRef.current);
     plotRef.current = plot;
+    attachInteractions(plot);
 
-    // Initial view via shared live-window rule.
-    const xs = aligned[0] as number[];
-    const live = computeLiveWindow(xs);
-    plot.setScale('x', live);
+    const initialXs = initialData[0] as number[];
+    const currentSpan =
+      viewRef.current.x && Number.isFinite(viewRef.current.x.max - viewRef.current.x.min)
+        ? viewRef.current.x.max - viewRef.current.x.min
+        : LIVE_WINDOW_S;
+    const initialWindow = pausedRef.current
+      ? viewRef.current.x ?? computeFullWindow(initialXs)
+      : computeFollowWindow(initialXs, currentSpan);
 
-    if (config.yMode === 'auto') {
-      autoScaleY(plot, aligned, live.min, live.max);
-    } else if (config.fixedYRange) {
-      plot.setScale('y', config.fixedYRange);
+    plot.setScale('x', initialWindow);
+    viewRef.current.x = initialWindow;
+    if (yModeRef.current === 'auto') {
+      applyYScaleForCurrentWindow(plot);
+    } else {
+      const fixedRange = fixedYRangeRef.current ?? viewRef.current.y ?? { min: -1, max: 1 };
+      plot.setScale('y', fixedRange);
+      viewRef.current.y = { ...fixedRange };
+    }
+    applySeriesVisibility(plot);
+
+    if (aligned) {
+      syncCursorToLatest(plot);
     }
 
-    return () => { /* plot destroyed above or by next effect */ };
-  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, timelineMode, sessionId, hasSamples, config.paused]);
+    return () => {
+      destroyPlot();
+    };
+  }, [
+    attachInteractions,
+    applySeriesVisibility,
+    applyYScaleForCurrentWindow,
+    config.height,
+    destroyPlot,
+    selectedFieldKeySignature,
+    sessionStartedAtMs,
+    syncCursorToLatest,
+    timelineMode,
+    updateCursorOverlay,
+  ]);
 
-  // Live update: push new samples when not paused.
+  // Sync drag mode to uPlot cursor
   useEffect(() => {
-    if (config.paused) return;
-
-    const keys = config.selectedChannelKeys;
-    if (keys.length === 0) return;
-
     const plot = plotRef.current;
-    const data = dataRef.current;
+    const drag = plot?.cursor.drag;
+    if (!plot || !drag) return;
 
-    const aligned = buildAlignedData(sampleMap, keys, sessionStartedAtMs, timelineMode);
+    drag.x = config.dragMode === 'zoom';
+    drag.y = config.dragMode === 'zoom';
+    drag.setScale = false;
+    plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
 
-    // No real samples — if plot still exists, destroy it to show empty state.
-    if (!aligned || aligned[0].length < 2) {
-      if (plot) {
-        plot.destroy();
-        plotRef.current = null;
-        dataRef.current = null;
-      }
+    if (!config.paused && hasDataSamples(dataRef.current)) {
+      syncCursorToLatest(plot);
+    }
+  }, [config.dragMode, config.paused, syncCursorToLatest]);
+
+  // Live data update — skip if clearEpoch just changed (clear effect handles it)
+  useEffect(() => {
+    if (clearEpochRef.current !== clearEpoch) {
+      clearEpochRef.current = clearEpoch;
       return;
     }
 
-    if (!plot || !data) return;
+    const plot = plotRef.current;
+    if (!plot || selectedFieldOptions.length === 0 || pausedRef.current) return;
 
-    dataRef.current = aligned;
-    plot.setData(aligned, false);
+    const aligned = buildAlignedData(
+      sampleMap,
+      selectedFieldOptions.map((field) => field.channelKey),
+      sessionStartedAtMs,
+      timelineMode,
+    );
+    const nextData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
 
-    const xs = aligned[0] as number[];
+    dataRef.current = nextData;
+    plot.setData(nextData, false);
 
-    if (followingRef.current) {
-      const lastX = xs[xs.length - 1];
-      const scX = plot.scales.x;
-      const width = (scX?.max != null && scX?.min != null) ? scX.max - scX.min : LIVE_WINDOW_S;
-      plot.setScale('x', { min: lastX - width, max: lastX });
+    const xs = nextData[0] as number[];
+    const currentSpan =
+      viewRef.current.x && Number.isFinite(viewRef.current.x.max - viewRef.current.x.min)
+        ? viewRef.current.x.max - viewRef.current.x.min
+        : LIVE_WINDOW_S;
+    const nextWindow = computeFollowWindow(xs, currentSpan);
+    plot.setScale('x', nextWindow);
+    viewRef.current.x = nextWindow;
+    if (yModeRef.current === 'auto') {
+      applyYScaleForCurrentWindow(plot);
     }
-
-    // Compute auto Y from the *final* visible X window.
-    if (config.yMode === 'auto') {
-      const sx = plot.scales.x;
-      if (sx?.min != null && sx?.max != null) {
-        autoScaleY(plot, aligned, sx.min, sx.max);
-      }
+    if (!mouseInsideRef.current) {
+      syncCursorToLatest(plot);
+    } else {
+      updateCursorOverlay(plot);
     }
-  });
+  }, [
+    applyYScaleForCurrentWindow,
+    config.paused,
+    sampleMap,
+    selectedFieldKeySignature,
+    sessionStartedAtMs,
+    syncCursorToLatest,
+    timelineMode,
+    updateCursorOverlay,
+  ]);
 
-  // Y mode toggle effect.
+  // Y mode / fixed range
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot) return;
-    if (config.yMode === 'auto') {
-      const sx = plot.scales.x;
-      const data = dataRef.current;
-      if (sx?.min != null && sx?.max != null && data) {
-        autoScaleY(plot, data, sx.min, sx.max);
-      }
-    } else if (config.fixedYRange) {
-      plot.setScale('y', config.fixedYRange);
-    }
-  }, [config.yMode, config.fixedYRange]);
 
-  // --- Handlers ---
+    if (config.yMode === 'fixed') {
+      const yScale = plot.scales.y;
+      const nextRange =
+        config.fixedYRange ??
+        (yScale.min != null && yScale.max != null
+          ? { min: yScale.min, max: yScale.max }
+          : { min: -1, max: 1 });
+
+      fixedYRangeRef.current = nextRange;
+      plot.setScale('y', nextRange);
+      viewRef.current.y = nextRange;
+      updateCursorOverlay(plot);
+      return;
+    }
+
+    fixedYRangeRef.current = null;
+    applyYScaleForCurrentWindow(plot);
+    updateCursorOverlay(plot);
+  }, [applyYScaleForCurrentWindow, config.fixedYRange, config.yMode, updateCursorOverlay]);
+
+  // Series visibility
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot) return;
+
+    applySeriesVisibility(plot);
+  }, [applySeriesVisibility, hiddenKeySignature]);
+
+  // ResizeObserver for container width
+  useEffect(() => {
+    const plot = plotRef.current;
+    const wrapper = wrapperRef.current;
+    if (!plot || !wrapper) return;
+
+    const observer = new ResizeObserver(() => {
+      const width = Math.max(360, Math.floor(wrapper.getBoundingClientRect().width - 2));
+      plot.setSize({ width, height: plot.height });
+      updateCursorOverlay(plot);
+    });
+
+    observer.observe(wrapper);
+    return () => observer.disconnect();
+  }, [updateCursorOverlay]);
+
+  // Height changes
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot) return;
+    plot.setSize({ width: plot.width, height: config.height });
+    updateCursorOverlay(plot);
+  }, [config.height, updateCursorOverlay]);
+
+  // Clear epoch — rebuild data, reset view
+  useEffect(() => {
+    clearEpochRef.current = clearEpoch;
+
+    const plot = plotRef.current;
+    if (!plot) return;
+
+    const aligned = buildAlignedData(
+      sampleMap,
+      selectedFieldOptions.map((field) => field.channelKey),
+      sessionStartedAtMs,
+      timelineMode,
+    );
+    const nextData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
+
+    dataRef.current = nextData;
+    plot.setData(nextData, false);
+
+    const xs = nextData[0] as number[];
+    const nextWindow = pausedRef.current ? computeFullWindow(xs) : computeFollowWindow(xs);
+    plot.setScale('x', nextWindow);
+    viewRef.current.x = nextWindow;
+    if (yModeRef.current === 'auto') {
+      applyYScaleForCurrentWindow(plot);
+    }
+    applySeriesVisibility(plot);
+
+    if (aligned) {
+      syncCursorToLatest(plot);
+    } else {
+      setCursorInfo(null);
+    }
+  }, [
+    applySeriesVisibility,
+    applyYScaleForCurrentWindow,
+    clearEpoch,
+    selectedFieldKeySignature,
+    sessionStartedAtMs,
+    syncCursorToLatest,
+    timelineMode,
+  ]);
+
+  const togglePause = () => {
+    onConfigChange({ ...config, paused: !config.paused });
+  };
+
+  const toggleDragMode = () => {
+    onConfigChange({
+      ...config,
+      dragMode: config.dragMode === 'pan' ? 'zoom' : 'pan',
+    });
+  };
+
+  const toggleYMode = () => {
+    if (config.yMode === 'auto') {
+      const yScale = plotRef.current?.scales.y;
+      const range =
+        yScale?.min != null && yScale.max != null
+          ? { min: yScale.min, max: yScale.max }
+          : { min: -1, max: 1 };
+      fixedYRangeRef.current = range;
+      onConfigChange({
+        ...config,
+        yMode: 'fixed',
+        fixedYRange: range,
+      });
+      return;
+    }
+
+    onConfigChange({
+      ...config,
+      yMode: 'auto',
+      fixedYRange: null,
+    });
+  };
 
   const handleResetZoom = () => {
-    followingRef.current = true;
     const plot = plotRef.current;
     const data = dataRef.current;
     if (!plot || !data) return;
-    const xs = data[0] as number[];
-    if (xs.length === 0) return;
-    const live = computeLiveWindow(xs);
-    plot.setScale('x', live);
 
+    const xs = data[0] as number[];
+    const nextWindow = config.paused
+      ? computeFullWindow(xs)
+      : computeFollowWindow(xs);
+
+    plot.setScale('x', nextWindow);
+    viewRef.current.x = nextWindow;
     if (config.yMode === 'auto') {
-      autoScaleY(plot, data, live.min, live.max);
+      applyYScaleForCurrentWindow(plot);
     } else if (config.fixedYRange) {
+      fixedYRangeRef.current = config.fixedYRange;
       plot.setScale('y', config.fixedYRange);
     }
+    updateCursorOverlay(plot);
   };
 
-  const handlePauseToggle = () => onConfigChange({ ...config, paused: !config.paused });
+  const handleMessageChange = (messageName: string) => {
+    setSelectionError(null);
+    onConfigChange({
+      ...config,
+      selectedMessageName: messageName,
+    });
+  };
 
-  const handleDragToggle = () =>
-    onConfigChange({ ...config, dragMode: config.dragMode === 'pan' ? 'zoom' : 'pan' });
-
-  const handleYModeToggle = () => {
-    if (config.yMode === 'auto') {
-      const plot = plotRef.current;
-      const sy = plot?.scales.y;
-      const range =
-        sy && sy.min != null && sy.max != null
-          ? { min: sy.min, max: sy.max }
-          : { min: -1, max: 1 };
-      onConfigChange({ ...config, yMode: 'fixed', fixedYRange: range });
-    } else {
-      onConfigChange({ ...config, yMode: 'auto', fixedYRange: null });
+  const toggleField = (channelKey: string) => {
+    if (!selectedMessage) {
+      setSelectionError('Select a message first.');
+      return;
     }
+
+    setSelectionError(null);
+    const exists = config.selectedChannelKeys.includes(channelKey);
+    onConfigChange({
+      ...config,
+      selectedChannelKeys: exists
+        ? config.selectedChannelKeys.filter((key) => key !== channelKey)
+        : [...config.selectedChannelKeys, channelKey],
+    });
   };
 
-  // Resize.
-  const resizeRef = useRef({ startY: 0, startH: 0, dragging: false });
-  const onResizeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    resizeRef.current = { startY: e.clientY, startH: config.height, dragging: true };
-    const onMove = (ev: MouseEvent) => {
-      if (!resizeRef.current.dragging) return;
-      const dy = ev.clientY - resizeRef.current.startY;
-      onConfigChange({ ...config, height: Math.max(MIN_CHART_HEIGHT, resizeRef.current.startH + dy) });
-    };
-    const onUp = () => {
-      resizeRef.current.dragging = false;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+  const removeField = (channelKey: string) => {
+    setHiddenChannelKeys((prev) => prev.filter((key) => key !== channelKey));
+    onConfigChange({
+      ...config,
+      selectedChannelKeys: config.selectedChannelKeys.filter((key) => key !== channelKey),
+    });
   };
 
-  // Wheel zoom.
-  const onWheel = useCallback(
-    (e: React.WheelEvent) => {
-      const plot = plotRef.current;
-      if (!plot) return;
-      e.preventDefault();
-      followingRef.current = false;
+  const toggleSeriesHidden = (channelKey: string) => {
+    setHiddenChannelKeys((prev) =>
+      prev.includes(channelKey)
+        ? prev.filter((key) => key !== channelKey)
+        : [...prev, channelKey],
+    );
+  };
 
-      const factor = e.deltaY < 0 ? 0.9 : 1.1;
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
+  const resizeRef = useRef({ startY: 0, startHeight: 0 });
+  const handleResizeMouseDown = (event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
 
-      const nearX = my > rect.height - 24;
-      const nearY = mx < 50;
-      const zoomX = nearX || (!nearX && !nearY);
-      const zoomY = (nearY || (!nearX && !nearY)) && yModeRef.current === 'fixed';
+    resizeRef.current = {
+      startY: event.clientY,
+      startHeight: config.height,
+    };
 
-      if (zoomX) {
-        const cx = plot.posToVal(mx, 'x');
-        const sx = plot.scales.x;
-        if (sx?.min != null && sx?.max != null) {
-          plot.setScale('x', {
-            min: cx - (cx - sx.min) * factor,
-            max: cx + (sx.max - cx) * factor,
-          });
-        }
-      }
-      if (zoomY) {
-        const cy = plot.posToVal(my, 'y');
-        const sy = plot.scales.y;
-        if (sy?.min != null && sy?.max != null) {
-          plot.setScale('y', {
-            min: cy - (cy - sy.min) * factor,
-            max: cy + (sy.max - cy) * factor,
-          });
-        }
-      }
+    const handleMove = (moveEvent: MouseEvent) => {
+      const delta = moveEvent.clientY - resizeRef.current.startY;
+      const nextHeight = Math.max(MIN_CHART_HEIGHT, resizeRef.current.startHeight + delta);
+      plotRef.current?.setSize({
+        width: plotRef.current.width,
+        height: nextHeight,
+      });
+    };
 
-      // Recompute auto Y after wheel X zoom.
-      if (yModeRef.current === 'auto' && dataRef.current) {
-        const sx = plot.scales.x;
-        if (sx?.min != null && sx?.max != null) {
-          autoScaleY(plot, dataRef.current, sx.min, sx.max);
-        }
-      }
-    },
-    [],
-  );
+    const handleUp = (upEvent: MouseEvent) => {
+      const delta = upEvent.clientY - resizeRef.current.startY;
+      const nextHeight = Math.max(MIN_CHART_HEIGHT, resizeRef.current.startHeight + delta);
+      onConfigChange({
+        ...config,
+        height: nextHeight,
+      });
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
 
-  // --- Render ---
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  };
 
-  const selected = config.selectedChannelKeys;
+  const containerWidth = cursorInfo?.containerWidth ?? 480;
+  const tooltipMaxWidth = Math.max(0, containerWidth - 24);
+  const gap = 12;
+  const tooltipLeft = cursorInfo
+    ? cursorInfo.left + tooltipWidth + gap > containerWidth
+      ? Math.max(0, cursorInfo.left - tooltipWidth - gap)
+      : cursorInfo.left + gap
+    : 0;
+  const tooltipTop = cursorInfo?.top ?? 0;
 
   return (
     <div className="border-b border-slate-800">
-      {/* Channel picker toolbar */}
-      <div className="flex items-center gap-2 px-3 py-1 bg-slate-900 border-b border-slate-800 text-[10px]">
-        <input
-          type="text"
-          value={channelQuery}
-          onChange={(e) => setChannelQuery(e.target.value)}
-          placeholder="Search channels..."
-          className="w-36 bg-slate-800 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-200 focus:outline-none focus:border-emerald-500"
-        />
-        <div className="flex gap-0.5 flex-wrap max-h-10 overflow-hidden">
-          {filteredChannels.slice(0, 30).map((ch) => (
-            <button
-              key={ch.channelKey}
-              onClick={() => toggleChannel(ch.channelKey)}
-              className={`px-1.5 py-0.5 rounded text-[10px] truncate max-w-[160px] ${
-                selected.includes(ch.channelKey)
-                  ? 'bg-slate-800 text-slate-200'
-                  : 'text-slate-600 hover:text-slate-400'
-              }`}
-              title={`${ch.displayName}\n${ch.channelKey}`}
-            >
-              {ch.displayName}
-              {ch.unit && <span className="text-slate-500 ml-0.5">{ch.unit}</span>}
-            </button>
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900 px-3 py-1.5 text-[10px]">
+        <select
+          value={config.selectedMessageName}
+          onChange={(event) => handleMessageChange(event.target.value)}
+          className="h-7 min-w-[180px] rounded border border-slate-700 bg-slate-800 px-2 font-mono text-[11px] text-slate-200 outline-none"
+        >
+          <option value="">Select message...</option>
+          {messageOptions.map((message) => (
+            <option key={message.messageName} value={message.messageName}>
+              {message.displayName}
+            </option>
           ))}
+        </select>
+
+        <div className="min-w-0 flex-1 overflow-x-auto [&::-webkit-scrollbar]:hidden">
+          <div className="flex min-w-max items-center gap-1">
+            {selectedMessage ? (
+              selectableFields.map((field) => {
+                const checked = config.selectedChannelKeys.includes(field.channelKey);
+                return (
+                  <button
+                    key={field.channelKey}
+                    type="button"
+                    onClick={() => toggleField(field.channelKey)}
+                    className={`rounded px-2 py-1 text-[10px] transition-colors ${
+                      checked
+                        ? 'bg-cyan-900/50 text-cyan-200'
+                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {field.displayName}
+                    {field.unit && <span className="ml-1 text-slate-500">{field.unit}</span>}
+                  </button>
+                );
+              })
+            ) : (
+              <span className="text-slate-600">Select a message, then add fields.</span>
+            )}
+          </div>
         </div>
 
-        <div className="flex-1" />
-
-        <button onClick={handleResetZoom} className="text-slate-500 hover:text-slate-300 px-1" title="Reset Zoom">
+        <button
+          type="button"
+          onClick={handleResetZoom}
+          className="rounded px-1 text-slate-500 transition-colors hover:text-slate-300"
+          title="Reset view"
+        >
           ↺
         </button>
         <button
-          onClick={handleDragToggle}
-          className={`px-1 rounded ${config.dragMode === 'pan' ? 'text-cyan-400' : 'text-slate-500'}`}
+          type="button"
+          onClick={toggleDragMode}
+          className={`rounded px-1 ${
+            config.dragMode === 'pan' ? 'text-cyan-400' : 'text-slate-500'
+          }`}
           title={config.dragMode === 'pan' ? 'Pan mode' : 'Zoom mode'}
         >
           {config.dragMode === 'pan' ? <Move size={12} /> : <ZoomIn size={12} />}
         </button>
         <button
-          onClick={handleYModeToggle}
-          className={`px-1 w-9 text-center rounded ${config.yMode === 'auto' ? 'bg-cyan-900/40 text-cyan-400' : 'text-slate-500'}`}
-          title="Y-axis mode"
+          type="button"
+          onClick={toggleYMode}
+          className={`w-9 rounded px-1 text-center ${
+            config.yMode === 'auto' ? 'bg-cyan-900/40 text-cyan-300' : 'text-slate-500'
+          }`}
+          title="Toggle Y axis mode"
         >
           {config.yMode === 'auto' ? 'Auto' : 'Fix'}
         </button>
         <button
-          onClick={handlePauseToggle}
-          className={`px-1 rounded ${config.paused ? 'bg-amber-900/40 text-amber-300' : 'text-slate-500'}`}
-          title={config.paused ? 'Resume' : 'Pause'}
+          type="button"
+          onClick={togglePause}
+          className={`rounded px-1 ${
+            config.paused ? 'bg-amber-900/40 text-amber-300' : 'text-slate-500'
+          }`}
+          title={config.paused ? 'Resume live plotting' : 'Pause plotting'}
         >
-          {config.paused ? <Pause size={12} /> : <Play size={12} />}
+          {config.paused ? <Play size={12} /> : <Pause size={12} />}
         </button>
-        <button onClick={onRemove} className="text-slate-600 hover:text-red-400 px-1" title="Remove chart">
+        <button
+          type="button"
+          onClick={onRemove}
+          className="rounded px-1 text-slate-600 transition-colors hover:text-red-400"
+          title="Remove chart"
+        >
           <Trash2 size={12} />
         </button>
       </div>
 
-      {/* Legend */}
-      {selected.length > 0 && (
-        <div className="flex gap-3 px-3 py-0.5 bg-slate-900 text-[10px]">
-          {selected.map((key, i) => {
-            const desc = availableChannels.find((c) => c.channelKey === key);
-            return (
-              <span key={key} className="flex items-center gap-1 text-slate-400">
-                <span
-                  className="inline-block w-3 h-0.5 rounded"
-                  style={{ backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length] }}
-                />
-                {desc?.displayName ?? key}
-              </span>
-            );
-          })}
-        </div>
-      )}
+      <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-1 text-[10px] text-slate-500">
+        <span>
+          {config.paused
+            ? `Paused · ${config.dragMode === 'pan' ? 'drag to pan X/Y' : 'drag to zoom X/Y'} · wheel to zoom`
+            : `Live follow · ${config.dragMode === 'pan' ? 'drag to pan' : 'drag to zoom'} · wheel to zoom`}
+        </span>
+        {selectionError && <span className="text-amber-300">{selectionError}</span>}
+      </div>
 
-      {/* Chart area */}
-      <div ref={containerRef} onWheel={onWheel} className="uplot-container" style={{ minHeight: config.height }}>
-        {selected.length === 0 && (
-          <div className="flex items-center justify-center text-xs text-slate-600" style={{ height: config.height }}>
-            Select channels to plot.
+      <div
+        ref={wrapperRef}
+        className="relative overflow-hidden bg-slate-950"
+        style={{ minHeight: config.height }}
+      >
+        <div ref={plotHostRef} className="uplot-dark" />
+
+        {selectedFieldOptions.length > 0 && (
+          <div className="absolute left-2 top-2 z-10 flex max-w-[72%] flex-wrap gap-x-3 gap-y-1 rounded bg-slate-950/80 px-2 py-1 backdrop-blur-sm">
+            {selectedFieldOptions.map((field, index) => {
+              const hidden = hiddenKeySet.has(field.channelKey);
+              return (
+                <div key={field.channelKey} className="inline-flex items-center gap-1 text-[10px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => toggleSeriesHidden(field.channelKey)}
+                    className={`inline-flex items-center gap-1 transition-colors ${
+                      hidden ? 'text-slate-500' : 'text-slate-300'
+                    }`}
+                    title={hidden ? 'Show series' : 'Hide series'}
+                  >
+                    <span
+                      className="inline-block h-0.5 w-4 rounded"
+                      style={{
+                        backgroundColor: SERIES_COLORS[index % SERIES_COLORS.length],
+                        opacity: hidden ? 0.35 : 1,
+                      }}
+                    />
+                    <span className={hidden ? 'line-through opacity-60' : ''}>
+                      {field.displayName}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeField(field.channelKey)}
+                    className="text-slate-500 transition-colors hover:text-red-400"
+                    title="Remove field"
+                  >
+                    <X size={10} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {cursorInfo && cursorInfo.values.length > 0 && (
+          <div
+            ref={tooltipRef}
+            className="pointer-events-none absolute z-10 box-border flex w-max items-center gap-3 overflow-hidden whitespace-nowrap rounded border border-slate-600 bg-slate-900/95 px-2 py-1 font-mono text-[10px] shadow-lg"
+            style={{ left: tooltipLeft, top: tooltipTop, maxWidth: tooltipMaxWidth }}
+          >
+            <span className="text-slate-400">t={fmtNumber(cursorInfo.x)}s</span>
+            {cursorInfo.values.map((entry) => (
+              <span key={entry.key} className="flex items-center gap-1 text-slate-300">
+                <span
+                  className="inline-block h-0.5 w-3 rounded"
+                  style={{ backgroundColor: entry.color }}
+                />
+                <span>
+                  {entry.label}={fmtNumber(entry.value)}
+                  {entry.unit ? entry.unit : ''}
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {selectedFieldOptions.length === 0 && config.selectedMessageName === '' && (
+          <div
+            className="absolute inset-0 flex items-center justify-center text-xs text-slate-600"
+            style={{ height: config.height }}
+          >
+            Select a message to start plotting.
+          </div>
+        )}
+
+        {selectedFieldOptions.length === 0 && config.selectedMessageName !== '' && (
+          <div
+            className="absolute inset-0 flex items-center justify-center text-xs text-slate-600"
+            style={{ height: config.height }}
+          >
+            Select one or more fields from the chosen message.
+          </div>
+        )}
+
+        {selectedFieldOptions.length > 0 && !hasSamples && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-600">
+            Waiting for numeric samples from the selected fields.
           </div>
         )}
       </div>
 
-      {/* Resize handle */}
       <div
-        onMouseDown={onResizeMouseDown}
-        className="h-[3px] bg-slate-800 hover:bg-emerald-600 cursor-row-resize transition-colors"
+        onMouseDown={handleResizeMouseDown}
+        className="h-[3px] cursor-row-resize bg-slate-800 transition-colors hover:bg-emerald-600"
       />
     </div>
   );

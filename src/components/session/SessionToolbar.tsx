@@ -1,4 +1,4 @@
-import { useSessionStore, selectActiveStatus, selectActiveStatusMessage } from '../../store/useSessionStore';
+import { useSessionStore } from '../../store/useSessionStore';
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
 
 interface Props {
@@ -7,10 +7,11 @@ interface Props {
 }
 
 export default function SessionToolbar({ sessionId, onEdit }: Props) {
-  const status = useSessionStore(selectActiveStatus);
-  const statusMessage = useSessionStore(selectActiveStatusMessage);
+  const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
+  const statusMessage = useSessionStore((s) => s.sessionStatusMessageById[sessionId] ?? null);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+  const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
 
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
@@ -19,22 +20,26 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
 
   const handleConnect = async () => {
     setWorkspaceError(null);
+    setSessionStatusLocally(sessionId, config?.transport.kind === 'file' ? 'loading' : 'connecting');
     try {
       await connectSession(sessionId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Connect failed:', e);
+      setSessionStatusLocally(sessionId, 'error');
       setWorkspaceError(`Connect failed: ${msg}`);
     }
   };
 
   const handleDisconnect = async () => {
     setWorkspaceError(null);
+    setSessionStatusLocally(sessionId, 'disconnecting');
     try {
       await disconnectSession(sessionId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Disconnect failed:', e);
+      setSessionStatusLocally(sessionId, 'error');
       setWorkspaceError(`Disconnect failed: ${msg}`);
     }
   };

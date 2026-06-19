@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EMPTY_DECODED_GROUPS,
   useSessionStore,
-  selectActiveCapabilities,
-  selectActiveStatus,
   RATE_WINDOW_MS,
   RATE_DECAY_REFRESH_MS,
   type DecodedMessageGroup,
@@ -45,8 +43,12 @@ export default function DecodedMessagesPanel({ sessionId }: Props) {
   const rawGroups = useSessionStore(
     (s) => s.decodedGroupsBySession[sessionId] ?? EMPTY_DECODED_GROUPS,
   );
-  const status = useSessionStore(selectActiveStatus);
-  const caps = useSessionStore(selectActiveCapabilities);
+  const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
+  const caps = useSessionStore((s) => {
+    const parserId = s.sessionsById[sessionId]?.parser.id;
+    if (!parserId) return null;
+    return s.parserDescriptors.find((descriptor) => descriptor.id === parserId)?.capabilities ?? null;
+  });
   const clearDecodedGroups = useSessionStore((s) => s.clearDecodedGroups);
 
   const [query, setQuery] = useState('');

@@ -1,5 +1,4 @@
 import { lazy, Suspense } from 'react';
-import { selectActiveCapabilities } from '../../store/useSessionStore';
 import { useSessionStore } from '../../store/useSessionStore';
 
 const MavlinkFlightPanel = lazy(() => import('./mavlink/MavlinkFlightPanel'));
@@ -17,7 +16,11 @@ interface Props {
 // ---------------------------------------------------------------------------
 
 export default function ProtocolPanelHost({ sessionId }: Props) {
-  const caps = useSessionStore(selectActiveCapabilities);
+  const caps = useSessionStore((s) => {
+    const parserId = s.sessionsById[sessionId]?.parser.id;
+    if (!parserId) return null;
+    return s.parserDescriptors.find((descriptor) => descriptor.id === parserId)?.capabilities ?? null;
+  });
 
   const panelId = caps?.protocolPanel ?? null;
 

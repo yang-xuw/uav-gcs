@@ -13,6 +13,7 @@ import type {
   SessionStatus,
   SessionStatusEvent,
 } from '../services/SessionBridge';
+import { appendAppLog } from './useAppLogStore';
 
 // ---------------------------------------------------------------------------
 // Buffer limits
@@ -36,6 +37,7 @@ export const EMPTY_DECODED_GROUPS: Record<string, DecodedMessageGroup> = {};
 export const EMPTY_CHANNEL_DESCRIPTORS: ChannelDescriptor[] = [];
 export const EMPTY_CHANNEL_SAMPLES: Record<string, ChannelSample[]> = {};
 export const EMPTY_LOGS: SessionLogEntry[] = [];
+export const EMPTY_REMOTE_LOG_CATALOG: RemoteLogEntry[] = [];
 
 // ---------------------------------------------------------------------------
 // Decoded message group (for rate calculation and detail display)
@@ -182,8 +184,8 @@ export const selectActiveStatusMessage = (s: SessionState): string | null => {
 };
 
 export const selectActiveRemoteLogCatalog = (s: SessionState): RemoteLogEntry[] => {
-  if (!s.activeSessionId) return [];
-  return s.remoteLogCatalogBySession[s.activeSessionId] ?? [];
+  if (!s.activeSessionId) return EMPTY_REMOTE_LOG_CATALOG;
+  return s.remoteLogCatalogBySession[s.activeSessionId] ?? EMPTY_REMOTE_LOG_CATALOG;
 };
 
 export const selectActiveRemoteLogDownload = (
@@ -273,7 +275,16 @@ export const useSessionStore = create<SessionState>((set) => ({
       sessionStatusById: { ...s.sessionStatusById, [sessionId]: status },
     })),
 
-  setWorkspaceError: (msg) => set({ workspaceError: msg }),
+  setWorkspaceError: (msg) => {
+    if (msg) {
+      appendAppLog({
+        level: 'error',
+        scope: 'workspace',
+        message: msg,
+      });
+    }
+    set({ workspaceError: msg });
+  },
 
   // --- Event appliers ---
 
@@ -321,6 +332,14 @@ export const useSessionStore = create<SessionState>((set) => ({
                 Object.entries(s.sessionStatusMessageById).filter(([id]) => id !== sid),
               )
             : s.sessionStatusMessageById;
+
+      if (event.status === 'error' && event.message) {
+        appendAppLog({
+          level: 'error',
+          scope: `session:${sid}`,
+          message: event.message,
+        });
+      }
 
       return {
         sessionStatusById: { ...s.sessionStatusById, [sid]: event.status },

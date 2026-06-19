@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useSessionStore } from '../store/useSessionStore';
+import { appendAppLog } from '../store/useAppLogStore';
 import {
   onSessionStatus,
   onSessionRawFrames,
@@ -29,7 +30,14 @@ export function useSessionEvents() {
           useSessionStore.getState().setParserDescriptors(descriptors);
         }
       })
-      .catch(console.error);
+      .catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        appendAppLog({
+          level: 'error',
+          scope: 'startup',
+          message: `Failed to load parser descriptors: ${message}`,
+        });
+      });
 
     const register = (promise: Promise<() => void>) => {
       promise.then((unsub) => {

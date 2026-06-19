@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSessionStore, selectActiveStatus, selectActiveConfig } from '../../store/useSessionStore';
+import { useSessionStore } from '../../store/useSessionStore';
 import { sendSessionText, sendSessionHex } from '../../services/SessionBridge';
 
 // ---------------------------------------------------------------------------
@@ -15,8 +15,8 @@ interface Props {
 // ---------------------------------------------------------------------------
 
 export default function SendPanel({ sessionId }: Props) {
-  const status = useSessionStore(selectActiveStatus);
-  const config = useSessionStore(selectActiveConfig);
+  const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
+  const config = useSessionStore((s) => s.sessionsById[sessionId] ?? null);
 
   const [mode, setMode] = useState<'text' | 'hex'>('text');
   const [textDraft, setTextDraft] = useState('');

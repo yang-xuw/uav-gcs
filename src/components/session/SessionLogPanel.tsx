@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   EMPTY_LOGS,
   useSessionStore,
-  selectActiveStatus,
 } from '../../store/useSessionStore';
 import type { SessionLogEntry } from '../../services/SessionBridge';
 
@@ -33,7 +32,7 @@ function fmtTs(ms: number): string {
 
 export default function SessionLogPanel({ sessionId }: Props) {
   const logs = useSessionStore((s) => s.logsBySession[sessionId] ?? EMPTY_LOGS);
-  const status = useSessionStore(selectActiveStatus);
+  const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const clearLogs = useSessionStore((s) => s.clearLogs);
 
   const [paused, setPaused] = useState(false);

@@ -24,6 +24,12 @@ fn list_serial_ports() -> Vec<SerialPortInfo> {
     match serialport::available_ports() {
         Ok(ports) => ports
             .into_iter()
+            .filter(|p| {
+                matches!(
+                    p.port_type,
+                    SerialPortType::UsbPort(_) | SerialPortType::BluetoothPort
+                )
+            })
             .map(|p| SerialPortInfo {
                 name: p.port_name.clone(),
                 port_type: serial_port_label(&p),

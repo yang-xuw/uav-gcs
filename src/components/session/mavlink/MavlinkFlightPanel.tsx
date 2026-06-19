@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Power, ShieldAlert, Battery, Signal } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet';
-import { useSessionStore, selectActiveStatus } from '../../../store/useSessionStore';
+import { useSessionStore } from '../../../store/useSessionStore';
 import { sendSessionProtocolCommand } from '../../../services/SessionBridge';
 import { useMavlinkFlightState, FALLBACK_LAT, FALLBACK_LON } from './useMavlinkSelectors';
 import MavlinkLogBrowserPanel from './MavlinkLogBrowserPanel';
@@ -92,7 +92,7 @@ function FlightHud({ roll, pitch, alt }: { roll: number; pitch: number; alt: num
 // ---------------------------------------------------------------------------
 
 export default function MavlinkFlightPanel({ sessionId }: Props) {
-  const status = useSessionStore(selectActiveStatus);
+  const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
   const flight = useMavlinkFlightState(sessionId);
   const prevSessionIdRef = useRef(sessionId);

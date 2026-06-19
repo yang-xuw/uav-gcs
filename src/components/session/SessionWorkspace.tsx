@@ -1,5 +1,6 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore';
+import PanelErrorBoundary from './PanelErrorBoundary';
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
 
@@ -47,6 +48,10 @@ export default function SessionWorkspace({ onEditSession }: Props) {
   const workspaceError = useSessionStore((s) => s.workspaceError);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
   const [activeTab, setActiveTab] = useState<TabId>('raw');
+
+  useEffect(() => {
+    setActiveTab('raw');
+  }, [activeSessionId]);
 
   if (!activeSessionId || !config) {
     return <SessionEmptyState />;
@@ -114,9 +119,14 @@ export default function SessionWorkspace({ onEditSession }: Props) {
 
       {/* Tab content */}
       <div className="flex-1 overflow-hidden">
-        <Suspense fallback={tabFallback}>
-          {renderTabContent()}
-        </Suspense>
+        <PanelErrorBoundary
+          key={`${activeSessionId}:${activeTab}`}
+          fallbackLabel="This panel crashed. Switch tabs or reselect the session."
+        >
+          <Suspense fallback={tabFallback}>
+            {renderTabContent()}
+          </Suspense>
+        </PanelErrorBoundary>
       </div>
     </div>
   );

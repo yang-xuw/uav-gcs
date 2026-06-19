@@ -1,13 +1,14 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import {
   EMPTY_CHANNEL_DESCRIPTORS,
   EMPTY_CHANNEL_SAMPLES,
   useSessionStore,
-  selectActiveCapabilities,
-  selectActiveStatus,
 } from '../../store/useSessionStore';
-import PlotChartPanel, { type PlotChartConfig } from './PlotChartPanel';
+import PlotChartPanel, {
+  type PlotChartConfig,
+  type PlotMessageOption,
+} from './PlotChartPanel';
 import type { ChannelDescriptor, ChannelSample } from '../../services/SessionBridge';
 
 // ---------------------------------------------------------------------------
@@ -21,12 +22,27 @@ function makeId() {
 function defaultConfig(): PlotChartConfig {
   return {
     id: makeId(),
+    selectedMessageName: '',
     selectedChannelKeys: [],
     height: 240,
     paused: false,
     dragMode: 'pan',
     yMode: 'auto',
     fixedYRange: null,
+  };
+}
+
+function inferMessageAndField(channelKey: string): { messageName: string; fieldKey: string } {
+  const parts = channelKey.split('.');
+  if (parts.length >= 2) {
+    return {
+      messageName: parts.slice(0, -1).join('.'),
+      fieldKey: parts[parts.length - 1],
+    };
+  }
+  return {
+    messageName: 'default',
+    fieldKey: channelKey,
   };
 }
 
@@ -55,6 +71,46 @@ function buildAvailableChannels(
   return [...byKey.values()];
 }
 
+function buildMessageOptions(
+  descriptors: ChannelDescriptor[],
+  sampleMap: Record<string, ChannelSample[]>,
+): PlotMessageOption[] {
+  const channels = buildAvailableChannels(descriptors, sampleMap);
+  const byMessage = new Map<string, PlotMessageOption>();
+
+  for (const channel of channels) {
+    const inferred = inferMessageAndField(channel.channelKey);
+    const messageName = channel.sourceMessageName ?? inferred.messageName;
+    const fieldKey = channel.sourceFieldKey ?? inferred.fieldKey;
+
+    let message = byMessage.get(messageName);
+    if (!message) {
+      message = {
+        messageName,
+        displayName: messageName,
+        fields: [],
+      };
+      byMessage.set(messageName, message);
+    }
+
+    if (!message.fields.some((field) => field.channelKey === channel.channelKey)) {
+      message.fields.push({
+        channelKey: channel.channelKey,
+        fieldKey,
+        displayName: fieldKey,
+        unit: channel.unit,
+      });
+    }
+  }
+
+  return [...byMessage.values()]
+    .map((message) => ({
+      ...message,
+      fields: [...message.fields].sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
 // ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------
@@ -68,8 +124,12 @@ interface Props {
 // ---------------------------------------------------------------------------
 
 export default function PlotPanel({ sessionId }: Props) {
-  const caps = useSessionStore(selectActiveCapabilities);
-  const status = useSessionStore(selectActiveStatus);
+  const caps = useSessionStore((s) => {
+    const parserId = s.sessionsById[sessionId]?.parser.id;
+    if (!parserId) return null;
+    return s.parserDescriptors.find((descriptor) => descriptor.id === parserId)?.capabilities ?? null;
+  });
+  const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const descriptors = useSessionStore(
     (s) => s.channelDescriptorsBySession[sessionId] ?? EMPTY_CHANNEL_DESCRIPTORS,
   );
@@ -86,7 +146,14 @@ export default function PlotPanel({ sessionId }: Props) {
   const [charts, setCharts] = useState<PlotChartConfig[]>([]);
   const [clearEpoch, setClearEpoch] = useState(0);
 
-  const availableChannels = buildAvailableChannels(descriptors, sampleMap);
+  const availableChannels = useMemo(
+    () => buildAvailableChannels(descriptors, sampleMap),
+    [descriptors, sampleMap],
+  );
+  const messageOptions = useMemo(
+    () => buildMessageOptions(descriptors, sampleMap),
+    [descriptors, sampleMap],
+  );
   const unsupported = caps === null || !caps.numericChannels;
   const isLive = status === 'connected' || status === 'ready';
 
@@ -147,9 +214,8 @@ export default function PlotPanel({ sessionId }: Props) {
         {charts.map((cfg) => (
           <PlotChartPanel
             key={cfg.id}
-            sessionId={sessionId}
             config={cfg}
-            availableChannels={availableChannels}
+            messageOptions={messageOptions}
             sampleMap={sampleMap}
             sessionStartedAtMs={startedAt}
             onConfigChange={(next) => handleConfigChange(cfg.id, next)}
@@ -167,7 +233,7 @@ export default function PlotPanel({ sessionId }: Props) {
       {/* Toolbar */}
       <div className="flex items-center gap-3 px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs">
         <span className="text-slate-500 tabular-nums">
-          {availableChannels.length} channels / {charts.length} charts
+          {messageOptions.length} messages / {availableChannels.length} channels / {charts.length} charts
         </span>
 
         <div className="flex-1" />

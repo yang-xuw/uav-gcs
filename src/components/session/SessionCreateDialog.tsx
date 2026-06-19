@@ -2,6 +2,7 @@ import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
 import {
+  connectSession,
   createSession,
   listSerialPorts,
   updateSession,
@@ -35,8 +36,19 @@ function describeSerialPort(port: SerialPortInfo): string {
   return port.port_type;
 }
 
-function buildDefaultSessionName(sessionCount: number): string {
-  return `session${sessionCount + 1}`;
+function buildDefaultSessionName(sessions: SessionConfig[]): string {
+  let maxIndex = 0;
+
+  for (const session of sessions) {
+    const match = /^session(\d+)$/i.exec(session.name.trim());
+    if (!match) continue;
+    const index = parseInt(match[1], 10);
+    if (Number.isFinite(index)) {
+      maxIndex = Math.max(maxIndex, index);
+    }
+  }
+
+  return `session${maxIndex + 1}`;
 }
 
 function buildParserConfig(id: string): ParserConfig {
@@ -65,6 +77,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const addSession = useSessionStore((s) => s.addSession);
   const replaceSession = useSessionStore((s) => s.replaceSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
+  const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
 
   const [name, setName] = useState('');
   const [transportKind, setTransportKind] = useState<TransportConfig['kind']>('serial');
@@ -86,6 +99,10 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const isEdit = !!editSessionId;
   const isFileTransport = transportKind === 'file';
   const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog');
+  const orderedSessions = sessionOrder
+    .map((id) => sessionsById[id])
+    .filter(Boolean) as SessionConfig[];
+  const defaultSessionName = buildDefaultSessionName(orderedSessions);
   const serialMenuRef = useRef<HTMLDivElement | null>(null);
   const baudMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -112,7 +129,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     if (!open) return;
 
     if (!editSessionId) {
-      setName(buildDefaultSessionName(sessionOrder.length));
+      setName(defaultSessionName);
       setTransportKind('serial');
       setSerialPort('');
       setSerialBaud('115200');
@@ -152,7 +169,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
     setParserId(cfg.parser.id);
     setError(null);
-  }, [open, editSessionId, sessionsById, sessionOrder.length]);
+  }, [open, editSessionId, sessionsById, sessionOrder, defaultSessionName]);
 
   useEffect(() => {
     if (!open || transportKind !== 'serial') {
@@ -268,6 +285,11 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       } else {
         await createSession(config);
         addSession(config);
+        setSessionStatusLocally(
+          config.id,
+          config.transport.kind === 'file' ? 'loading' : 'connecting',
+        );
+        await connectSession(config.id);
       }
 
       setActiveSession(config.id);
@@ -298,7 +320,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="My Session"
-          className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 mb-4 focus:outline-none focus:border-emerald-500"
+          className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 mb-4 focus:outline-none focus:border-emerald-500"
           autoFocus
           onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
         />
@@ -340,7 +362,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                       setSerialPortMenuOpen((menuOpen) => !menuOpen);
                       setBaudMenuOpen(false);
                     }}
-                    className="min-w-0 h-[34px] flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 text-left focus:outline-none focus:border-emerald-500 hover:border-slate-600 transition-colors"
+                    className="min-w-0 h-9 flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 text-left focus:outline-none focus:border-emerald-500 hover:border-slate-600 transition-colors"
                     disabled={serialPortsLoading}
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -357,7 +379,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                     type="button"
                     onClick={() => void refreshSerialPorts()}
                     disabled={serialPortsLoading || saving}
-                    className="h-[34px] px-3 text-xs rounded border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600 disabled:text-slate-600 disabled:border-slate-800 transition-colors"
+                    className="h-9 px-3 text-xs rounded border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600 disabled:text-slate-600 disabled:border-slate-800 transition-colors"
                   >
                     {serialPortsLoading ? '...' : 'Refresh'}
                   </button>
@@ -421,7 +443,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
               <label className="block text-xs text-slate-500 mb-1">Baud Rate</label>
               <div
                 ref={baudMenuRef}
-                className="relative h-[34px] rounded border border-slate-700 bg-slate-800 focus-within:border-emerald-500"
+                className="relative h-9 rounded border border-slate-700 bg-slate-800 focus-within:border-emerald-500"
               >
                 <input
                   type="text"
@@ -474,24 +496,24 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           <div className="grid grid-cols-2 gap-3 mb-4">
             <div>
               <label className="block text-xs text-slate-500 mb-1">Host</label>
-              <input
-                type="text"
-                value={tcpHost}
-                onChange={(e) => setTcpHost(e.target.value)}
-                placeholder="127.0.0.1"
-                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
+                <input
+                  type="text"
+                  value={tcpHost}
+                  onChange={(e) => setTcpHost(e.target.value)}
+                  placeholder="127.0.0.1"
+                  className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
             </div>
 
             <div>
               <label className="block text-xs text-slate-500 mb-1">Port</label>
-              <input
-                type="text"
-                value={tcpPort}
-                onChange={(e) => setTcpPort(e.target.value)}
-                placeholder="8080"
-                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
+                <input
+                  type="text"
+                  value={tcpPort}
+                  onChange={(e) => setTcpPort(e.target.value)}
+                  placeholder="8080"
+                  className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
             </div>
           </div>
         )}
@@ -500,24 +522,24 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           <div className="grid grid-cols-2 gap-3 mb-4">
             <div>
               <label className="block text-xs text-slate-500 mb-1">Local Host</label>
-              <input
-                type="text"
-                value={udpLocalHost}
-                onChange={(e) => setUdpLocalHost(e.target.value)}
-                placeholder="0.0.0.0"
-                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
+                <input
+                  type="text"
+                  value={udpLocalHost}
+                  onChange={(e) => setUdpLocalHost(e.target.value)}
+                  placeholder="0.0.0.0"
+                  className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
             </div>
 
             <div>
               <label className="block text-xs text-slate-500 mb-1">Local Port</label>
-              <input
-                type="text"
-                value={udpLocalPort}
-                onChange={(e) => setUdpLocalPort(e.target.value)}
-                placeholder="14550"
-                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
+                <input
+                  type="text"
+                  value={udpLocalPort}
+                  onChange={(e) => setUdpLocalPort(e.target.value)}
+                  placeholder="14550"
+                  className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
             </div>
           </div>
         )}
@@ -531,14 +553,14 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 value={filePath}
                 onChange={(e) => setFilePath(e.target.value)}
                 placeholder="/path/to/log.hlog"
-                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
               />
 
               <button
                 type="button"
                 onClick={() => void handleBrowseFile()}
                 disabled={saving}
-                className="shrink-0 h-[34px] px-3 text-xs rounded border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600 disabled:text-slate-600 disabled:border-slate-800 transition-colors"
+                className="shrink-0 h-9 px-3 text-xs rounded border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600 disabled:text-slate-600 disabled:border-slate-800 transition-colors"
               >
                 Browse
               </button>

@@ -1,3 +1,4 @@
+import { Plus, Upload } from 'lucide-react';
 import { useState } from 'react';
 import {
   disconnectSession,
@@ -10,9 +11,10 @@ import OpenHlogButton from './OpenHlogButton';
 interface Props {
   onCreate: () => void;
   onEdit: (sessionId: string) => void;
+  onOpenBootloader: () => void;
 }
 
-export default function SessionSidebar({ onCreate, onEdit }: Props) {
+export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: Props) {
   const sessionsById = useSessionStore((s) => s.sessionsById);
   const sessionOrder = useSessionStore((s) => s.sessionOrder);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
@@ -72,21 +74,23 @@ export default function SessionSidebar({ onCreate, onEdit }: Props) {
 
   return (
     <div className="flex flex-col h-full bg-slate-950 border-r border-slate-800 select-none">
-      {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-slate-800">
-        <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-          Sessions
-        </span>
+      <div className="border-b border-slate-800 p-2">
         <button
+          type="button"
           onClick={onCreate}
-          className="text-emerald-400 hover:text-emerald-300 text-lg leading-none px-1"
+          className="group flex w-full items-center justify-between rounded-md border border-transparent px-3 py-2 text-left transition-colors hover:border-slate-800 hover:bg-slate-900"
           title="Create session"
         >
-          +
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 group-hover:hidden">
+            Sessions
+          </span>
+          <span className="hidden text-xs font-semibold uppercase tracking-wider text-emerald-300 group-hover:inline">
+            New Session
+          </span>
+          <Plus size={15} className="text-emerald-400 transition-colors group-hover:text-emerald-300" />
         </button>
       </div>
 
-      {/* Error */}
       {error && (
         <div className="mx-2 mt-2 bg-red-900/40 border border-red-700 rounded px-2 py-1 text-[10px] text-red-300 flex items-center justify-between">
           <span className="truncate">{error}</span>
@@ -96,17 +100,8 @@ export default function SessionSidebar({ onCreate, onEdit }: Props) {
         </div>
       )}
 
-      {/* Session list */}
-      <div className="flex-1 overflow-y-auto [&::-webkit-scrollbar]:hidden">
-        {sessions.length === 0 ? (
-          <>
-            <div className="px-3 py-6 text-center text-xs text-slate-600">
-              No sessions.
-              <br />
-              Click + to create one.
-            </div>
-          </>
-        ) : (
+      <div className="flex-1 min-h-0 overflow-y-auto [&::-webkit-scrollbar]:hidden">
+        {sessions.length > 0 && (
           sessions.map((s) => {
             const isActive = s.id === activeSessionId;
             const status = sessionStatusById[s.id];
@@ -162,7 +157,20 @@ export default function SessionSidebar({ onCreate, onEdit }: Props) {
             );
           })
         )}
-        <div className="px-2 py-1 border-t border-slate-800">
+      </div>
+
+      <div className="border-t border-slate-800 p-2">
+        <div className="flex flex-col gap-1">
+          <button
+            type="button"
+            onClick={onOpenBootloader}
+            className="flex h-9 w-full items-center gap-2 rounded-md border border-slate-800 px-3 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-900 hover:text-amber-300"
+            title="Open firmware flash tools"
+          >
+            <Upload size={14} />
+            Flash
+          </button>
+
           <OpenHlogButton />
         </div>
       </div>
