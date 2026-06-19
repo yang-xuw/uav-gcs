@@ -67,11 +67,8 @@ function buildAlignedData(
       tsSet.add(s.timestampMs);
     }
   }
-  if (tsSet.size < 2) {
-    const arr = [...tsSet];
-    if (arr.length === 1) tsSet.add(arr[0] + 1);
-    else { tsSet.add(0); tsSet.add(1); }
-  }
+  if (tsSet.size === 0) return null;
+  if (tsSet.size === 1) tsSet.add([...tsSet][0] + 1);
   const sortedTs = [...tsSet].sort((a, b) => a - b);
 
   const xs = sortedTs.map((t) => toRelSec(t, startedAtMs, mode));
