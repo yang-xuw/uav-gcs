@@ -1,16 +1,15 @@
-import { useState, useEffect } from 'react';
+import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
 import {
   createSession,
+  listSerialPorts,
   updateSession,
   type ParserConfig,
   type SessionConfig,
+  type SerialPortInfo,
   type TransportConfig,
 } from '../../services/SessionBridge';
-
-// ---------------------------------------------------------------------------
-// Transport kind registry
-// ---------------------------------------------------------------------------
 
 const TRANSPORT_KINDS: Array<{ id: TransportConfig['kind']; label: string }> = [
   { id: 'serial', label: 'Serial' },
@@ -19,9 +18,26 @@ const TRANSPORT_KINDS: Array<{ id: TransportConfig['kind']; label: string }> = [
   { id: 'file', label: 'File' },
 ];
 
-// ---------------------------------------------------------------------------
-// Parser config builder (structural, not type-cast)
-// ---------------------------------------------------------------------------
+const SERIAL_BAUD_OPTIONS = [
+  '9600',
+  '38400',
+  '57600',
+  '115200',
+  '230400',
+  '460800',
+  '500000',
+  '921600',
+  '1000000',
+  '2000000',
+];
+
+function describeSerialPort(port: SerialPortInfo): string {
+  return port.port_type;
+}
+
+function buildDefaultSessionName(sessionCount: number): string {
+  return `session${sessionCount + 1}`;
+}
 
 function buildParserConfig(id: string): ParserConfig {
   switch (id) {
@@ -36,24 +52,16 @@ function buildParserConfig(id: string): ParserConfig {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
-
 interface Props {
   open: boolean;
   onClose: () => void;
-  /** If provided, dialog operates in edit mode for this session id. */
   editSessionId?: string;
 }
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
 
 export default function SessionCreateDialog({ open, onClose, editSessionId }: Props) {
   const parserDescriptors = useSessionStore((s) => s.parserDescriptors);
   const sessionsById = useSessionStore((s) => s.sessionsById);
+  const sessionOrder = useSessionStore((s) => s.sessionOrder);
   const addSession = useSessionStore((s) => s.addSession);
   const replaceSession = useSessionStore((s) => s.replaceSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
@@ -62,6 +70,9 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const [transportKind, setTransportKind] = useState<TransportConfig['kind']>('serial');
   const [serialPort, setSerialPort] = useState('');
   const [serialBaud, setSerialBaud] = useState('115200');
+  const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
+  const [serialPortsLoading, setSerialPortsLoading] = useState(false);
+  const [serialPortMenuOpen, setSerialPortMenuOpen] = useState(false);
   const [tcpHost, setTcpHost] = useState('127.0.0.1');
   const [tcpPort, setTcpPort] = useState('8080');
   const [udpLocalHost, setUdpLocalHost] = useState('0.0.0.0');
@@ -70,20 +81,42 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const [parserId, setParserId] = useState('mavlink');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [baudMenuOpen, setBaudMenuOpen] = useState(false);
 
   const isEdit = !!editSessionId;
   const isFileTransport = transportKind === 'file';
   const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog');
+  const serialMenuRef = useRef<HTMLDivElement | null>(null);
+  const baudMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Prefill on edit.
+  const refreshSerialPorts = useCallback(async () => {
+    setSerialPortsLoading(true);
+    try {
+      const ports = await listSerialPorts();
+      setSerialPorts(ports);
+      setSerialPort((current) => {
+        const trimmed = current.trim();
+        if (trimmed) {
+          return trimmed;
+        }
+        return ports[0]?.name ?? '';
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSerialPortsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
+
     if (!editSessionId) {
-      // Reset for create.
-      setName('');
+      setName(buildDefaultSessionName(sessionOrder.length));
       setTransportKind('serial');
       setSerialPort('');
       setSerialBaud('115200');
+      setSerialPorts([]);
       setTcpHost('127.0.0.1');
       setTcpPort('8080');
       setUdpLocalHost('0.0.0.0');
@@ -91,12 +124,19 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       setFilePath('');
       setParserId('mavlink');
       setError(null);
+      setSerialPortMenuOpen(false);
+      setBaudMenuOpen(false);
       return;
     }
+
     const cfg = sessionsById[editSessionId];
     if (!cfg) return;
+
     setName(cfg.name);
     setTransportKind(cfg.transport.kind);
+    setSerialPortMenuOpen(false);
+    setBaudMenuOpen(false);
+
     if (cfg.transport.kind === 'serial') {
       setSerialPort(cfg.transport.port);
       setSerialBaud(String(cfg.transport.baudRate));
@@ -109,24 +149,78 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     } else if (cfg.transport.kind === 'file') {
       setFilePath(cfg.transport.path);
     }
+
     setParserId(cfg.parser.id);
     setError(null);
-  }, [open, editSessionId, sessionsById]);
+  }, [open, editSessionId, sessionsById, sessionOrder.length]);
+
+  useEffect(() => {
+    if (!open || transportKind !== 'serial') {
+      return;
+    }
+
+    void refreshSerialPorts();
+  }, [open, transportKind, refreshSerialPorts]);
+
+  useEffect(() => {
+    if (!serialPortMenuOpen && !baudMenuOpen) {
+      return;
+    }
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+
+      if (serialPortMenuOpen && serialMenuRef.current && !serialMenuRef.current.contains(target)) {
+        setSerialPortMenuOpen(false);
+      }
+
+      if (baudMenuOpen && baudMenuRef.current && !baudMenuRef.current.contains(target)) {
+        setBaudMenuOpen(false);
+      }
+    };
+
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => window.removeEventListener('pointerdown', handlePointerDown);
+  }, [serialPortMenuOpen, baudMenuOpen]);
 
   if (!open) return null;
 
   const buildTransport = (): TransportConfig | null => {
     switch (transportKind) {
       case 'serial':
-        return { kind: 'serial', port: serialPort || '/dev/ttyACM0', baudRate: parseInt(serialBaud, 10) || 115200 };
+        return {
+          kind: 'serial',
+          port: serialPort.trim(),
+          baudRate: parseInt(serialBaud, 10) || 115200,
+        };
       case 'tcp-client':
-        return { kind: 'tcp-client', host: tcpHost || '127.0.0.1', port: parseInt(tcpPort, 10) || 8080 };
+        return {
+          kind: 'tcp-client',
+          host: tcpHost || '127.0.0.1',
+          port: parseInt(tcpPort, 10) || 8080,
+        };
       case 'udp':
-        return { kind: 'udp', localHost: udpLocalHost || '0.0.0.0', localPort: parseInt(udpLocalPort, 10) || 14550 };
+        return {
+          kind: 'udp',
+          localHost: udpLocalHost || '0.0.0.0',
+          localPort: parseInt(udpLocalPort, 10) || 14550,
+        };
       case 'file':
         return { kind: 'file', path: filePath, readOnly: true };
       default:
         return null;
+    }
+  };
+
+  const handleBrowseFile = async () => {
+    const selected = await openFileDialog({
+      title: 'Select HLOG File',
+      filters: [{ name: 'HLOG', extensions: ['hlog'] }],
+      multiple: false,
+    });
+
+    if (typeof selected === 'string') {
+      setFilePath(selected);
     }
   };
 
@@ -135,6 +229,20 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
     const transport = buildTransport();
     if (!transport) return;
+
+    if (transport.kind === 'serial' && !transport.port) {
+      setError('Serial port is required.');
+      return;
+    }
+
+    if (
+      transport.kind === 'serial'
+      && (!Number.isFinite(transport.baudRate) || transport.baudRate <= 0)
+    ) {
+      setError('Baud rate must be a positive integer.');
+      return;
+    }
+
     if (transport.kind === 'file' && !transport.path.trim()) {
       setError('File path is required for file sessions.');
       return;
@@ -161,6 +269,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
         await createSession(config);
         addSession(config);
       }
+
       setActiveSession(config.id);
       onClose();
     } catch (e) {
@@ -170,28 +279,19 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     }
   };
 
-  const handleOverlayClick = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) onClose();
-  };
-
   return (
-    <div
-      className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/50"
-      onClick={handleOverlayClick}
-    >
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/50">
       <div className="bg-slate-900 border border-slate-700 rounded-lg w-[480px] p-6 shadow-xl">
         <h2 className="text-sm font-semibold text-slate-200 mb-4">
           {isEdit ? 'Edit Session' : 'Create Session'}
         </h2>
 
-        {/* Error */}
         {error && (
           <div className="mb-4 bg-red-900/40 border border-red-700 rounded px-3 py-2 text-xs text-red-300">
             {error}
           </div>
         )}
 
-        {/* Name */}
         <label className="block text-xs text-slate-400 mb-1">Session Name</label>
         <input
           type="text"
@@ -203,7 +303,6 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
         />
 
-        {/* Transport kind */}
         <label className="block text-xs text-slate-400 mb-1">Transport</label>
         <div className="flex gap-2 mb-3">
           {TRANSPORT_KINDS.map((tk) => (
@@ -228,30 +327,145 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           ))}
         </div>
 
-        {/* Transport params */}
         {transportKind === 'serial' && (
           <div className="grid grid-cols-2 gap-3 mb-4">
-            <div>
+            <div className="min-w-0">
               <label className="block text-xs text-slate-500 mb-1">Port</label>
-              <input
-                type="text"
-                value={serialPort}
-                onChange={(e) => setSerialPort(e.target.value)}
-                placeholder="/dev/ttyACM0"
-                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
+              <div ref={serialMenuRef} className="relative">
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (serialPortsLoading) return;
+                      setSerialPortMenuOpen((menuOpen) => !menuOpen);
+                      setBaudMenuOpen(false);
+                    }}
+                    className="min-w-0 h-[34px] flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 text-left focus:outline-none focus:border-emerald-500 hover:border-slate-600 transition-colors"
+                    disabled={serialPortsLoading}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="truncate">
+                        {serialPortsLoading
+                          ? 'Scanning serial ports...'
+                          : serialPort || 'Select serial port'}
+                      </span>
+                      <span className="ml-auto shrink-0 text-slate-500">▾</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void refreshSerialPorts()}
+                    disabled={serialPortsLoading || saving}
+                    className="h-[34px] px-3 text-xs rounded border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600 disabled:text-slate-600 disabled:border-slate-800 transition-colors"
+                  >
+                    {serialPortsLoading ? '...' : 'Refresh'}
+                  </button>
+                </div>
+
+                {serialPortMenuOpen && !serialPortsLoading && (
+                  <div className="absolute left-0 top-full mt-1 z-30 min-w-[26rem] max-w-[32rem] bg-slate-900 border border-slate-700 rounded-lg shadow-2xl overflow-hidden">
+                    <div className="max-h-96 overflow-y-auto [&::-webkit-scrollbar]:hidden">
+                      {serialPort && !serialPorts.some((port) => port.name === serialPort) && (
+                        <button
+                          type="button"
+                          onClick={() => setSerialPortMenuOpen(false)}
+                          className="w-full text-left px-3 py-2.5 border-b border-slate-800 bg-slate-800/70"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="shrink-0 text-sm text-slate-200 font-mono">
+                              {serialPort}
+                            </span>
+                            <span className="truncate text-[11px] text-amber-400">
+                              Saved port not currently detected
+                            </span>
+                          </div>
+                        </button>
+                      )}
+
+                      {serialPorts.length === 0 ? (
+                        <div className="px-3 py-3 text-xs text-slate-500">
+                          No serial ports detected.
+                        </div>
+                      ) : (
+                        serialPorts.map((port) => (
+                          <button
+                            key={port.name}
+                            type="button"
+                            onClick={() => {
+                              setSerialPort(port.name);
+                              setSerialPortMenuOpen(false);
+                            }}
+                            className={`w-full text-left px-3 py-2.5 border-b border-slate-800 last:border-b-0 hover:bg-slate-800 transition-colors ${
+                              serialPort === port.name ? 'bg-emerald-900/30' : ''
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="shrink-0 text-sm text-slate-200 font-mono">
+                                {port.name}
+                              </span>
+                              <span className="truncate text-[11px] text-slate-500">
+                                {describeSerialPort(port)}
+                              </span>
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
-            <div>
+
+            <div className="min-w-0">
               <label className="block text-xs text-slate-500 mb-1">Baud Rate</label>
-              <select
-                value={serialBaud}
-                onChange={(e) => setSerialBaud(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+              <div
+                ref={baudMenuRef}
+                className="relative h-[34px] rounded border border-slate-700 bg-slate-800 focus-within:border-emerald-500"
               >
-                {['57600', '115200', '921600', '38400', '9600'].map((b) => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-              </select>
+                <input
+                  type="text"
+                  value={serialBaud}
+                  onChange={(e) => setSerialBaud(e.target.value)}
+                  placeholder="115200"
+                  className="h-full w-full bg-transparent rounded px-3 py-1.5 pr-11 text-sm text-slate-200 focus:outline-none"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBaudMenuOpen((menuOpen) => !menuOpen);
+                    setSerialPortMenuOpen(false);
+                  }}
+                  className="absolute inset-y-0 right-0 w-10 border-l border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-700/40 transition-colors rounded-r"
+                >
+                  ▾
+                </button>
+
+                {baudMenuOpen && (
+                  <div className="absolute left-0 top-full mt-1 z-30 w-full bg-slate-900 border border-slate-700 rounded-lg shadow-2xl overflow-hidden">
+                    <div className="max-h-96 overflow-y-auto [&::-webkit-scrollbar]:hidden">
+                      {SERIAL_BAUD_OPTIONS.map((baud) => (
+                        <button
+                          key={baud}
+                          type="button"
+                          onClick={() => {
+                            setSerialBaud(baud);
+                            setBaudMenuOpen(false);
+                          }}
+                          className={`w-full text-left px-3 py-2.5 text-sm font-mono border-b border-slate-800 last:border-b-0 hover:bg-slate-800 transition-colors ${
+                            serialBaud === baud
+                              ? 'bg-emerald-900/30 text-emerald-300'
+                              : 'text-slate-200'
+                          }`}
+                        >
+                          {baud}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -268,6 +482,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
               />
             </div>
+
             <div>
               <label className="block text-xs text-slate-500 mb-1">Port</label>
               <input
@@ -293,6 +508,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
               />
             </div>
+
             <div>
               <label className="block text-xs text-slate-500 mb-1">Local Port</label>
               <input
@@ -309,16 +525,24 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
         {transportKind === 'file' && (
           <div className="mb-4">
             <label className="block text-xs text-slate-500 mb-1">File Path</label>
-            <input
-              type="text"
-              value={filePath}
-              onChange={(e) => setFilePath(e.target.value)}
-              placeholder="/path/to/log.hlog"
-              className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-            />
-            <p className="text-[10px] text-slate-600 mt-1">
-              Use the sidebar "Open HLOG" button to browse files.
-            </p>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={filePath}
+                onChange={(e) => setFilePath(e.target.value)}
+                placeholder="/path/to/log.hlog"
+                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+              />
+
+              <button
+                type="button"
+                onClick={() => void handleBrowseFile()}
+                disabled={saving}
+                className="shrink-0 h-[34px] px-3 text-xs rounded border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600 disabled:text-slate-600 disabled:border-slate-800 transition-colors"
+              >
+                Browse
+              </button>
+            </div>
           </div>
         )}
 
@@ -347,13 +571,13 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 {p.displayName}
               </button>
             ))}
+
             {selectableParsers.length === 0 && (
               <span className="text-xs text-slate-600">Loading parsers...</span>
             )}
           </div>
         )}
 
-        {/* Actions */}
         <div className="flex justify-end gap-3 pt-2 border-t border-slate-800">
           <button
             onClick={onClose}
@@ -361,6 +585,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           >
             Cancel
           </button>
+
           <button
             onClick={handleSubmit}
             disabled={!name.trim() || saving || (isFileTransport && !filePath.trim())}

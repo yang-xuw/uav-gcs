@@ -1,17 +1,19 @@
 # Phases 2-9 Execution Plan Index
 
-Status: active planning documents  
+Status: historical planning documents  
 Prerequisite: Phase 1 backend foundation is already implemented
 
 This index links the detailed execution plans for the remaining phases of the refactor.
 
 ## Planning rule
 
-Until Phase 9 cutover is complete:
+Phases 2 through 8 were executed under a parallel-migration rule:
 
-- the legacy UI path remains available
-- the new session workspace is built in parallel
-- each phase must add capability without forcing a temporary regression
+- the legacy UI path remained available
+- the new session workspace was built in parallel
+- each phase added capability without forcing a temporary regression
+
+Phase 9 has now cut the product over to the single workspace architecture, so the parallel-path rule is no longer active on `main`.
 
 ## Detailed plans
 

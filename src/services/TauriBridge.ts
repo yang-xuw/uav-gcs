@@ -2,14 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 // ---------------------------------------------------------------------------
-// Bootloader types and API — the only remaining direct Tauri bridge surface
-// after the Phase 9 cutover. All session features use SessionBridge.
+// Bootloader types and API — the only remaining non-session direct Tauri
+// bridge surface after the Phase 9 cutover.
 // ---------------------------------------------------------------------------
-
-export interface SerialPortInfo {
-  name: string;
-  port_type: string;
-}
 
 export interface FlashProgress {
   stage: string;
@@ -23,10 +18,6 @@ export interface BootloaderFound {
   boardId: number;
   boardRev: number;
   flashSize: number;
-}
-
-export function listSerialPorts(): Promise<SerialPortInfo[]> {
-  return invoke('list_serial_ports');
 }
 
 export function startBootloaderDetection(): Promise<void> {

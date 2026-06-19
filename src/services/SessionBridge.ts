@@ -156,7 +156,7 @@ export interface RemoteLogDownloadProgress {
 }
 
 // ---------------------------------------------------------------------------
-// Serial port (reuse legacy for now)
+// Serial port discovery
 // ---------------------------------------------------------------------------
 
 export interface SerialPortInfo {
