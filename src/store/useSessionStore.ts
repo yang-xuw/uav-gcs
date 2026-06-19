@@ -207,13 +207,13 @@ export const useSessionStore = create<SessionState>((set) => ({
         sessionsById: restById,
         sessionOrder: s.sessionOrder.filter((id) => id !== sessionId),
         activeSessionId: s.activeSessionId === sessionId ? null : s.activeSessionId,
+        sessionStatusById: restStatus,
+        sessionStartedAtMsById: restStartedAt,
         rawFramesBySession: restRaw,
         decodedGroupsBySession: restDecoded,
         channelDescriptorsBySession: restChDesc,
         channelSamplesBySession: restChSamples,
         logsBySession: restLogs,
-        sessionStatusById: restStatus,
-        sessionStartedAtMsById: restStartedAt,
       };
     }),
 
@@ -231,15 +231,23 @@ export const useSessionStore = create<SessionState>((set) => ({
   applySessionStatus: (event) =>
     set((s) => {
       const startedAt = s.sessionStartedAtMsById[event.sessionId];
+      const isIdle = event.status === 'idle' || event.status === 'error';
       return {
         sessionStatusById: {
           ...s.sessionStatusById,
           [event.sessionId]: event.status,
         },
-        sessionStartedAtMsById:
-          event.status === 'connected' && !startedAt
-            ? { ...s.sessionStartedAtMsById, [event.sessionId]: Date.now() }
-            : s.sessionStartedAtMsById,
+        sessionStartedAtMsById: (() => {
+          if (isIdle) {
+            // Clear on idle/error so reconnect restarts X near zero.
+            const { [event.sessionId]: _, ...rest } = s.sessionStartedAtMsById;
+            return rest;
+          }
+          if (event.status === 'connected' && !startedAt) {
+            return { ...s.sessionStartedAtMsById, [event.sessionId]: Date.now() };
+          }
+          return s.sessionStartedAtMsById;
+        })(),
       };
     }),
 
