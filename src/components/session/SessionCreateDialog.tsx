@@ -16,6 +16,7 @@ const TRANSPORT_KINDS: Array<{ id: TransportConfig['kind']; label: string }> = [
   { id: 'serial', label: 'Serial' },
   { id: 'tcp-client', label: 'TCP Client' },
   { id: 'udp', label: 'UDP' },
+  { id: 'file', label: 'File' },
 ];
 
 // ---------------------------------------------------------------------------
@@ -28,7 +29,8 @@ function buildParserConfig(id: string): ParserConfig {
       return { id: 'raw' };
     case 'mavlink':
       return { id: 'mavlink' };
-    // Future: case 'hlog': return { id: 'hlog' };
+    case 'hlog':
+      return { id: 'hlog' };
     default:
       return { id };
   }
@@ -64,11 +66,13 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const [tcpPort, setTcpPort] = useState('8080');
   const [udpLocalHost, setUdpLocalHost] = useState('0.0.0.0');
   const [udpLocalPort, setUdpLocalPort] = useState('14550');
+  const [filePath, setFilePath] = useState('');
   const [parserId, setParserId] = useState('mavlink');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const isEdit = !!editSessionId;
+  const isFileTransport = transportKind === 'file';
 
   // Prefill on edit.
   useEffect(() => {
@@ -83,6 +87,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       setTcpPort('8080');
       setUdpLocalHost('0.0.0.0');
       setUdpLocalPort('14550');
+      setFilePath('');
       setParserId('mavlink');
       setError(null);
       return;
@@ -100,6 +105,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     } else if (cfg.transport.kind === 'udp') {
       setUdpLocalHost(cfg.transport.localHost);
       setUdpLocalPort(String(cfg.transport.localPort));
+    } else if (cfg.transport.kind === 'file') {
+      setFilePath(cfg.transport.path);
     }
     setParserId(cfg.parser.id);
     setError(null);
@@ -115,6 +122,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
         return { kind: 'tcp-client', host: tcpHost || '127.0.0.1', port: parseInt(tcpPort, 10) || 8080 };
       case 'udp':
         return { kind: 'udp', localHost: udpLocalHost || '0.0.0.0', localPort: parseInt(udpLocalPort, 10) || 14550 };
+      case 'file':
+        return { kind: 'file', path: filePath, readOnly: true };
       default:
         return null;
     }
@@ -125,8 +134,13 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
     const transport = buildTransport();
     if (!transport) return;
+    if (transport.kind === 'file' && !transport.path.trim()) {
+      setError('File path is required for file sessions.');
+      return;
+    }
 
-    const parser = buildParserConfig(parserId);
+    const effectiveParserId = transport.kind === 'file' ? 'hlog' : parserId;
+    const parser = buildParserConfig(effectiveParserId);
 
     const config: SessionConfig = {
       id: editSessionId ?? crypto.randomUUID(),
@@ -194,7 +208,14 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           {TRANSPORT_KINDS.map((tk) => (
             <button
               key={tk.id}
-              onClick={() => setTransportKind(tk.id)}
+              onClick={() => {
+                setTransportKind(tk.id);
+                if (tk.id === 'file') {
+                  setParserId('hlog');
+                } else if (parserId === 'hlog') {
+                  setParserId('mavlink');
+                }
+              }}
               className={`px-3 py-1 text-xs rounded border ${
                 transportKind === tk.id
                   ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
@@ -284,26 +305,52 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           </div>
         )}
 
-        {/* Parser */}
+        {transportKind === 'file' && (
+          <div className="mb-4">
+            <label className="block text-xs text-slate-500 mb-1">File Path</label>
+            <input
+              type="text"
+              value={filePath}
+              onChange={(e) => setFilePath(e.target.value)}
+              placeholder="/path/to/log.hlog"
+              className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+            />
+            <p className="text-[10px] text-slate-600 mt-1">
+              Use the sidebar "Open HLOG" button to browse files.
+            </p>
+          </div>
+        )}
+
         <label className="block text-xs text-slate-400 mb-1">Parser</label>
-        <div className="flex gap-2 mb-4">
-          {parserDescriptors.map((p) => (
-            <button
-              key={p.id}
-              onClick={() => setParserId(p.id)}
-              className={`px-3 py-1 text-xs rounded border uppercase ${
-                parserId === p.id
-                  ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
-                  : 'border-slate-700 text-slate-500 hover:border-slate-600'
-              }`}
-            >
-              {p.displayName}
-            </button>
-          ))}
-          {parserDescriptors.length === 0 && (
-            <span className="text-xs text-slate-600">Loading parsers...</span>
-          )}
-        </div>
+        {isFileTransport ? (
+          <div className="flex items-center gap-2 mb-4">
+            <span className="px-3 py-1 text-xs rounded border uppercase bg-emerald-900/40 border-emerald-600 text-emerald-300">
+              HLOG
+            </span>
+            <span className="text-[10px] text-slate-500">
+              Fixed for file sessions
+            </span>
+          </div>
+        ) : (
+          <div className="flex gap-2 mb-4">
+            {parserDescriptors.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => setParserId(p.id)}
+                className={`px-3 py-1 text-xs rounded border uppercase ${
+                  parserId === p.id
+                    ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
+                    : 'border-slate-700 text-slate-500 hover:border-slate-600'
+                }`}
+              >
+                {p.displayName}
+              </button>
+            ))}
+            {parserDescriptors.length === 0 && (
+              <span className="text-xs text-slate-600">Loading parsers...</span>
+            )}
+          </div>
+        )}
 
         {/* Actions */}
         <div className="flex justify-end gap-3 pt-2 border-t border-slate-800">
@@ -315,7 +362,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           </button>
           <button
             onClick={handleSubmit}
-            disabled={!name.trim() || saving}
+            disabled={!name.trim() || saving || (isFileTransport && !filePath.trim())}
             className="px-4 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-100 rounded transition-colors"
           >
             {saving ? 'Saving...' : isEdit ? 'Update' : 'Create'}

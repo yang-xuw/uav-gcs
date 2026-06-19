@@ -1,0 +1,312 @@
+import { useSessionStore, selectActiveStatus, selectActiveRemoteLogCatalog, selectActiveRemoteLogDownload } from '../../../store/useSessionStore';
+import {
+  refreshMavlinkRemoteLogs,
+  downloadMavlinkRemoteLog,
+  cancelMavlinkRemoteLogDownload,
+  createSession,
+  connectSession,
+  type RemoteLogEntry,
+  type RemoteLogDownloadProgress,
+} from '../../../services/SessionBridge';
+
+interface Props {
+  sessionId: string;
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
+  const status = useSessionStore(selectActiveStatus);
+  const catalog = useSessionStore(selectActiveRemoteLogCatalog);
+  const downloadProgress = useSessionStore(selectActiveRemoteLogDownload);
+  const addSession = useSessionStore((s) => s.addSession);
+  const setActiveSession = useSessionStore((s) => s.setActiveSession);
+  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+
+  const isLive = status === 'connected';
+  const isListing = downloadProgress?.state === 'listing';
+  const hasActiveDownload =
+    downloadProgress?.state === 'downloading' ||
+    downloadProgress?.state === 'retrying';
+
+  const handleRefresh = async () => {
+    setWorkspaceError(null);
+    try {
+      await refreshMavlinkRemoteLogs(sessionId);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setWorkspaceError(`Catalog refresh failed: ${msg}`);
+    }
+  };
+
+  const handleDownload = async (logId: number) => {
+    setWorkspaceError(null);
+    try {
+      await downloadMavlinkRemoteLog(sessionId, logId);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setWorkspaceError(`Download failed: ${msg}`);
+    }
+  };
+
+  const handleCancel = async () => {
+    setWorkspaceError(null);
+    try {
+      await cancelMavlinkRemoteLogDownload(sessionId);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setWorkspaceError(`Cancel failed: ${msg}`);
+    }
+  };
+
+  const handleOpenDownloaded = async (logId: number, localPath: string) => {
+    setWorkspaceError(null);
+    const id = crypto.randomUUID();
+    const name = localPath.split(/[/\\]/).pop() ?? `LOG${String(logId).padStart(5, '0')}.hlog`;
+
+    const config = {
+      id,
+      name,
+      transport: { kind: 'file' as const, path: localPath, readOnly: true },
+      parser: { id: 'hlog' as const },
+    };
+
+    try {
+      await createSession(config);
+      addSession(config);
+      setActiveSession(id);
+      await connectSession(id);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error('Failed to open downloaded log:', e);
+      setWorkspaceError(`Failed to open downloaded log: ${msg}`);
+    }
+  };
+
+  const canOpen =
+    downloadProgress?.localPath &&
+    (downloadProgress.state === 'complete' ||
+      downloadProgress.state === 'partial' ||
+      downloadProgress.state === 'cancelled');
+
+  return (
+    <div className="bg-slate-800 rounded-lg border border-slate-700 p-3">
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="text-slate-400 font-semibold text-xs tracking-wider">
+          SD LOG BROWSER
+        </h3>
+        <div className="flex items-center gap-2">
+          {hasActiveDownload && (
+            <button
+              onClick={handleCancel}
+              className="px-2 py-0.5 text-[10px] bg-red-900/40 border border-red-700 rounded text-red-300 hover:bg-red-800/40 transition-colors"
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            onClick={handleRefresh}
+            disabled={!isLive || isListing}
+            title={!isLive ? 'Session not connected' : isListing ? 'Listing in progress...' : 'Refresh catalog'}
+            className="px-2 py-0.5 text-[10px] bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            {isListing ? 'Listing...' : 'Refresh'}
+          </button>
+        </div>
+      </div>
+
+      {/* No target */}
+      {!isLive && (
+        <div className="text-[10px] text-slate-500 text-center py-4">
+          Connect a live MAVLink session to browse SD logs.
+        </div>
+      )}
+
+      {/* Listing */}
+      {isListing && (
+        <div className="text-[10px] text-amber-400 text-center py-4">
+          Listing remote logs...
+        </div>
+      )}
+
+      {/* Download progress */}
+      {downloadProgress && downloadProgress.state !== 'idle' && downloadProgress.state !== 'listing' && (
+        <DownloadProgressBar progress={downloadProgress} onOpen={handleOpenDownloaded} canOpen={!!canOpen} />
+      )}
+
+      {/* Empty catalog */}
+      {isLive && !isListing && catalog.length === 0 && !hasActiveDownload && (
+        <div className="text-[10px] text-slate-500 text-center py-4">
+          No logs found. Click Refresh to scan.
+        </div>
+      )}
+
+      {/* Log table */}
+      {catalog.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-[10px]">
+            <thead>
+              <tr className="text-slate-500 border-b border-slate-700">
+                <th className="text-left py-1 pr-2">ID</th>
+                <th className="text-left py-1 pr-2">File</th>
+                <th className="text-right py-1 pr-2">Size</th>
+                <th className="text-right py-1">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {catalog.map((entry) => (
+                <LogRow
+                  key={entry.logId}
+                  entry={entry}
+                  downloadProgress={downloadProgress}
+                  onDownload={handleDownload}
+                  onOpen={handleOpenDownloaded}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Download progress bar
+// ---------------------------------------------------------------------------
+
+function DownloadProgressBar({
+  progress,
+  onOpen,
+  canOpen,
+}: {
+  progress: RemoteLogDownloadProgress;
+  onOpen: (logId: number, path: string) => void;
+  canOpen: boolean;
+}) {
+  const pct =
+    progress.expectedSizeBytes > 0
+      ? Math.round((progress.receivedSizeBytes / progress.expectedSizeBytes) * 100)
+      : 0;
+
+  const stateColor = (s: string): string => {
+    switch (s) {
+      case 'complete':
+        return 'text-emerald-400';
+      case 'partial':
+      case 'cancelled':
+        return 'text-amber-400';
+      case 'retrying':
+        return 'text-orange-400';
+      case 'error':
+        return 'text-red-400';
+      default:
+        return 'text-cyan-400';
+    }
+  };
+
+  return (
+    <div className="mb-3 bg-slate-900 rounded p-2 border border-slate-700">
+      <div className="flex items-center justify-between mb-1">
+        <span className={`text-[10px] font-medium uppercase ${stateColor(progress.state)}`}>
+          {progress.state}
+        </span>
+        <span className="text-[10px] text-slate-400 tabular-nums">
+          {formatSize(progress.receivedSizeBytes)} / {formatSize(progress.expectedSizeBytes)}
+          {progress.state === 'retrying' && progress.missingRanges.length > 0 && (
+            <span className="text-orange-400 ml-1">
+              ({progress.missingRanges.length} gap{progress.missingRanges.length > 1 ? 's' : ''})
+            </span>
+          )}
+        </span>
+      </div>
+
+      {/* Progress bar */}
+      <div className="w-full h-1.5 bg-slate-700 rounded-full overflow-hidden mb-1">
+        <div
+          className={`h-full rounded-full transition-all duration-300 ${
+            progress.state === 'complete'
+              ? 'bg-emerald-500'
+              : progress.state === 'error'
+                ? 'bg-red-500'
+                : 'bg-cyan-500'
+          }`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+
+      {progress.message && (
+        <div className="text-[9px] text-slate-500 truncate">{progress.message}</div>
+      )}
+
+      {canOpen && progress.localPath && (
+        <button
+          onClick={() => onOpen(progress.logId, progress.localPath!)}
+          className="mt-1 px-2 py-0.5 text-[10px] bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 transition-colors"
+        >
+          Open Downloaded Log
+        </button>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Log row
+// ---------------------------------------------------------------------------
+
+function LogRow({
+  entry,
+  downloadProgress,
+  onDownload,
+  onOpen,
+}: {
+  entry: RemoteLogEntry;
+  downloadProgress: RemoteLogDownloadProgress | null;
+  onDownload: (logId: number) => void;
+  onOpen: (logId: number, path: string) => void;
+}) {
+  const isThisDownload =
+    downloadProgress?.logId === entry.logId &&
+    (downloadProgress.state === 'downloading' ||
+      downloadProgress.state === 'retrying');
+
+  const isThisDone =
+    downloadProgress?.logId === entry.logId &&
+    (downloadProgress.state === 'complete' ||
+      downloadProgress.state === 'partial' ||
+      downloadProgress.state === 'cancelled');
+
+  return (
+    <tr className="border-b border-slate-800/50 hover:bg-slate-750">
+      <td className="py-1 pr-2 text-slate-400 tabular-nums">{entry.logId}</td>
+      <td className="py-1 pr-2 text-slate-300 font-mono">{entry.fileName}</td>
+      <td className="py-1 pr-2 text-right text-slate-500 tabular-nums">
+        {formatSize(entry.sizeBytes)}
+      </td>
+      <td className="py-1 text-right">
+        {isThisDownload ? (
+          <span className="text-[10px] text-cyan-400">Downloading...</span>
+        ) : isThisDone && downloadProgress?.localPath ? (
+          <button
+            onClick={() => onOpen(entry.logId, downloadProgress.localPath!)}
+            className="text-[10px] text-emerald-400 hover:text-emerald-300 transition-colors"
+          >
+            Open
+          </button>
+        ) : (
+          <button
+            onClick={() => onDownload(entry.logId)}
+            className="text-[10px] text-slate-400 hover:text-cyan-400 transition-colors"
+          >
+            Download
+          </button>
+        )}
+      </td>
+    </tr>
+  );
+}

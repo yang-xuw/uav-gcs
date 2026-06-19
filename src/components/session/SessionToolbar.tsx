@@ -1,4 +1,4 @@
-import { useSessionStore, selectActiveStatus } from '../../store/useSessionStore';
+import { useSessionStore, selectActiveStatus, selectActiveStatusMessage } from '../../store/useSessionStore';
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
 
 interface Props {
@@ -8,9 +8,11 @@ interface Props {
 
 export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const status = useSessionStore(selectActiveStatus);
+  const statusMessage = useSessionStore(selectActiveStatusMessage);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
 
+  const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
   const isConnecting = status === 'connecting' || status === 'loading';
   const isBusy = isConnected || isConnecting || status === 'disconnecting';
@@ -38,6 +40,13 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   };
 
   if (!config) return null;
+
+  const completenessLabel =
+    status === 'ready' && statusMessage
+      ? statusMessage === 'complete'
+        ? 'COMPLETE'
+        : 'PARTIAL'
+      : null;
 
   return (
     <div className="flex items-center gap-3 px-3 py-1.5 bg-slate-900 border-b border-slate-800">
@@ -71,6 +80,26 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         {status}
       </span>
 
+      {/* Read-only badge for file sessions */}
+      {isFile && (
+        <span className="text-[10px] text-amber-500 bg-amber-900/30 px-1.5 py-0.5 rounded">
+          READ-ONLY
+        </span>
+      )}
+
+      {/* Completeness badge for file sessions */}
+      {isFile && completenessLabel && (
+        <span
+          className={`text-[10px] px-1.5 py-0.5 rounded ${
+            completenessLabel === 'COMPLETE'
+              ? 'bg-emerald-900/30 text-emerald-400'
+              : 'bg-amber-900/30 text-amber-400'
+          }`}
+        >
+          {completenessLabel}
+        </span>
+      )}
+
       <div className="flex-1" />
 
       {/* Edit */}
@@ -85,8 +114,25 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         </button>
       )}
 
-      {/* Connect / Disconnect */}
-      {isConnected ? (
+      {/* Connect / Disconnect — file sessions use Open/Close labels */}
+      {isFile ? (
+        isConnected ? (
+          <button
+            onClick={handleDisconnect}
+            className="px-3 py-1 text-xs bg-red-800 hover:bg-red-700 text-red-200 rounded transition-colors"
+          >
+            Close
+          </button>
+        ) : (
+          <button
+            onClick={handleConnect}
+            disabled={isConnecting}
+            className="px-3 py-1 text-xs bg-emerald-800 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-200 rounded transition-colors"
+          >
+            {isConnecting ? 'Opening...' : 'Open'}
+          </button>
+        )
+      ) : isConnected ? (
         <button
           onClick={handleDisconnect}
           className="px-3 py-1 text-xs bg-red-800 hover:bg-red-700 text-red-200 rounded transition-colors"

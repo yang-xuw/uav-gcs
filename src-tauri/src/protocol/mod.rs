@@ -1,10 +1,11 @@
+pub mod hlog;
 pub mod mavlink;
 pub mod raw;
 pub mod registry;
 
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedMessage, ParserCapabilities, SessionLogEntry,
-    ProtocolCommandRequest,
+    ChannelDescriptor, ChannelSample, DecodedMessage, ParserCapabilities,
+    ProtocolCommandRequest, RemoteLogDownloadProgress, RemoteLogEntry, SessionLogEntry,
 };
 
 // ---------------------------------------------------------------------------
@@ -17,6 +18,11 @@ pub struct ProtocolOutput {
     pub new_channels: Vec<ChannelDescriptor>,
     pub channel_samples: Vec<ChannelSample>,
     pub logs: Vec<SessionLogEntry>,
+    pub remote_log_catalog: Vec<RemoteLogEntry>,
+    pub remote_log_progress: Vec<RemoteLogDownloadProgress>,
+    /// Byte frames to send through the transport (for on_idle-driven TX like
+    /// retry LOG_REQUEST_DATA and LOG_REQUEST_END).
+    pub pending_tx: Vec<Vec<u8>>,
 }
 
 impl ProtocolOutput {
@@ -29,6 +35,8 @@ impl ProtocolOutput {
             && self.new_channels.is_empty()
             && self.channel_samples.is_empty()
             && self.logs.is_empty()
+            && self.remote_log_catalog.is_empty()
+            && self.remote_log_progress.is_empty()
     }
 }
 
@@ -48,6 +56,24 @@ impl From<ProtocolCommandRequest> for ProtocolTxRequest {
             payload: req.payload,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Input completeness (for finite-source sessions like file)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputCompleteness {
+    Complete,
+    Partial,
+}
+
+/// Output produced when a finite input source reaches EOF.
+pub struct InputCloseOutput {
+    /// Any remaining parsed output.
+    pub output: ProtocolOutput,
+    /// Whether the input was fully consumed or truncated.
+    pub completeness: InputCompleteness,
 }
 
 // ---------------------------------------------------------------------------
@@ -75,6 +101,26 @@ pub trait ProtocolAdapter: Send {
     /// Build one or more byte buffers to send for a protocol-specific command.
     /// Each entry in the returned Vec is a separate frame/packet to send.
     fn build_tx(&mut self, request: ProtocolTxRequest) -> Result<Vec<Vec<u8>>, String>;
+
+    /// Called periodically by the live worker loop (not the file worker) to
+    /// let the adapter drive timeout-based behavior such as catalog completion
+    /// detection and download retry scheduling.
+    fn on_idle(&mut self, _timestamp_ms: u64) -> ProtocolOutput {
+        ProtocolOutput::new()
+    }
+
+    /// Called when the input stream ends (EOF for file sessions).
+    /// Returns any remaining output and whether the input was complete or partial.
+    fn on_input_closed(&mut self) -> Result<InputCloseOutput, String> {
+        Ok(InputCloseOutput {
+            output: ProtocolOutput::new(),
+            completeness: InputCompleteness::Complete,
+        })
+    }
+
+    /// Set the download root directory for remote-log operations.
+    /// Only relevant for parsers that support remote-log retrieval.
+    fn set_download_root(&mut self, _root: std::path::PathBuf) {}
 
     /// Called when the session disconnects.
     fn on_disconnect(&mut self) {}

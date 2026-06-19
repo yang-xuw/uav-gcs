@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { Power, ShieldAlert, Battery, Signal } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet';
 import { useSessionStore, selectActiveStatus } from '../../../store/useSessionStore';
 import { sendSessionProtocolCommand } from '../../../services/SessionBridge';
 import { useMavlinkFlightState, FALLBACK_LAT, FALLBACK_LON } from './useMavlinkSelectors';
+import MavlinkLogBrowserPanel from './MavlinkLogBrowserPanel';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -17,8 +18,9 @@ interface Props {
 // Map invalidator
 // ---------------------------------------------------------------------------
 
-function FixMapCenter() {
+function SyncMapView({ center }: { center: [number, number] }) {
   const map = useMap();
+
   useEffect(() => {
     const timer = setTimeout(() => map.invalidateSize(), 100);
     const handleResize = () => map.invalidateSize();
@@ -28,6 +30,11 @@ function FixMapCenter() {
       window.removeEventListener('resize', handleResize);
     };
   }, [map]);
+
+  useEffect(() => {
+    map.setView(center, map.getZoom(), { animate: false });
+  }, [map, center[0], center[1]]);
+
   return null;
 }
 
@@ -86,8 +93,9 @@ function FlightHud({ roll, pitch, alt }: { roll: number; pitch: number; alt: num
 
 export default function MavlinkFlightPanel({ sessionId }: Props) {
   const status = useSessionStore(selectActiveStatus);
+  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
   const flight = useMavlinkFlightState(sessionId);
-  const [cmdError, setCmdError] = useState<string | null>(null);
+  const prevSessionIdRef = useRef(sessionId);
 
   const isLive = status === 'connected' || status === 'ready';
   const center: [number, number] = [
@@ -95,27 +103,25 @@ export default function MavlinkFlightPanel({ sessionId }: Props) {
     flight.lon ?? FALLBACK_LON,
   ];
 
+  useEffect(() => {
+    if (prevSessionIdRef.current !== sessionId) {
+      setWorkspaceError(null);
+      prevSessionIdRef.current = sessionId;
+    }
+  }, [sessionId, setWorkspaceError]);
+
   const handleCommand = async (commandId: string) => {
-    setCmdError(null);
+    setWorkspaceError(null);
     try {
       await sendSessionProtocolCommand({ sessionId, commandId });
     } catch (e) {
-      setCmdError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setWorkspaceError(`Protocol command failed: ${msg}`);
     }
   };
 
   return (
     <div className="h-full overflow-y-auto [&::-webkit-scrollbar]:hidden">
-      {/* Command error */}
-      {cmdError && (
-        <div className="mx-3 mt-2 bg-red-900/40 border border-red-700 rounded px-3 py-1.5 text-xs text-red-300 flex items-center justify-between">
-          <span className="truncate">{cmdError}</span>
-          <button onClick={() => setCmdError(null)} className="ml-2 text-red-400 hover:text-red-200 shrink-0">
-            ×
-          </button>
-        </div>
-      )}
-
       <div className="grid grid-cols-2 gap-3 p-3">
         {/* Left column: HUD + Commands */}
         <div className="flex flex-col gap-3">
@@ -153,8 +159,10 @@ export default function MavlinkFlightPanel({ sessionId }: Props) {
           </div>
         </div>
 
-        {/* Right column: Map + Status */}
+        {/* Right column: SD Log Browser + Map + Status */}
         <div className="flex flex-col gap-3">
+          {/* SD Log Browser — most visible position */}
+          <MavlinkLogBrowserPanel sessionId={sessionId} />
           {/* Map */}
           <div className="bg-slate-800 rounded-lg border border-slate-700 overflow-hidden" style={{ minHeight: 280 }}>
             <MapContainer
@@ -163,7 +171,7 @@ export default function MavlinkFlightPanel({ sessionId }: Props) {
               style={{ height: 280, width: '100%', zIndex: 0 }}
               zoomControl={false}
             >
-              <FixMapCenter />
+              <SyncMapView center={center} />
               <TileLayer
                 url="http://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}"
                 attribution="&copy; Gaode"

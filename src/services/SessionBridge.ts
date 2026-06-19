@@ -251,3 +251,41 @@ export function onSessionLogs(
 ): Promise<() => void> {
   return listen<SessionLogEntry[]>('session-logs', (e) => callback(e.payload));
 }
+
+// ---------------------------------------------------------------------------
+// Remote log events
+// ---------------------------------------------------------------------------
+
+export function onSessionRemoteLogCatalog(
+  callback: (events: RemoteLogEntry[]) => void,
+): Promise<() => void> {
+  return listen<RemoteLogEntry[]>('session-remote-log-catalog', (e) => callback(e.payload));
+}
+
+export function onSessionRemoteLogDownloadProgress(
+  callback: (events: RemoteLogDownloadProgress[]) => void,
+): Promise<() => void> {
+  return listen<RemoteLogDownloadProgress[]>('session-remote-log-download-progress', (e) =>
+    callback(e.payload),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Remote log convenience wrappers
+// ---------------------------------------------------------------------------
+
+export function refreshMavlinkRemoteLogs(sessionId: string): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, commandId: 'mavlink.logs.refresh' });
+}
+
+export function downloadMavlinkRemoteLog(sessionId: string, logId: number): Promise<void> {
+  return sendSessionProtocolCommand({
+    sessionId,
+    commandId: 'mavlink.logs.download',
+    payload: { logId },
+  });
+}
+
+export function cancelMavlinkRemoteLogDownload(sessionId: string): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, commandId: 'mavlink.logs.cancel' });
+}

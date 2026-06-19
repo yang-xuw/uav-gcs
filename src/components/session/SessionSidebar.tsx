@@ -5,6 +5,7 @@ import {
   type SessionConfig,
 } from '../../services/SessionBridge';
 import { useSessionStore } from '../../store/useSessionStore';
+import OpenHlogButton from './OpenHlogButton';
 
 interface Props {
   onCreate: () => void;
@@ -98,11 +99,13 @@ export default function SessionSidebar({ onCreate, onEdit }: Props) {
       {/* Session list */}
       <div className="flex-1 overflow-y-auto [&::-webkit-scrollbar]:hidden">
         {sessions.length === 0 ? (
-          <div className="px-3 py-6 text-center text-xs text-slate-600">
-            No sessions.
-            <br />
-            Click + to create one.
-          </div>
+          <>
+            <div className="px-3 py-6 text-center text-xs text-slate-600">
+              No sessions.
+              <br />
+              Click + to create one.
+            </div>
+          </>
         ) : (
           sessions.map((s) => {
             const isActive = s.id === activeSessionId;
@@ -159,6 +162,9 @@ export default function SessionSidebar({ onCreate, onEdit }: Props) {
             );
           })
         )}
+        <div className="px-2 py-1 border-t border-slate-800">
+          <OpenHlogButton />
+        </div>
       </div>
     </div>
   );

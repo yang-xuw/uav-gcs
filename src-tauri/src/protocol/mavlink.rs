@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mavlink::dialects::ardupilotmega::MavMessage;
@@ -6,19 +8,89 @@ use mavlink::{MavFrame, MavHeader, MavlinkVersion, MAVLinkV2MessageRaw};
 
 use crate::protocol::{ProtocolAdapter, ProtocolOutput, ProtocolTxRequest};
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, ParserCapabilities,
+    ByteRange, ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel,
+    ParserCapabilities, RemoteLogDownloadProgress, RemoteLogDownloadState, RemoteLogEntry,
     SessionLogEntry,
 };
 
 // ---------------------------------------------------------------------------
+// Remote-log timeouts and budgets (per plan §11)
+// ---------------------------------------------------------------------------
+
+/// Catalog inactivity timeout (ms) — after last LOG_ENTRY, wait this long.
+const CATALOG_TIMEOUT_MS: u64 = 750;
+/// Download stall timeout (ms) — if no new data, retry missing ranges.
+const DOWNLOAD_STALL_TIMEOUT_MS: u64 = 1000;
+/// Maximum retry rounds before giving up.
+const MAX_RETRY_ROUNDS: u32 = 5;
+
+// ---------------------------------------------------------------------------
 // MAVLink protocol adapter
 // ---------------------------------------------------------------------------
+
+/// Known remote log entry collected during catalog refresh.
+#[derive(Debug, Clone)]
+struct CollectedLogEntry {
+    log_id: u32,
+    size_bytes: u64,
+    num_logs: u32,
+    last_log_num: u32,
+}
 
 pub struct MavlinkAdapter {
     /// Accumulated raw bytes not yet processed into complete frames.
     rx_buf: Vec<u8>,
     /// Set of channel keys already emitted as descriptors.
     known_channels: std::collections::HashSet<String>,
+
+    // -- Remote-log: HEARTBEAT target ----------------------------------------
+    /// System id from the most recent HEARTBEAT.
+    target_system: Option<u8>,
+
+    // -- Remote-log: catalog state -------------------------------------------
+    /// Collected entries during listing, keyed by log id.
+    catalog_entries: HashMap<u32, CollectedLogEntry>,
+    /// When the catalog listing started (ms).
+    catalog_start_ms: u64,
+    /// When the last LOG_ENTRY was received (ms).
+    catalog_last_entry_ms: u64,
+    /// Whether a catalog refresh is in progress.
+    catalog_listing: bool,
+    /// Whether the current catalog includes a valid entry.
+    catalog_has_entries: bool,
+    /// Catalog snapshot already emitted to frontend (prevents duplicate emits).
+    catalog_emitted: bool,
+
+    // -- Remote-log: download state ------------------------------------------
+    /// Active download log id (0 if idle).
+    download_log_id: u32,
+    /// Expected total size.
+    download_expected_size: u64,
+    /// Reassembly buffer.
+    download_buffer: Vec<u8>,
+    /// Missing byte ranges `[start, end)`.
+    download_missing: Vec<ByteRange>,
+    /// Total unique bytes received so far.
+    download_received: u64,
+    /// Timestamp of last unique-byte arrival.
+    download_last_progress_ms: u64,
+    /// Retry rounds used so far.
+    download_retry_count: u32,
+    /// Whether the download is active.
+    download_active: bool,
+    /// Whether to cancel on next idle tick.
+    download_cancelled: bool,
+    /// Number of LOG_REQUEST_DATA sent so far.
+    download_requests_sent: u32,
+
+    // -- Remote-log: output buffering ----------------------------------------
+    /// Whether a full catalog snapshot needs to be emitted.
+    pending_catalog_emit: bool,
+    /// Pending download progress event.
+    pending_download_progress: Option<RemoteLogDownloadProgress>,
+
+    // -- Remote-log: save path -----------------------------------------------
+    download_root: Option<PathBuf>,
 }
 
 impl MavlinkAdapter {
@@ -26,9 +98,537 @@ impl MavlinkAdapter {
         Self {
             rx_buf: Vec::with_capacity(4096),
             known_channels: std::collections::HashSet::new(),
+            target_system: None,
+            catalog_entries: HashMap::new(),
+            catalog_start_ms: 0,
+            catalog_last_entry_ms: 0,
+            catalog_listing: false,
+            catalog_has_entries: false,
+            catalog_emitted: false,
+            download_log_id: 0,
+            download_expected_size: 0,
+            download_buffer: Vec::new(),
+            download_missing: Vec::new(),
+            download_received: 0,
+            download_last_progress_ms: 0,
+            download_retry_count: 0,
+            download_active: false,
+            download_cancelled: false,
+            download_requests_sent: 0,
+            pending_catalog_emit: false,
+            pending_download_progress: None,
+            download_root: None,
         }
     }
+
+    // -- Command handlers (called from build_tx) -----------------------------
+
+    fn handle_refresh(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        let target_system = self
+            .target_system
+            .ok_or_else(|| "No HEARTBEAT target — cannot refresh catalog".to_string())?;
+
+        if self.catalog_listing {
+            return Err("Catalog refresh already in progress".into());
+        }
+
+        // Reset catalog state.
+        self.catalog_entries.clear();
+        self.catalog_listing = true;
+        self.catalog_has_entries = false;
+        self.catalog_emitted = false;
+        self.catalog_start_ms = now_millis();
+        self.catalog_last_entry_ms = 0;
+
+        // Send LOG_REQUEST_LIST.
+        let msg = MavMessage::LOG_REQUEST_LIST(
+            mavlink::dialects::ardupilotmega::LOG_REQUEST_LIST_DATA {
+                target_system,
+                target_component: 0,
+                start: 0,
+                end: 0xFFFF,
+            },
+        );
+        Ok(vec![serialize_message(&msg)])
+    }
+
+    fn handle_download(&mut self, log_id: u32) -> Result<Vec<Vec<u8>>, String> {
+        let target_system = self
+            .target_system
+            .ok_or_else(|| "No HEARTBEAT target — cannot download".to_string())?;
+
+        if self.download_active {
+            return Err("A download is already active".into());
+        }
+
+        // Look up the log in the catalog.
+        let entry = self
+            .catalog_entries
+            .get(&log_id)
+            .ok_or_else(|| format!("Log {} not found in catalog", log_id))?;
+
+        if entry.size_bytes == 0 {
+            return Err(format!("Log {} has zero size", log_id));
+        }
+
+        // Initialize download state.
+        let size = entry.size_bytes;
+        self.download_log_id = log_id;
+        self.download_expected_size = size;
+        self.download_buffer = vec![0u8; size as usize];
+        self.download_missing = vec![ByteRange {
+            start: 0,
+            end: size,
+        }];
+        self.download_received = 0;
+        self.download_last_progress_ms = now_millis();
+        self.download_retry_count = 0;
+        self.download_active = true;
+        self.download_cancelled = false;
+        self.download_requests_sent = 1;
+
+        // Emit "downloading" progress.
+        self.pending_download_progress = Some(RemoteLogDownloadProgress {
+            session_id: String::new(),
+            log_id,
+            state: RemoteLogDownloadState::Downloading,
+            expected_size_bytes: size,
+            received_size_bytes: 0,
+            missing_ranges: self.download_missing.clone(),
+            local_path: None,
+            message: None,
+        });
+
+        // Send initial LOG_REQUEST_DATA for the full file.
+        let msg = MavMessage::LOG_REQUEST_DATA(
+            mavlink::dialects::ardupilotmega::LOG_REQUEST_DATA_DATA {
+                target_system,
+                target_component: 0,
+                id: log_id as u16,
+                ofs: 0,
+                count: size as u32,
+            },
+        );
+        Ok(vec![serialize_message(&msg)])
+    }
+
+    fn handle_cancel(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        if !self.download_active {
+            return Err("No active download to cancel".into());
+        }
+        self.download_cancelled = true;
+        Ok(vec![])
+    }
+
+    // -- Record handling ----------------------------------------------------
+
+    fn handle_heartbeat(&mut self, msg: &mavlink::dialects::ardupilotmega::HEARTBEAT_DATA, header: &MavHeader) {
+        self.target_system = Some(header.system_id);
+    }
+
+    fn handle_log_entry(&mut self, msg: &mavlink::dialects::ardupilotmega::LOG_ENTRY_DATA) {
+        if !self.catalog_listing {
+            return;
+        }
+
+        // Explicit empty catalog.
+        if msg.num_logs == 0 && msg.size == 0 {
+            self.catalog_has_entries = false;
+            self.catalog_listing = false;
+            self.pending_catalog_emit = true;
+            return;
+        }
+
+        // Collect by id (latest wins).
+        self.catalog_entries.insert(
+            msg.id as u32,
+            CollectedLogEntry {
+                log_id: msg.id as u32,
+                size_bytes: msg.size as u64,
+                num_logs: msg.num_logs as u32,
+                last_log_num: msg.last_log_num as u32,
+            },
+        );
+        self.catalog_has_entries = true;
+        self.catalog_last_entry_ms = now_millis();
+
+        // Check num_logs distinct completion.
+        if self.catalog_entries.len() >= msg.num_logs as usize {
+            self.catalog_listing = false;
+            self.pending_catalog_emit = true;
+        }
+    }
+
+    fn handle_log_data(&mut self, msg: &mavlink::dialects::ardupilotmega::LOG_DATA_DATA) {
+        if !self.download_active {
+            return;
+        }
+        if msg.id as u32 != self.download_log_id {
+            return;
+        }
+
+        // count == 0 means end of current transfer attempt.
+        if msg.count == 0 {
+            return;
+        }
+
+        // Reject invalid count.
+        if msg.count > 90 {
+            return;
+        }
+
+        let ofs = msg.ofs as u64;
+        let count = msg.count as u64;
+        let expected = self.download_expected_size;
+
+        // Reject out-of-bounds offset.
+        if ofs >= expected {
+            return;
+        }
+
+        // Clamp write to file size.
+        let write_end = (ofs + count).min(expected);
+        let write_len = (write_end - ofs) as usize;
+
+        // Copy data into reassembly buffer.
+        let buf_ofs = ofs as usize;
+        let buf_end = buf_ofs + write_len;
+        let src_data = &msg.data[..write_len];
+        self.download_buffer[buf_ofs..buf_end].copy_from_slice(src_data);
+
+        // Update received count and missing ranges.
+        self.update_missing_ranges(ofs, write_end);
+        self.update_received_bytes();
+        self.download_last_progress_ms = now_millis();
+
+        // Emit progress.
+        self.pending_download_progress = Some(self.build_progress(RemoteLogDownloadState::Downloading));
+    }
+
+    // -- Missing-range management -------------------------------------------
+
+    fn update_missing_ranges(&mut self, filled_start: u64, filled_end: u64) {
+        let mut new_missing = Vec::new();
+        for range in &self.download_missing {
+            if filled_end <= range.start || filled_start >= range.end {
+                // No overlap.
+                new_missing.push(range.clone());
+            } else if filled_start <= range.start && filled_end >= range.end {
+                // Fully covered — discard this range.
+            } else if filled_start <= range.start {
+                // Covered front.
+                new_missing.push(ByteRange { start: filled_end, end: range.end });
+            } else if filled_end >= range.end {
+                // Covered back.
+                new_missing.push(ByteRange { start: range.start, end: filled_start });
+            } else {
+                // Split.
+                new_missing.push(ByteRange { start: range.start, end: filled_start });
+                new_missing.push(ByteRange { start: filled_end, end: range.end });
+            }
+        }
+        self.download_missing = new_missing;
+    }
+
+    fn update_received_bytes(&mut self) {
+        let mut covered: u64 = 0;
+        let mut last_end: u64 = 0;
+        let mut sorted = self.download_missing.clone();
+        sorted.sort_by_key(|r| r.start);
+
+        // Received = total - missing.
+        for range in &sorted {
+            covered += range.end - range.start;
+        }
+        self.download_received = self.download_expected_size.saturating_sub(covered);
+    }
+
+    fn build_progress(&self, state: RemoteLogDownloadState) -> RemoteLogDownloadProgress {
+        RemoteLogDownloadProgress {
+            session_id: String::new(),
+            log_id: self.download_log_id,
+            state,
+            expected_size_bytes: self.download_expected_size,
+            received_size_bytes: self.download_received,
+            missing_ranges: self.download_missing.clone(),
+            local_path: None,
+            message: None,
+        }
+    }
+
+    // -- Idle-time processing ------------------------------------------------
+
+    fn process_idle(&mut self) -> ProtocolOutput {
+        let mut output = ProtocolOutput::new();
+
+        // Catalog completion timeout.
+        if self.catalog_listing
+            && self.catalog_has_entries
+            && self.catalog_last_entry_ms > 0
+        {
+            let elapsed = now_millis().saturating_sub(self.catalog_last_entry_ms);
+            if elapsed >= CATALOG_TIMEOUT_MS {
+                self.catalog_listing = false;
+                self.pending_catalog_emit = true;
+            }
+        }
+
+        // Catalog listing timeout (no entries at all).
+        if self.catalog_listing
+            && !self.catalog_has_entries
+            && self.catalog_start_ms > 0
+        {
+            let elapsed = now_millis().saturating_sub(self.catalog_start_ms);
+            if elapsed >= CATALOG_TIMEOUT_MS * 2 {
+                // No entries and no explicit empty — treat as error.
+                self.catalog_listing = false;
+                output.logs.push(SessionLogEntry {
+                    session_id: String::new(),
+                    timestamp_ms: now_millis(),
+                    level: LogLevel::Error,
+                    message: "Catalog refresh timed out with no response".into(),
+                });
+                self.pending_download_progress = Some(RemoteLogDownloadProgress {
+                    session_id: String::new(),
+                    log_id: 0,
+                    state: RemoteLogDownloadState::Error,
+                    expected_size_bytes: 0,
+                    received_size_bytes: 0,
+                    missing_ranges: vec![],
+                    local_path: None,
+                    message: Some("Catalog refresh timed out".into()),
+                });
+            }
+        }
+
+        // Emit pending catalog.
+        if self.pending_catalog_emit {
+            self.pending_catalog_emit = false;
+            self.catalog_emitted = true;
+            let mut entries: Vec<RemoteLogEntry> = self
+                .catalog_entries
+                .values()
+                .map(|e| RemoteLogEntry {
+                    session_id: String::new(),
+                    log_id: e.log_id,
+                    file_name: format!("LOG{:05}.hlog", e.log_id),
+                    size_bytes: e.size_bytes,
+                    num_logs: e.num_logs,
+                    last_log_num: e.last_log_num,
+                })
+                .collect();
+            entries.sort_by(|a, b| b.log_id.cmp(&a.log_id)); // newest first
+            output.remote_log_catalog = entries;
+
+            // If catalog is complete but empty, emit empty array.
+            if output.remote_log_catalog.is_empty() && self.catalog_emitted {
+                // The empty vec itself signals empty catalog.
+            }
+        }
+
+        // Download timeout and retry.
+        if self.download_active && !self.download_cancelled {
+            let elapsed = now_millis().saturating_sub(self.download_last_progress_ms);
+
+            if self.download_missing.is_empty() {
+                // All data received — complete.
+                self.finalize_download_complete(&mut output);
+            } else if elapsed >= DOWNLOAD_STALL_TIMEOUT_MS {
+                if self.download_retry_count >= MAX_RETRY_ROUNDS {
+                    // Retries exhausted — save partial.
+                    self.finalize_download_partial(&mut output, "Retry budget exhausted");
+                } else {
+                    // Retry first missing range.
+                    self.download_retry_count += 1;
+                    self.download_last_progress_ms = now_millis();
+
+                    if let Some(range) = self.download_missing.first() {
+                        let target_system = self.target_system.unwrap_or(1);
+                        let msg = MavMessage::LOG_REQUEST_DATA(
+                            mavlink::dialects::ardupilotmega::LOG_REQUEST_DATA_DATA {
+                                target_system,
+                                target_component: 0,
+                                id: self.download_log_id as u16,
+                                ofs: range.start as u32,
+                                count: (range.end - range.start) as u32,
+                            },
+                        );
+                        self.download_requests_sent += 1;
+                        output.pending_tx.push(serialize_message(&msg));
+
+                        output.logs.push(SessionLogEntry {
+                            session_id: String::new(),
+                            timestamp_ms: now_millis(),
+                            level: LogLevel::Info,
+                            message: format!(
+                                "Retry {}/{}: requesting offset {}-{}",
+                                self.download_retry_count,
+                                MAX_RETRY_ROUNDS,
+                                range.start,
+                                range.end
+                            ),
+                        });
+
+                        self.pending_download_progress = Some(self.build_progress(
+                            RemoteLogDownloadState::Retrying,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Cancel handling.
+        if self.download_active && self.download_cancelled {
+            self.download_cancelled = false; // consume the flag
+            if self.download_received > 0 {
+                self.finalize_download_partial(&mut output, "Cancelled by user");
+            } else {
+                self.cleanup_download();
+                self.pending_download_progress = Some(RemoteLogDownloadProgress {
+                    session_id: String::new(),
+                    log_id: self.download_log_id,
+                    state: RemoteLogDownloadState::Cancelled,
+                    expected_size_bytes: self.download_expected_size,
+                    received_size_bytes: 0,
+                    missing_ranges: vec![],
+                    local_path: None,
+                    message: Some("Download cancelled".into()),
+                });
+            }
+        }
+
+        // Emit pending download progress.
+        if let Some(progress) = self.pending_download_progress.take() {
+            output.remote_log_progress.push(progress);
+        }
+
+        output
+    }
+
+    fn finalize_download_complete(&mut self, output: &mut ProtocolOutput) {
+        let local_path = self.save_download(".hlog");
+        let log_id = self.download_log_id;
+
+        // Send LOG_REQUEST_END.
+        if let Some(sysid) = self.target_system {
+            let end_msg = MavMessage::LOG_REQUEST_END(
+                mavlink::dialects::ardupilotmega::LOG_REQUEST_END_DATA {
+                    target_system: sysid,
+                    target_component: 0,
+                },
+            );
+            output.pending_tx.push(serialize_message(&end_msg));
+        }
+
+        self.pending_download_progress = Some(RemoteLogDownloadProgress {
+            session_id: String::new(),
+            log_id,
+            state: RemoteLogDownloadState::Complete,
+            expected_size_bytes: self.download_expected_size,
+            received_size_bytes: self.download_received,
+            missing_ranges: vec![],
+            local_path: local_path.clone(),
+            message: None,
+        });
+
+        output.logs.push(SessionLogEntry {
+            session_id: String::new(),
+            timestamp_ms: now_millis(),
+            level: LogLevel::Info,
+            message: format!(
+                "Download complete: {} ({} bytes)",
+                log_id,
+                self.download_received
+            ),
+        });
+
+        self.cleanup_download();
+    }
+
+    fn finalize_download_partial(&mut self, output: &mut ProtocolOutput, reason: &str) {
+        let local_path = if self.download_received > 0 {
+            self.save_download(".partial.hlog")
+        } else {
+            None
+        };
+        let log_id = self.download_log_id;
+
+        // Send LOG_REQUEST_END.
+        if let Some(sysid) = self.target_system {
+            let end_msg = MavMessage::LOG_REQUEST_END(
+                mavlink::dialects::ardupilotmega::LOG_REQUEST_END_DATA {
+                    target_system: sysid,
+                    target_component: 0,
+                },
+            );
+            output.pending_tx.push(serialize_message(&end_msg));
+        }
+
+        self.pending_download_progress = Some(RemoteLogDownloadProgress {
+            session_id: String::new(),
+            log_id,
+            state: RemoteLogDownloadState::Partial,
+            expected_size_bytes: self.download_expected_size,
+            received_size_bytes: self.download_received,
+            missing_ranges: self.download_missing.clone(),
+            local_path: local_path.clone(),
+            message: Some(reason.to_string()),
+        });
+
+        output.logs.push(SessionLogEntry {
+            session_id: String::new(),
+            timestamp_ms: now_millis(),
+            level: LogLevel::Warn,
+            message: format!(
+                "Download partial: {} ({} / {} bytes): {}",
+                log_id,
+                self.download_received,
+                self.download_expected_size,
+                reason
+            ),
+        });
+
+        self.cleanup_download();
+    }
+
+    fn cleanup_download(&mut self) {
+        self.download_active = false;
+        self.download_cancelled = false;
+        self.download_log_id = 0;
+        self.download_expected_size = 0;
+        self.download_buffer.clear();
+        self.download_missing.clear();
+        self.download_received = 0;
+        self.download_retry_count = 0;
+        self.download_requests_sent = 0;
+    }
+
+    // -- File save -----------------------------------------------------------
+
+    fn save_download(&self, suffix: &str) -> Option<String> {
+        let root = self.download_root.as_ref()?;
+        let file_name = format!("LOG{:05}{}", self.download_log_id, suffix);
+        let path = root.join(&file_name);
+
+        if let Err(e) = std::fs::create_dir_all(root) {
+            eprintln!("Failed to create download dir {:?}: {}", root, e);
+            return None;
+        }
+
+        // Write all received bytes (may have gaps filled with zeros from
+        // the initialized buffer).
+        if let Err(e) = std::fs::write(&path, &self.download_buffer) {
+            eprintln!("Failed to save download to {:?}: {}", path, e);
+            return None;
+        }
+
+        Some(path.to_string_lossy().to_string())
+    }
 }
+
+// ---------------------------------------------------------------------------
+// ProtocolAdapter impl
+// ---------------------------------------------------------------------------
 
 impl ProtocolAdapter for MavlinkAdapter {
     fn id(&self) -> &'static str {
@@ -65,6 +665,20 @@ impl ProtocolAdapter for MavlinkAdapter {
                 let header = frame.header();
                 let msg_name = frame.msg.message_name().to_string();
                 let msg_key = format!("{}/{}/{}", msg_name, header.system_id, header.component_id);
+
+                // -- Remote-log message handling -------------------------
+                match &frame.msg {
+                    MavMessage::HEARTBEAT(data) => {
+                        self.handle_heartbeat(data, &header);
+                    }
+                    MavMessage::LOG_ENTRY(data) => {
+                        self.handle_log_entry(data);
+                    }
+                    MavMessage::LOG_DATA(data) => {
+                        self.handle_log_data(data);
+                    }
+                    _ => {}
+                }
 
                 // --- Decoded message ---
                 let fields = extract_decoded_fields(&frame.msg);
@@ -121,7 +735,7 @@ impl ProtocolAdapter for MavlinkAdapter {
             output.logs.push(SessionLogEntry {
                 session_id: String::new(),
                 timestamp_ms: now_millis(),
-                level: crate::session::types::LogLevel::Warn,
+                level: LogLevel::Warn,
                 message: format!(
                     "MAVLink parser: discarding {} bytes of unparseable data",
                     self.rx_buf.len()
@@ -150,8 +764,27 @@ impl ProtocolAdapter for MavlinkAdapter {
                 0.0,
             )
             .map(|bytes| vec![bytes]),
+            "mavlink.logs.refresh" => self.handle_refresh(),
+            "mavlink.logs.download" => {
+                let log_id = request
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get("logId"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| "Missing or invalid logId".to_string())?;
+                self.handle_download(log_id as u32)
+            }
+            "mavlink.logs.cancel" => self.handle_cancel(),
             _ => Err(format!("Unknown MAVLink command: {}", request.command_id)),
         }
+    }
+
+    fn on_idle(&mut self, _timestamp_ms: u64) -> ProtocolOutput {
+        self.process_idle()
+    }
+
+    fn set_download_root(&mut self, root: PathBuf) {
+        self.download_root = Some(root);
     }
 }
 
@@ -160,44 +793,29 @@ impl ProtocolAdapter for MavlinkAdapter {
 // ---------------------------------------------------------------------------
 
 /// Try to extract one MAVLink frame from the beginning of `buf`.
-/// Returns `(Option<MavFrame>, bytes_consumed)`.
-/// `bytes_consumed` is always > 0 when progress was made.
-///
-/// Wire format:
-///   V1: magic(1) + len(1) + seq(1) + sys(1) + comp(1) + msg(1) + payload + ck(2)
-///   V2: magic(1) + len(1) + incompat(1) + compat(1) + seq(1) + sys(1) + comp(1) + msg(3) + payload + ck(2) + sig(13 opt)
-///
-/// MavFrame::deser expects input starting at `seq`, continuing through the payload.
 fn extract_frame(buf: &[u8]) -> (Option<MavFrame<MavMessage>>, usize) {
     if buf.is_empty() {
         return (None, 0);
     }
 
-    // Find the first STX byte.
     let stx_pos = match buf.iter().position(|&b| b == 0xFE || b == 0xFD) {
         Some(pos) => pos,
-        None => return (None, buf.len()), // no STX found, discard all noise
+        None => return (None, buf.len()),
     };
 
-    // Work on the slice starting at STX.
     let buf = &buf[stx_pos..];
     debug_assert!(!buf.is_empty());
 
     match buf[0] {
         0xFE => {
-            // --- V1 ---
-            // Need at least magic + len.
             if buf.len() < 2 {
                 return (None, stx_pos);
             }
             let payload_len = buf[1] as usize;
-            let frame_len = 8 + payload_len; // magic(1) + len(1) + seq+sys+comp+msg(4) + payload + ck(2)
-
+            let frame_len = 8 + payload_len;
             if buf.len() < frame_len {
                 return (None, stx_pos);
             }
-
-            // MavFrame::deser(V1) expects: seq(1) + sys(1) + comp(1) + msg(1) + payload = 4 + payload_len
             let deser_input = &buf[2..2 + 4 + payload_len];
             match MavFrame::deser(MavlinkVersion::V1, deser_input) {
                 Ok(frame) => (Some(frame), stx_pos + frame_len),
@@ -205,28 +823,19 @@ fn extract_frame(buf: &[u8]) -> (Option<MavFrame<MavMessage>>, usize) {
             }
         }
         0xFD => {
-            // --- V2 ---
-            // Need at least magic + len + incompat + compat.
             if buf.len() < 4 {
                 return (None, stx_pos);
             }
             let payload_len = buf[1] as usize;
             let incompat_flags = buf[2];
             let has_signature = (incompat_flags & 0x01) != 0;
-            // Base frame: magic(1) + len(1) + incompat(1) + compat(1) + seq+sys+comp+msg(6) + payload + ck(2)
-            // = 1 + 1 + 1 + 1 + 6 + payload + 2 = 12 + payload
             let frame_len = 12 + payload_len + if has_signature { 13 } else { 0 };
             if buf.len() < frame_len {
                 return (None, stx_pos);
             }
-
-            // MavFrame::deser(V2) expects: seq(1) + sys(1) + comp(1) + msg(3) + payload = 6 + payload_len
-            // starting at offset 4 from magic.
             let deser_input = &buf[4..4 + 6 + payload_len];
             match MavFrame::deser(MavlinkVersion::V2, deser_input) {
-                Ok(frame) => {
-                    (Some(frame), stx_pos + frame_len)
-                }
+                Ok(frame) => (Some(frame), stx_pos + frame_len),
                 Err(_) => (None, stx_pos + 1),
             }
         }
@@ -334,10 +943,18 @@ fn build_command_long(
     let mut raw = MAVLinkV2MessageRaw::new();
     raw.serialize_message(MavHeader::default(), &msg);
     let payload_len = raw.payload_length() as usize;
-    // V2 total frame: magic(1) + header(9) + payload + checksum(2) = 12 + payload
     let len = 12 + payload_len;
     let bytes = raw.as_slice()[..len].to_vec();
     Ok(bytes)
+}
+
+/// Serialize any MAVLink message to V2 wire format.
+fn serialize_message(msg: &MavMessage) -> Vec<u8> {
+    let mut raw = MAVLinkV2MessageRaw::new();
+    raw.serialize_message(MavHeader::default(), msg);
+    let payload_len = raw.payload_length() as usize;
+    let len = 12 + payload_len;
+    raw.as_slice()[..len].to_vec()
 }
 
 // ---------------------------------------------------------------------------

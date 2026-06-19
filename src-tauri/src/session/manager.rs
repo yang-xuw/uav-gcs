@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::sync::{mpsc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter};
@@ -7,9 +8,9 @@ use tauri::{AppHandle, Emitter};
 use crate::protocol::registry;
 use crate::protocol::{ProtocolAdapter, ProtocolOutput};
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, ParserDescriptor,
-    ProtocolCommandRequest, RawDirection, RawFrameEvent, SessionConfig, SessionLogEntry,
-    SessionStatus, SessionStatusEvent,
+    ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, ParserConfig, ParserDescriptor,
+    ProtocolCommandRequest, RawDirection, RawFrameEvent, RemoteLogDownloadProgress, RemoteLogEntry,
+    SessionConfig, SessionLogEntry, SessionStatus, SessionStatusEvent, TransportConfig,
 };
 
 // ---------------------------------------------------------------------------
@@ -19,18 +20,25 @@ use crate::session::types::{
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionDef>>,
     /// Per-session command senders for active workers.
-    active_tx: Mutex<HashMap<String, mpsc::Sender<WorkerCommand>>>,
+    active_tx: Arc<Mutex<HashMap<String, ActiveWorkerHandle>>>,
+    next_worker_id: AtomicU64,
 }
 
 struct SessionDef {
     config: SessionConfig,
 }
 
+struct ActiveWorkerHandle {
+    worker_id: u64,
+    tx: mpsc::Sender<WorkerCommand>,
+}
+
 impl SessionManager {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
-            active_tx: Mutex::new(HashMap::new()),
+            active_tx: Arc::new(Mutex::new(HashMap::new())),
+            next_worker_id: AtomicU64::new(1),
         }
     }
 
@@ -43,6 +51,7 @@ impl SessionManager {
     // -- Session CRUD -------------------------------------------------------
 
     pub fn create_session(&self, config: SessionConfig) -> Result<(), String> {
+        validate_session_config(&config)?;
         let id = config.id.clone();
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.contains_key(&id) {
@@ -53,6 +62,7 @@ impl SessionManager {
     }
 
     pub fn update_session(&self, config: SessionConfig) -> Result<(), String> {
+        validate_session_config(&config)?;
         let id = config.id.clone();
         let mut sessions = self.sessions.lock().unwrap();
         if !sessions.contains_key(&id) {
@@ -75,11 +85,7 @@ impl SessionManager {
 
     // -- Connect / Disconnect -----------------------------------------------
 
-    pub fn connect_session(
-        &self,
-        session_id: &str,
-        app_handle: AppHandle,
-    ) -> Result<(), String> {
+    pub fn connect_session(&self, session_id: &str, app_handle: AppHandle) -> Result<(), String> {
         let config = {
             let sessions = self.sessions.lock().unwrap();
             sessions
@@ -106,45 +112,78 @@ impl SessionManager {
             crate::session::types::ParserConfig::Hlog { .. } => "hlog",
             crate::session::types::ParserConfig::Custom { id, .. } => id.as_str(),
         };
-        let parser = registry::create_parser(parser_id)?;
+        let mut parser = registry::create_parser(parser_id)?;
 
-        // Emit connecting status.
-        let sid = session_id.to_string();
-        let _ = app_handle.emit(
-            "session-status",
-            SessionStatusEvent {
-                session_id: sid.clone(),
-                status: SessionStatus::Connecting,
-                message: None,
-            },
-        );
-
-        // Create command channel.
-        let (tx, rx) = mpsc::channel::<WorkerCommand>();
-
-        {
-            let mut active = self.active_tx.lock().unwrap();
-            active.insert(sid.clone(), tx);
+        // Configure download root for MAVLink adapter (remote-log saves).
+        if parser_id == "mavlink" {
+            let dl_dir = crate::session::manager::make_download_dir(session_id);
+            parser.set_download_root(dl_dir);
         }
 
-        // Spawn worker thread.
-        let sid_clone = sid.clone();
-        std::thread::spawn(move || {
-            SessionWorker::run(sid_clone, app_handle, transport, parser, rx);
-        });
+        let is_file = matches!(config.transport, TransportConfig::File { .. });
+        let sid = session_id.to_string();
+        let worker_id = self.next_worker_id.fetch_add(1, Ordering::Relaxed);
+
+        if is_file {
+            // File session: emit loading, not connecting.
+            let _ = app_handle.emit(
+                "session-status",
+                SessionStatusEvent {
+                    session_id: sid.clone(),
+                    status: SessionStatus::Loading,
+                    message: None,
+                },
+            );
+
+            let (tx, rx) = mpsc::channel::<WorkerCommand>();
+            {
+                let mut active = self.active_tx.lock().unwrap();
+                active.insert(sid.clone(), ActiveWorkerHandle { worker_id, tx });
+            }
+
+            let sid_clone = sid.clone();
+            let active_tx = Arc::clone(&self.active_tx);
+            std::thread::spawn(move || {
+                SessionWorker::run_file_session(sid_clone, app_handle, transport, parser, rx);
+                cleanup_worker_slot(&active_tx, &sid, worker_id);
+            });
+        } else {
+            // Live session: emit connecting.
+            let _ = app_handle.emit(
+                "session-status",
+                SessionStatusEvent {
+                    session_id: sid.clone(),
+                    status: SessionStatus::Connecting,
+                    message: None,
+                },
+            );
+
+            let (tx, rx) = mpsc::channel::<WorkerCommand>();
+            {
+                let mut active = self.active_tx.lock().unwrap();
+                active.insert(sid.clone(), ActiveWorkerHandle { worker_id, tx });
+            }
+
+            let sid_clone = sid.clone();
+            let active_tx = Arc::clone(&self.active_tx);
+            std::thread::spawn(move || {
+                SessionWorker::run(sid_clone, app_handle, transport, parser, rx);
+                cleanup_worker_slot(&active_tx, &sid, worker_id);
+            });
+        }
 
         Ok(())
     }
 
     pub fn disconnect_session(&self, session_id: &str) -> Result<(), String> {
-        let tx = {
+        let handle = {
             let mut active = self.active_tx.lock().unwrap();
             active.remove(session_id)
         };
 
-        match tx {
-            Some(tx) => {
-                let _ = tx.send(WorkerCommand::Disconnect);
+        match handle {
+            Some(handle) => {
+                let _ = handle.tx.send(WorkerCommand::Disconnect);
                 Ok(())
             }
             None => Ok(()), // not connected
@@ -154,11 +193,14 @@ impl SessionManager {
     // -- Send ---------------------------------------------------------------
 
     pub fn send_session_bytes(&self, session_id: &str, bytes: Vec<u8>) -> Result<(), String> {
+        self.ensure_tx_allowed(session_id)?;
         let active = self.active_tx.lock().unwrap();
-        let tx = active
+        let handle = active
             .get(session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
-        tx.send(WorkerCommand::SendBytes(bytes))
+        handle
+            .tx
+            .send(WorkerCommand::SendBytes(bytes))
             .map_err(|_| format!("Session {} worker is gone", session_id))
     }
 
@@ -167,19 +209,18 @@ impl SessionManager {
         request: ProtocolCommandRequest,
     ) -> Result<(), String> {
         let session_id = request.session_id.clone();
+        self.ensure_tx_allowed(&session_id)?;
         let active = self.active_tx.lock().unwrap();
-        let tx = active
+        let handle = active
             .get(&session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
-        tx.send(WorkerCommand::SendProtocolCommand(request))
+        handle
+            .tx
+            .send(WorkerCommand::SendProtocolCommand(request))
             .map_err(|_| format!("Session {} worker is gone", session_id))
     }
 
-    pub fn send_session_text(
-        &self,
-        session_id: &str,
-        text: &str,
-    ) -> Result<(), String> {
+    pub fn send_session_text(&self, session_id: &str, text: &str) -> Result<(), String> {
         let bytes = text.as_bytes().to_vec();
         self.send_session_bytes(session_id, bytes)
     }
@@ -197,6 +238,21 @@ impl SessionManager {
             })
             .collect::<Result<_, _>>()?;
         self.send_session_bytes(session_id, bytes)
+    }
+
+    fn ensure_tx_allowed(&self, session_id: &str) -> Result<(), String> {
+        let sessions = self.sessions.lock().unwrap();
+        let config = sessions
+            .get(session_id)
+            .map(|def| &def.config)
+            .ok_or_else(|| format!("Session {} not found", session_id))?;
+        if matches!(config.transport, TransportConfig::File { .. }) {
+            return Err(format!(
+                "Session {} is read-only and does not support TX",
+                session_id
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -273,6 +329,10 @@ impl SessionWorker {
                 }
             }
 
+            // Give the parser a regular idle tick for timeout-driven work.
+            let idle_output = worker.parser.on_idle(now_millis());
+            worker.emit_protocol_output(idle_output);
+
             // Read from transport.
             match worker.transport.read(&mut rx_buf) {
                 Ok(0) => {
@@ -301,10 +361,7 @@ impl SessionWorker {
                             SessionStatus::Error,
                             Some(format!("Transport read error: {}", e)),
                         );
-                        worker.emit_log(
-                            LogLevel::Error,
-                            format!("Transport read error: {}", e),
-                        );
+                        worker.emit_log(LogLevel::Error, format!("Transport read error: {}", e));
                         worker.running = false;
                     }
                 }
@@ -324,13 +381,117 @@ impl SessionWorker {
         );
     }
 
+    /// Finite-source file session: parse file bytes, finalize at EOF, stay
+    /// in ready state until the user disconnects.
+    fn run_file_session(
+        session_id: String,
+        app_handle: AppHandle,
+        mut transport: Box<dyn crate::transport::Transport>,
+        mut parser: Box<dyn ProtocolAdapter>,
+        cmd_rx: mpsc::Receiver<WorkerCommand>,
+    ) {
+        let sid = session_id;
+        let mut rx_buf = vec![0u8; 65536];
+
+        // Read file bytes in chunks, feed to parser.  The parser limits how
+        // many records it processes per call so that Tauri event JSON stays
+        // small.  After each read we also drain any remaining buffered records
+        // using empty-input calls so we don't stall between file reads.
+        loop {
+            let n = match transport.read(&mut rx_buf) {
+                Ok(0) => break, // EOF
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = app_handle.emit(
+                        "session-status",
+                        SessionStatusEvent {
+                            session_id: sid.clone(),
+                            status: SessionStatus::Error,
+                            message: Some(format!("File read error: {}", e)),
+                        },
+                    );
+                    return;
+                }
+            };
+
+            let output = parser.on_rx(&rx_buf[..n], 0);
+            emit_output_for(&sid, &app_handle, output);
+
+            // Drain any remaining buffered records without waiting for more
+            // file I/O.  Each on_rx with empty input processes up to
+            // MAX_RECORDS_PER_ON_RX buffered records.
+            loop {
+                let drain_output = parser.on_rx(&[], 0);
+                if drain_output.decoded_messages.is_empty()
+                    && drain_output.channel_samples.is_empty()
+                {
+                    break;
+                }
+                emit_output_for(&sid, &app_handle, drain_output);
+            }
+        }
+
+        // EOF — finalize parser.
+        match parser.on_input_closed() {
+            Ok(close_output) => {
+                emit_output_for(&sid, &app_handle, close_output.output);
+                let completeness_msg = match close_output.completeness {
+                    crate::protocol::InputCompleteness::Complete => "complete",
+                    crate::protocol::InputCompleteness::Partial => "partial",
+                };
+                let _ = app_handle.emit(
+                    "session-status",
+                    SessionStatusEvent {
+                        session_id: sid.clone(),
+                        status: SessionStatus::Ready,
+                        message: Some(completeness_msg.to_string()),
+                    },
+                );
+            }
+            Err(e) => {
+                let _ = app_handle.emit(
+                    "session-status",
+                    SessionStatusEvent {
+                        session_id: sid.clone(),
+                        status: SessionStatus::Error,
+                        message: Some(e),
+                    },
+                );
+                return;
+            }
+        }
+
+        // Wait for disconnect.
+        for cmd in cmd_rx {
+            match cmd {
+                WorkerCommand::Disconnect => break,
+                _ => {} // ignore TX commands for file sessions
+            }
+        }
+
+        parser.on_disconnect();
+        let _ = app_handle.emit(
+            "session-status",
+            SessionStatusEvent {
+                session_id: sid.clone(),
+                status: SessionStatus::Disconnecting,
+                message: None,
+            },
+        );
+        let _ = app_handle.emit(
+            "session-status",
+            SessionStatusEvent {
+                session_id: sid.clone(),
+                status: SessionStatus::Idle,
+                message: None,
+            },
+        );
+    }
+
     fn handle_tx_bytes(&mut self, data: &[u8]) {
         let ts = now_millis();
         if let Err(e) = self.transport.write_all(data) {
-            self.emit_log(
-                LogLevel::Error,
-                format!("TX write error: {}", e),
-            );
+            self.emit_log(LogLevel::Error, format!("TX write error: {}", e));
             return;
         }
         let _ = self.transport.flush();
@@ -351,10 +512,7 @@ impl SessionWorker {
                 }
             }
             Err(e) => {
-                self.emit_log(
-                    LogLevel::Error,
-                    format!("Protocol command failed: {}", e),
-                );
+                self.emit_log(LogLevel::Error, format!("Protocol command failed: {}", e));
             }
         }
     }
@@ -412,7 +570,7 @@ impl SessionWorker {
         );
     }
 
-    fn emit_protocol_output(&self, output: ProtocolOutput) {
+    fn emit_protocol_output(&mut self, output: ProtocolOutput) {
         // Fix up session_id on all items.
         let sid = &self.session_id;
 
@@ -467,6 +625,40 @@ impl SessionWorker {
                 },
             );
         }
+
+        if !output.remote_log_catalog.is_empty() {
+            let _ = self.app_handle.emit(
+                "session-remote-log-catalog",
+                output
+                    .remote_log_catalog
+                    .iter()
+                    .map(|e| RemoteLogEntry {
+                        session_id: sid.clone(),
+                        ..e.clone()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+
+        if !output.remote_log_progress.is_empty() {
+            let _ = self.app_handle.emit(
+                "session-remote-log-download-progress",
+                output
+                    .remote_log_progress
+                    .iter()
+                    .map(|p| RemoteLogDownloadProgress {
+                        session_id: sid.clone(),
+                        ..p.clone()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+
+        // Send any pending TX frames (retry requests, LOG_REQUEST_END, etc.).
+        for frame in &output.pending_tx {
+            let _ = self.transport.write_all(frame);
+            let _ = self.transport.flush();
+        }
     }
 }
 
@@ -474,11 +666,147 @@ impl SessionWorker {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Emit protocol output for a given session_id (standalone version for
+/// contexts that don't have a SessionWorker reference, e.g. file session).
+fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOutput) {
+    let sid = session_id;
+
+    if !output.decoded_messages.is_empty() {
+        let _ = app_handle.emit(
+            "session-decoded-messages",
+            output
+                .decoded_messages
+                .iter()
+                .map(|m| DecodedMessage {
+                    session_id: sid.to_string(),
+                    ..m.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    if !output.new_channels.is_empty() {
+        let _ = app_handle.emit(
+            "session-channel-descriptors",
+            output
+                .new_channels
+                .iter()
+                .map(|c| ChannelDescriptor {
+                    session_id: sid.to_string(),
+                    ..c.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    if !output.channel_samples.is_empty() {
+        let _ = app_handle.emit(
+            "session-channel-samples",
+            output
+                .channel_samples
+                .iter()
+                .map(|s| ChannelSample {
+                    session_id: sid.to_string(),
+                    ..s.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    for log_entry in &output.logs {
+        let _ = app_handle.emit(
+            "session-logs",
+            SessionLogEntry {
+                session_id: sid.to_string(),
+                ..log_entry.clone()
+            },
+        );
+    }
+
+    if !output.remote_log_catalog.is_empty() {
+        let _ = app_handle.emit(
+            "session-remote-log-catalog",
+            output
+                .remote_log_catalog
+                .iter()
+                .map(|e| RemoteLogEntry {
+                    session_id: sid.to_string(),
+                    ..e.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    if !output.remote_log_progress.is_empty() {
+        let _ = app_handle.emit(
+            "session-remote-log-download-progress",
+            output
+                .remote_log_progress
+                .iter()
+                .map(|p| RemoteLogDownloadProgress {
+                    session_id: sid.to_string(),
+                    ..p.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+}
+
+fn cleanup_worker_slot(
+    active_tx: &Arc<Mutex<HashMap<String, ActiveWorkerHandle>>>,
+    session_id: &str,
+    worker_id: u64,
+) {
+    let mut active = active_tx.lock().unwrap();
+    let should_remove = active
+        .get(session_id)
+        .map(|handle| handle.worker_id == worker_id)
+        .unwrap_or(false);
+    if should_remove {
+        active.remove(session_id);
+    }
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Config validation
+// ---------------------------------------------------------------------------
+
+/// Determine the per-session download directory for remote logs.
+pub(crate) fn make_download_dir(session_id: &str) -> std::path::PathBuf {
+    let base = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into());
+    std::path::PathBuf::from(base)
+        .join(".local")
+        .join("share")
+        .join("uav-gcs")
+        .join("remote-logs")
+        .join(session_id)
+}
+
+fn validate_session_config(config: &SessionConfig) -> Result<(), String> {
+    let is_file = matches!(config.transport, TransportConfig::File { .. });
+    let is_hlog = matches!(config.parser, ParserConfig::Hlog { .. });
+
+    if is_file && !is_hlog {
+        return Err("File transport requires HLOG parser".into());
+    }
+    if is_hlog && !is_file {
+        return Err("HLOG parser requires file transport".into());
+    }
+    if let TransportConfig::File { read_only, .. } = &config.transport {
+        if !read_only {
+            return Err("File transport must be read-only".into());
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -527,5 +855,120 @@ mod tests {
         let parsers = mgr.list_parsers();
         assert!(parsers.iter().any(|p| p.id == "raw"));
         assert!(parsers.iter().any(|p| p.id == "mavlink"));
+    }
+
+    #[test]
+    fn file_transport_requires_hlog_parser() {
+        let mgr = SessionManager::new();
+        let config = SessionConfig {
+            id: "bad-file".into(),
+            name: "Bad".into(),
+            transport: TransportConfig::File {
+                path: "/tmp/test.hlog".into(),
+                read_only: true,
+            },
+            parser: ParserConfig::Raw { options: None },
+            limits: None,
+        };
+        assert!(mgr.create_session(config).is_err());
+    }
+
+    #[test]
+    fn hlog_parser_requires_file_transport() {
+        let mgr = SessionManager::new();
+        let config = SessionConfig {
+            id: "bad-hlog".into(),
+            name: "Bad".into(),
+            transport: TransportConfig::TcpClient {
+                host: "127.0.0.1".into(),
+                port: 8080,
+            },
+            parser: ParserConfig::Hlog { options: None },
+            limits: None,
+        };
+        assert!(mgr.create_session(config).is_err());
+    }
+
+    #[test]
+    fn file_transport_must_be_read_only() {
+        let mgr = SessionManager::new();
+        let config = SessionConfig {
+            id: "bad-file".into(),
+            name: "Bad".into(),
+            transport: TransportConfig::File {
+                path: "/tmp/test.hlog".into(),
+                read_only: false,
+            },
+            parser: ParserConfig::Hlog { options: None },
+            limits: None,
+        };
+        assert!(mgr.create_session(config).is_err());
+    }
+
+    #[test]
+    fn valid_file_hlog_session() {
+        let mgr = SessionManager::new();
+        let config = SessionConfig {
+            id: "good-file".into(),
+            name: "Good".into(),
+            transport: TransportConfig::File {
+                path: "/tmp/test.hlog".into(),
+                read_only: true,
+            },
+            parser: ParserConfig::Hlog { options: None },
+            limits: None,
+        };
+        assert!(mgr.create_session(config).is_ok());
+    }
+
+    #[test]
+    fn file_sessions_reject_tx() {
+        let mgr = SessionManager::new();
+        let config = SessionConfig {
+            id: "good-file".into(),
+            name: "Good".into(),
+            transport: TransportConfig::File {
+                path: "/tmp/test.hlog".into(),
+                read_only: true,
+            },
+            parser: ParserConfig::Hlog { options: None },
+            limits: None,
+        };
+        assert!(mgr.create_session(config).is_ok());
+
+        let err = mgr
+            .send_session_bytes("good-file", vec![0x01, 0x02])
+            .unwrap_err();
+        assert!(err.contains("read-only"));
+    }
+
+    #[test]
+    fn cleanup_worker_slot_removes_matching_worker() {
+        let active_tx = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, _rx) = mpsc::channel();
+        active_tx
+            .lock()
+            .unwrap()
+            .insert("session-1".into(), ActiveWorkerHandle { worker_id: 7, tx });
+
+        cleanup_worker_slot(&active_tx, "session-1", 7);
+
+        assert!(active_tx.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cleanup_worker_slot_keeps_newer_worker() {
+        let active_tx = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, _rx) = mpsc::channel();
+        active_tx
+            .lock()
+            .unwrap()
+            .insert("session-1".into(), ActiveWorkerHandle { worker_id: 8, tx });
+
+        cleanup_worker_slot(&active_tx, "session-1", 7);
+
+        let active = active_tx.lock().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active.get("session-1").unwrap().worker_id, 8);
     }
 }

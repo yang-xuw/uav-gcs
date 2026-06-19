@@ -6,6 +6,8 @@ import type {
   ParserCapabilities,
   ParserDescriptor,
   RawFrameEvent,
+  RemoteLogDownloadProgress,
+  RemoteLogEntry,
   SessionConfig,
   SessionLogEntry,
   SessionStatus,
@@ -74,6 +76,13 @@ interface SessionState {
   // Session start timestamps (for X-axis offset)
   sessionStartedAtMsById: Record<string, number>;
 
+  // Last non-null status message per session (for file complete/partial, error details)
+  sessionStatusMessageById: Record<string, string>;
+
+  // Remote log state (MAVLink SD-log catalog + download)
+  remoteLogCatalogBySession: Record<string, RemoteLogEntry[]>;
+  remoteLogDownloadBySession: Record<string, RemoteLogDownloadProgress | null>;
+
   // Workspace error (shared across session shell)
   workspaceError: string | null;
 
@@ -104,6 +113,11 @@ interface SessionState {
   clearDecodedGroups: (sessionId: string) => void;
   clearChannelSamples: (sessionId: string) => void;
   clearLogs: (sessionId: string) => void;
+
+  // Remote log
+  applyRemoteLogCatalog: (events: RemoteLogEntry[]) => void;
+  applyRemoteLogDownloadProgress: (events: RemoteLogDownloadProgress[]) => void;
+  clearRemoteLogState: (sessionId: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +176,23 @@ export const selectSessionStartedAtMs = (s: SessionState): number => {
   return s.sessionStartedAtMsById[s.activeSessionId] ?? 0;
 };
 
+export const selectActiveStatusMessage = (s: SessionState): string | null => {
+  if (!s.activeSessionId) return null;
+  return s.sessionStatusMessageById[s.activeSessionId] ?? null;
+};
+
+export const selectActiveRemoteLogCatalog = (s: SessionState): RemoteLogEntry[] => {
+  if (!s.activeSessionId) return [];
+  return s.remoteLogCatalogBySession[s.activeSessionId] ?? [];
+};
+
+export const selectActiveRemoteLogDownload = (
+  s: SessionState,
+): RemoteLogDownloadProgress | null => {
+  if (!s.activeSessionId) return null;
+  return s.remoteLogDownloadBySession[s.activeSessionId] ?? null;
+};
+
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
@@ -178,6 +209,9 @@ export const useSessionStore = create<SessionState>((set) => ({
   channelSamplesBySession: {},
   logsBySession: {},
   sessionStartedAtMsById: {},
+  sessionStatusMessageById: {},
+  remoteLogCatalogBySession: {},
+  remoteLogDownloadBySession: {},
   workspaceError: null,
 
   // --- Parser descriptors ---
@@ -212,12 +246,18 @@ export const useSessionStore = create<SessionState>((set) => ({
       const { [sessionId]: ______, ...restLogs } = s.logsBySession;
       const { [sessionId]: _______, ...restStatus } = s.sessionStatusById;
       const { [sessionId]: ________, ...restStartedAt } = s.sessionStartedAtMsById;
+      const { [sessionId]: _________, ...restStatusMsg } = s.sessionStatusMessageById;
+      const { [sessionId]: __________, ...restRemoteLogCatalog } = s.remoteLogCatalogBySession;
+      const { [sessionId]: ___________, ...restRemoteLogDownload } = s.remoteLogDownloadBySession;
       return {
         sessionsById: restById,
         sessionOrder: s.sessionOrder.filter((id) => id !== sessionId),
         activeSessionId: s.activeSessionId === sessionId ? null : s.activeSessionId,
         sessionStatusById: restStatus,
         sessionStartedAtMsById: restStartedAt,
+        sessionStatusMessageById: restStatusMsg,
+        remoteLogCatalogBySession: restRemoteLogCatalog,
+        remoteLogDownloadBySession: restRemoteLogDownload,
         rawFramesBySession: restRaw,
         decodedGroupsBySession: restDecoded,
         channelDescriptorsBySession: restChDesc,
@@ -240,29 +280,68 @@ export const useSessionStore = create<SessionState>((set) => ({
   applySessionStatus: (event) =>
     set((s) => {
       const sid = event.sessionId;
+      const isFileSession = s.sessionsById[sid]?.transport.kind === 'file';
+      const isFileReload = isFileSession && event.status === 'loading';
+      const isNewLiveConnect = event.status === 'connecting';
 
-      // On reconnect, clear old channel samples so the new runtime period
-      // starts with a clean buffer and a fresh X-axis origin.
-      const clearSamples = event.status === 'connecting'
-        ? { ...s.channelSamplesBySession, [sid]: {} }
-        : s.channelSamplesBySession;
+      // Clear remote-log state on fresh live connection cycle.
+      const nextRemoteLogCatalog = isNewLiveConnect
+        ? { ...s.remoteLogCatalogBySession, [sid]: [] as RemoteLogEntry[] }
+        : s.remoteLogCatalogBySession;
+      const nextRemoteLogDownload = isNewLiveConnect
+        ? { ...s.remoteLogDownloadBySession, [sid]: null as RemoteLogDownloadProgress | null }
+        : s.remoteLogDownloadBySession;
+
+      const clearSamples =
+        event.status === 'connecting' || event.status === 'loading'
+          ? { ...s.channelSamplesBySession, [sid]: {} }
+          : s.channelSamplesBySession;
+
+      const clearRawFrames = isFileReload
+        ? { ...s.rawFramesBySession, [sid]: [] }
+        : s.rawFramesBySession;
+
+      const clearDecodedGroups = isFileReload
+        ? { ...s.decodedGroupsBySession, [sid]: {} }
+        : s.decodedGroupsBySession;
+
+      const clearChannelDescriptors = isFileReload
+        ? { ...s.channelDescriptorsBySession, [sid]: [] }
+        : s.channelDescriptorsBySession;
+
+      const clearLogs = isFileReload
+        ? { ...s.logsBySession, [sid]: [] }
+        : s.logsBySession;
+
+      const nextMessage =
+        event.message != null
+          ? { ...s.sessionStatusMessageById, [sid]: event.message }
+          : isFileReload
+            ? Object.fromEntries(
+                Object.entries(s.sessionStatusMessageById).filter(([id]) => id !== sid),
+              )
+            : s.sessionStatusMessageById;
 
       return {
         sessionStatusById: { ...s.sessionStatusById, [sid]: event.status },
-        // Always set a fresh startedAtMs on connected.  Samples were
-        // cleared on the preceding 'connecting' transition, so the new
-        // runtime period starts at zero.  Never clear on idle/error —
-        // the stored value is still needed to correctly render buffered
-        // samples from the previous connection period.
         sessionStartedAtMsById:
           event.status === 'connected'
             ? { ...s.sessionStartedAtMsById, [sid]: Date.now() }
+            : isFileReload
+              ? { ...s.sessionStartedAtMsById, [sid]: 0 }
             : s.sessionStartedAtMsById,
+        sessionStatusMessageById: nextMessage,
+        rawFramesBySession: clearRawFrames,
+        decodedGroupsBySession: clearDecodedGroups,
+        channelDescriptorsBySession: clearChannelDescriptors,
         channelSamplesBySession: clearSamples,
+        logsBySession: clearLogs,
+        remoteLogCatalogBySession: nextRemoteLogCatalog,
+        remoteLogDownloadBySession: nextRemoteLogDownload,
         workspaceError:
           event.status === 'error'
             ? event.message ?? s.workspaceError
-            : event.status === 'connected' || event.status === 'idle'
+            : event.status === 'connected' || event.status === 'ready' || event.status === 'idle'
               ? null
               : s.workspaceError,
       };
@@ -401,5 +480,35 @@ export const useSessionStore = create<SessionState>((set) => ({
   clearLogs: (sessionId) =>
     set((s) => ({
       logsBySession: { ...s.logsBySession, [sessionId]: [] },
+    })),
+
+  // --- Remote log ---
+
+  applyRemoteLogCatalog: (events) =>
+    set((s) => {
+      const bySession: Record<string, RemoteLogEntry[]> = {};
+      for (const e of events) {
+        (bySession[e.sessionId] ??= []).push(e);
+      }
+      const next = { ...s.remoteLogCatalogBySession };
+      for (const [sid, entries] of Object.entries(bySession)) {
+        next[sid] = entries; // full snapshot replacement
+      }
+      return { remoteLogCatalogBySession: next };
+    }),
+
+  applyRemoteLogDownloadProgress: (events) =>
+    set((s) => {
+      const next = { ...s.remoteLogDownloadBySession };
+      for (const e of events) {
+        next[e.sessionId] = e; // latest progress replaces previous
+      }
+      return { remoteLogDownloadBySession: next };
+    }),
+
+  clearRemoteLogState: (sessionId) =>
+    set((s) => ({
+      remoteLogCatalogBySession: { ...s.remoteLogCatalogBySession, [sessionId]: [] },
+      remoteLogDownloadBySession: { ...s.remoteLogDownloadBySession, [sessionId]: null },
     })),
 }));

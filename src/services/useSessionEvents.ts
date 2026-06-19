@@ -7,6 +7,8 @@ import {
   onSessionChannelDescriptors,
   onSessionChannelSamples,
   onSessionLogs,
+  onSessionRemoteLogCatalog,
+  onSessionRemoteLogDownloadProgress,
   listParsers,
 } from './SessionBridge';
 
@@ -61,6 +63,14 @@ export function useSessionEvents() {
 
     register(onSessionLogs((events) => {
       useSessionStore.getState().applyLogs(events);
+    }));
+
+    register(onSessionRemoteLogCatalog((events) => {
+      useSessionStore.getState().applyRemoteLogCatalog(events);
+    }));
+
+    register(onSessionRemoteLogDownloadProgress((events) => {
+      useSessionStore.getState().applyRemoteLogDownloadProgress(events);
     }));
 
     return () => {
