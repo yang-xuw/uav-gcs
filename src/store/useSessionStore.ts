@@ -230,24 +230,29 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applySessionStatus: (event) =>
     set((s) => {
-      const startedAt = s.sessionStartedAtMsById[event.sessionId];
+      const sid = event.sessionId;
+      const startedAt = s.sessionStartedAtMsById[sid];
       const isIdle = event.status === 'idle' || event.status === 'error';
+
+      // On reconnect, clear old channel samples so the new runtime period
+      // starts with a clean buffer and a fresh X-axis origin.
+      const clearSamples = event.status === 'connecting'
+        ? { ...s.channelSamplesBySession, [sid]: {} }
+        : s.channelSamplesBySession;
+
       return {
-        sessionStatusById: {
-          ...s.sessionStatusById,
-          [event.sessionId]: event.status,
-        },
+        sessionStatusById: { ...s.sessionStatusById, [sid]: event.status },
         sessionStartedAtMsById: (() => {
           if (isIdle) {
-            // Clear on idle/error so reconnect restarts X near zero.
-            const { [event.sessionId]: _, ...rest } = s.sessionStartedAtMsById;
+            const { [sid]: _, ...rest } = s.sessionStartedAtMsById;
             return rest;
           }
           if (event.status === 'connected' && !startedAt) {
-            return { ...s.sessionStartedAtMsById, [event.sessionId]: Date.now() };
+            return { ...s.sessionStartedAtMsById, [sid]: Date.now() };
           }
           return s.sessionStartedAtMsById;
         })(),
+        channelSamplesBySession: clearSamples,
       };
     }),
 

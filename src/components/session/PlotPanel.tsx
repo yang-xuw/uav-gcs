@@ -72,6 +72,10 @@ export default function PlotPanel({ sessionId }: Props) {
   const sampleMap = useSessionStore((s) => s.channelSamplesBySession[sessionId] ?? {});
   const startedAt = useSessionStore((s) => s.sessionStartedAtMsById[sessionId] ?? 0);
   const clearChannelSamples = useSessionStore((s) => s.clearChannelSamples);
+  const config = useSessionStore((s) => s.sessionsById[sessionId]);
+
+  const timelineMode =
+    config?.transport.kind === 'file' ? 'source-relative' : 'runtime-relative';
 
   const [charts, setCharts] = useState<PlotChartConfig[]>([]);
   const [clearEpoch, setClearEpoch] = useState(0);
@@ -144,6 +148,7 @@ export default function PlotPanel({ sessionId }: Props) {
             sessionStartedAtMs={startedAt}
             onConfigChange={(next) => handleConfigChange(cfg.id, next)}
             onRemove={() => handleRemove(cfg.id)}
+            timelineMode={timelineMode}
             clearEpoch={clearEpoch}
           />
         ))}

@@ -10,6 +10,7 @@ import type { ChannelDescriptor, ChannelSample } from '../../services/SessionBri
 
 export type DragMode = 'pan' | 'zoom';
 export type YMode = 'auto' | 'fixed';
+export type TimelineMode = 'runtime-relative' | 'source-relative';
 
 export interface PlotChartConfig {
   id: string;
@@ -27,6 +28,7 @@ interface Props {
   availableChannels: ChannelDescriptor[];
   sampleMap: Record<string, ChannelSample[]>;
   sessionStartedAtMs: number;
+  timelineMode: TimelineMode;
   onConfigChange: (next: PlotChartConfig) => void;
   onRemove: () => void;
   clearEpoch: number;
@@ -45,8 +47,8 @@ const MIN_CHART_HEIGHT = 120;
 // ---------------------------------------------------------------------------
 
 /** Convert timestampMs to session-relative seconds. */
-function toRelSec(tsMs: number, startedAtMs: number): number {
-  if (startedAtMs === 0) return tsMs / 1000; // file session: timestamp is already relative ms
+function toRelSec(tsMs: number, startedAtMs: number, mode: TimelineMode): number {
+  if (mode === 'source-relative') return tsMs / 1000;
   return (tsMs - startedAtMs) / 1000;
 }
 
@@ -55,6 +57,7 @@ function buildAlignedData(
   sampleMap: Record<string, ChannelSample[]>,
   selectedKeys: string[],
   startedAtMs: number,
+  mode: TimelineMode,
 ): uPlot.AlignedData | null {
   if (selectedKeys.length === 0) return null;
 
@@ -65,22 +68,19 @@ function buildAlignedData(
     }
   }
   if (tsSet.size < 2) {
-    // Need at least 2 points for uPlot.
     const arr = [...tsSet];
     if (arr.length === 1) tsSet.add(arr[0] + 1);
-    else if (arr.length === 0) {
-      tsSet.add(0);
-      tsSet.add(1);
-    }
+    else { tsSet.add(0); tsSet.add(1); }
   }
   const sortedTs = [...tsSet].sort((a, b) => a - b);
 
-  const xs = sortedTs.map((t) => toRelSec(t, startedAtMs));
+  const xs = sortedTs.map((t) => toRelSec(t, startedAtMs, mode));
 
   const series: (number | null)[][] = selectedKeys.map((key) => {
     const samples = sampleMap[key] ?? [];
     const valMap = new Map<number, number>();
     for (const s of samples) {
+      // Keep latest value for duplicate timestamps.
       valMap.set(s.timestampMs, s.value);
     }
     return sortedTs.map((t) => {
@@ -90,6 +90,35 @@ function buildAlignedData(
   });
 
   return [xs, ...series] as uPlot.AlignedData;
+}
+
+/** Compute the follow-live X window: full extent if < LIVE_WINDOW_S, else latest N seconds. */
+function computeLiveWindow(xs: number[]): { min: number; max: number } {
+  if (xs.length === 0) return { min: 0, max: LIVE_WINDOW_S };
+  const xMin = xs[0];
+  const xMax = xs[xs.length - 1];
+  const extent = xMax - xMin;
+  if (extent < LIVE_WINDOW_S) return { min: xMin, max: xMax };
+  return { min: xMax - LIVE_WINDOW_S, max: xMax };
+}
+
+/** Auto-scale Y from points in [xMin, xMax]. */
+function autoScaleY(plot: uPlot, data: uPlot.AlignedData, xMin: number, xMax: number) {
+  const xs = data[0] as number[];
+  let dMin = Infinity;
+  let dMax = -Infinity;
+  for (let i = 1; i < data.length; i++) {
+    const ys = data[i] as (number | null)[];
+    for (let j = 0; j < xs.length; j++) {
+      if (xs[j] < xMin || xs[j] > xMax) continue;
+      const v = ys[j];
+      if (v != null && v < dMin) dMin = v;
+      if (v != null && v > dMax) dMax = v;
+    }
+  }
+  if (dMin === Infinity) return;
+  const pad = (dMax - dMin) * 0.1 || 1;
+  plot.setScale('y', { min: dMin - pad, max: dMax + pad });
 }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +131,7 @@ export default function PlotChartPanel({
   availableChannels,
   sampleMap,
   sessionStartedAtMs,
+  timelineMode,
   onConfigChange,
   onRemove,
   clearEpoch,
@@ -110,37 +140,20 @@ export default function PlotChartPanel({
   const plotRef = useRef<uPlot | null>(null);
   const dataRef = useRef<uPlot.AlignedData | null>(null);
   const followingRef = useRef(true);
-  const fixedYRef = useRef(config.fixedYRange);
-  fixedYRef.current = config.fixedYRange;
   const dragModeRef = useRef(config.dragMode);
   dragModeRef.current = config.dragMode;
-  const pausedRef = useRef(config.paused);
-  pausedRef.current = config.paused;
 
   const [channelQuery, setChannelQuery] = useState('');
-  const [pausedSnap, setPausedSnap] = useState<uPlot.AlignedData | null>(null);
 
-  // Reset following + snapshot on clearEpoch.
+  // Reset following on clearEpoch.
   useEffect(() => {
     followingRef.current = true;
-    setPausedSnap(null);
-    if (plotRef.current && dataRef.current && dataRef.current[0].length > 0) {
-      // Clear uPlot data
+    if (plotRef.current) {
       const empty: uPlot.AlignedData = [[0], ...config.selectedChannelKeys.map(() => [NaN])];
       plotRef.current.setData(empty);
       dataRef.current = empty;
     }
   }, [clearEpoch]);
-
-  // Pause snapshot.
-  useEffect(() => {
-    if (config.paused && pausedSnap === null && dataRef.current) {
-      setPausedSnap(dataRef.current);
-    }
-    if (!config.paused && pausedSnap !== null) {
-      setPausedSnap(null);
-    }
-  }, [config.paused]);
 
   // Channel query filter.
   const filteredChannels = useMemo(() => {
@@ -151,8 +164,7 @@ export default function PlotChartPanel({
       if (ch.channelKey.toLowerCase().includes(q)) return true;
       if (ch.sourceMessageName?.toLowerCase().includes(q)) return true;
       if (ch.sourceFieldKey?.toLowerCase().includes(q)) return true;
-      if (ch.tags?.some((t) => t.toLowerCase().includes(q))) return true;
-      return false;
+      return ch.tags?.some((t) => t.toLowerCase().includes(q)) ?? false;
     });
   }, [availableChannels, channelQuery]);
 
@@ -166,7 +178,6 @@ export default function PlotChartPanel({
   useEffect(() => {
     if (!containerRef.current) return;
 
-    // Destroy old.
     if (plotRef.current) {
       plotRef.current.destroy();
       plotRef.current = null;
@@ -180,10 +191,11 @@ export default function PlotChartPanel({
     const rect = containerRef.current.getBoundingClientRect();
     const w = Math.max(300, (rect.width || 800) - 48);
 
-    const aligned = buildAlignedData(sampleMap, config.selectedChannelKeys, sessionStartedAtMs);
+    const aligned = buildAlignedData(sampleMap, config.selectedChannelKeys, sessionStartedAtMs, timelineMode);
     if (!aligned) return;
 
     dataRef.current = aligned;
+    followingRef.current = true;
 
     const seriesOpts: uPlot.Series[] = [
       {},
@@ -193,7 +205,7 @@ export default function PlotChartPanel({
           label: desc?.displayName ?? key,
           stroke: SERIES_COLORS[i % SERIES_COLORS.length],
           width: 1.5,
-          spanGaps: false,
+          spanGaps: true,
           scale: 'y',
         };
       }),
@@ -202,9 +214,7 @@ export default function PlotChartPanel({
     const opts: uPlot.Options = {
       width: w,
       height: config.height,
-      cursor: {
-        drag: { x: true, y: true, setScale: false, dist: 0 },
-      },
+      cursor: { drag: { x: true, y: true, setScale: false, dist: 0 } },
       select: { show: true, left: 0, top: 0, width: 0, height: 0 },
       legend: { show: false },
       focus: { alpha: 0 },
@@ -224,7 +234,7 @@ export default function PlotChartPanel({
                 const dx = u.posToVal(left + width, 'x') - u.posToVal(left, 'x');
                 u.setScale('x', { min: sc.x.min - dx, max: sc.x.max - dx });
               }
-              if (allowY && sc.y?.min != null && sc.y?.max != null) {
+              if (allowY && sc.y?.min != null && sc.y?.max != null && config.yMode === 'fixed') {
                 const dy = u.posToVal(top, 'y') - u.posToVal(top + height, 'y');
                 u.setScale('y', { min: sc.y.min - dy, max: sc.y.max - dy });
               }
@@ -241,6 +251,14 @@ export default function PlotChartPanel({
               }
             }
             u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+
+            // Recompute auto Y after X-range change.
+            if (config.yMode === 'auto' && dataRef.current) {
+              const sx = plotRef.current?.scales.x;
+              if (sx?.min != null && sx?.max != null) {
+                autoScaleY(plotRef.current!, dataRef.current, sx.min, sx.max);
+              }
+            }
           },
         ],
       },
@@ -278,27 +296,21 @@ export default function PlotChartPanel({
     const plot = new uPlot(opts, aligned, containerRef.current);
     plotRef.current = plot;
 
-    // Initial view.
+    // Initial view via shared live-window rule.
     const xs = aligned[0] as number[];
-    if (xs.length > 0) {
-      const lastX = xs[xs.length - 1];
-      const range = Math.max(lastX - xs[0], LIVE_WINDOW_S);
-      plot.setScale('x', { min: lastX - range, max: lastX });
-      autoScaleY(plot, aligned);
+    const live = computeLiveWindow(xs);
+    plot.setScale('x', live);
+
+    if (config.yMode === 'auto') {
+      autoScaleY(plot, aligned, live.min, live.max);
+    } else if (config.fixedYRange) {
+      plot.setScale('y', config.fixedYRange);
     }
 
-    return () => {
-      // Save Y range before destroy.
-      if (fixedYRef.current && plotRef.current) {
-        const sy = plotRef.current.scales.y;
-        if (sy?.min != null && sy?.max != null) {
-          // Keep existing fixed range.
-        }
-      }
-    };
-  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, sessionId]);
+    return () => { /* plot destroyed above or by next effect */ };
+  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, timelineMode, sessionId]);
 
-  // Live update: push new samples into uPlot when not paused.
+  // Live update: push new samples when not paused.
   useEffect(() => {
     const plot = plotRef.current;
     const data = dataRef.current;
@@ -308,34 +320,41 @@ export default function PlotChartPanel({
     const keys = config.selectedChannelKeys;
     if (keys.length === 0) return;
 
-    const aligned = buildAlignedData(sampleMap, keys, sessionStartedAtMs);
+    const aligned = buildAlignedData(sampleMap, keys, sessionStartedAtMs, timelineMode);
     if (!aligned || aligned[0].length < 2) return;
 
     dataRef.current = aligned;
     plot.setData(aligned, false);
 
-    // Auto-scale Y.
+    const xs = aligned[0] as number[];
+
     if (config.yMode === 'auto') {
-      autoScaleY(plot, aligned);
+      const sx = plot.scales.x;
+      if (sx?.min != null && sx?.max != null) {
+        autoScaleY(plot, aligned, sx.min, sx.max);
+      }
     }
 
-    // Live follow X.
     if (followingRef.current) {
-      const xs = aligned[0] as number[];
       const lastX = xs[xs.length - 1];
-      const range = Math.max(LIVE_WINDOW_S, (plot.scales.x?.max ?? lastX) - (plot.scales.x?.min ?? lastX - LIVE_WINDOW_S));
-      plot.setScale('x', { min: lastX - range, max: lastX });
+      const scX = plot.scales.x;
+      const width = (scX?.max != null && scX?.min != null) ? scX.max - scX.min : LIVE_WINDOW_S;
+      plot.setScale('x', { min: lastX - width, max: lastX });
     }
   });
 
-  // Y mode toggle.
+  // Y mode toggle effect.
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot) return;
     if (config.yMode === 'auto') {
-      autoScaleY(plot, dataRef.current!);
+      const sx = plot.scales.x;
+      const data = dataRef.current;
+      if (sx?.min != null && sx?.max != null && data) {
+        autoScaleY(plot, data, sx.min, sx.max);
+      }
     } else if (config.fixedYRange) {
-      plot.setScale('y', { min: config.fixedYRange.min, max: config.fixedYRange.max });
+      plot.setScale('y', config.fixedYRange);
     }
   }, [config.yMode, config.fixedYRange]);
 
@@ -348,29 +367,29 @@ export default function PlotChartPanel({
     if (!plot || !data) return;
     const xs = data[0] as number[];
     if (xs.length === 0) return;
-    const lastX = xs[xs.length - 1];
-    plot.setScale('x', { min: lastX - LIVE_WINDOW_S, max: lastX });
-    autoScaleY(plot, data);
+    const live = computeLiveWindow(xs);
+    plot.setScale('x', live);
+
     if (config.yMode === 'auto') {
-      onConfigChange({ ...config, fixedYRange: null });
+      autoScaleY(plot, data, live.min, live.max);
+    } else if (config.fixedYRange) {
+      plot.setScale('y', config.fixedYRange);
     }
   };
 
-  const handlePauseToggle = () => {
-    onConfigChange({ ...config, paused: !config.paused });
-  };
+  const handlePauseToggle = () => onConfigChange({ ...config, paused: !config.paused });
 
-  const handleDragToggle = () => {
+  const handleDragToggle = () =>
     onConfigChange({ ...config, dragMode: config.dragMode === 'pan' ? 'zoom' : 'pan' });
-  };
 
   const handleYModeToggle = () => {
     if (config.yMode === 'auto') {
       const plot = plotRef.current;
       const sy = plot?.scales.y;
-      const range = sy && sy.min != null && sy.max != null
-        ? { min: sy.min, max: sy.max }
-        : { min: -1, max: 1 };
+      const range =
+        sy && sy.min != null && sy.max != null
+          ? { min: sy.min, max: sy.max }
+          : { min: -1, max: 1 };
       onConfigChange({ ...config, yMode: 'fixed', fixedYRange: range });
     } else {
       onConfigChange({ ...config, yMode: 'auto', fixedYRange: null });
@@ -379,7 +398,6 @@ export default function PlotChartPanel({
 
   // Resize.
   const resizeRef = useRef({ startY: 0, startH: 0, dragging: false });
-
   const onResizeMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -399,50 +417,59 @@ export default function PlotChartPanel({
   };
 
   // Wheel zoom.
-  const onWheel = useCallback((e: React.WheelEvent) => {
-    const plot = plotRef.current;
-    if (!plot) return;
-    e.preventDefault();
-    followingRef.current = false;
+  const onWheel = useCallback(
+    (e: React.WheelEvent) => {
+      const plot = plotRef.current;
+      if (!plot) return;
+      e.preventDefault();
+      followingRef.current = false;
 
-    const factor = e.deltaY < 0 ? 0.9 : 1.1;
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 0.9 : 1.1;
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
 
-    const nearX = my > rect.height - 24; // near x-axis
-    const nearY = mx < 50; // near y-axis
+      const nearX = my > rect.height - 24;
+      const nearY = mx < 50;
+      const zoomX = nearX || (!nearX && !nearY);
+      const zoomY = (nearY || (!nearX && !nearY)) && config.yMode === 'fixed';
 
-    const zoomX = nearX || (!nearX && !nearY);
-    const zoomY = nearY || (!nearX && !nearY);
-
-    if (zoomX) {
-      const cx = plot.posToVal(mx, 'x');
-      const sx = plot.scales.x;
-      if (sx?.min != null && sx?.max != null) {
-        plot.setScale('x', {
-          min: cx - (cx - sx.min) * factor,
-          max: cx + (sx.max - cx) * factor,
-        });
+      if (zoomX) {
+        const cx = plot.posToVal(mx, 'x');
+        const sx = plot.scales.x;
+        if (sx?.min != null && sx?.max != null) {
+          plot.setScale('x', {
+            min: cx - (cx - sx.min) * factor,
+            max: cx + (sx.max - cx) * factor,
+          });
+        }
       }
-    }
-    if (zoomY && config.yMode === 'fixed') {
-      const cy = plot.posToVal(my, 'y');
-      const sy = plot.scales.y;
-      if (sy?.min != null && sy?.max != null) {
-        plot.setScale('y', {
-          min: cy - (cy - sy.min) * factor,
-          max: cy + (sy.max - cy) * factor,
-        });
+      if (zoomY) {
+        const cy = plot.posToVal(my, 'y');
+        const sy = plot.scales.y;
+        if (sy?.min != null && sy?.max != null) {
+          plot.setScale('y', {
+            min: cy - (cy - sy.min) * factor,
+            max: cy + (sy.max - cy) * factor,
+          });
+        }
       }
-    }
-  }, [config.yMode]);
+
+      // Recompute auto Y after wheel X zoom.
+      if (config.yMode === 'auto' && dataRef.current) {
+        const sx = plotRef.current?.scales.x;
+        if (sx?.min != null && sx?.max != null) {
+          autoScaleY(plotRef.current!, dataRef.current, sx.min, sx.max);
+        }
+      }
+    },
+    [config.yMode],
+  );
 
   // --- Render ---
 
   const selected = config.selectedChannelKeys;
-  const isPaused = config.paused;
 
   return (
     <div className="border-b border-slate-800">
@@ -475,7 +502,6 @@ export default function PlotChartPanel({
 
         <div className="flex-1" />
 
-        {/* Controls */}
         <button onClick={handleResetZoom} className="text-slate-500 hover:text-slate-300 px-1" title="Reset Zoom">
           ↺
         </button>
@@ -495,10 +521,10 @@ export default function PlotChartPanel({
         </button>
         <button
           onClick={handlePauseToggle}
-          className={`px-1 rounded ${isPaused ? 'bg-amber-900/40 text-amber-300' : 'text-slate-500'}`}
-          title={isPaused ? 'Resume' : 'Pause'}
+          className={`px-1 rounded ${config.paused ? 'bg-amber-900/40 text-amber-300' : 'text-slate-500'}`}
+          title={config.paused ? 'Resume' : 'Pause'}
         >
-          {isPaused ? <Pause size={12} /> : <Play size={12} />}
+          {config.paused ? <Pause size={12} /> : <Play size={12} />}
         </button>
         <button onClick={onRemove} className="text-slate-600 hover:text-red-400 px-1" title="Remove chart">
           <Trash2 size={12} />
@@ -524,12 +550,7 @@ export default function PlotChartPanel({
       )}
 
       {/* Chart area */}
-      <div
-        ref={containerRef}
-        onWheel={onWheel}
-        className="uplot-container"
-        style={{ minHeight: config.height }}
-      >
+      <div ref={containerRef} onWheel={onWheel} className="uplot-container" style={{ minHeight: config.height }}>
         {selected.length === 0 && (
           <div className="flex items-center justify-center text-xs text-slate-600" style={{ height: config.height }}>
             Select channels to plot.
@@ -544,22 +565,4 @@ export default function PlotChartPanel({
       />
     </div>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function autoScaleY(plot: uPlot, data: uPlot.AlignedData) {
-  let dMin = Infinity;
-  let dMax = -Infinity;
-  for (let i = 1; i < data.length; i++) {
-    for (const v of data[i]) {
-      if (v != null && v < dMin) dMin = v;
-      if (v != null && v > dMax) dMax = v;
-    }
-  }
-  if (dMin === Infinity) return;
-  const pad = (dMax - dMin) * 0.1 || 1;
-  plot.setScale('y', { min: dMin - pad, max: dMax + pad });
 }
