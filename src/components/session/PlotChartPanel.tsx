@@ -142,6 +142,8 @@ export default function PlotChartPanel({
   const followingRef = useRef(true);
   const dragModeRef = useRef(config.dragMode);
   dragModeRef.current = config.dragMode;
+  const yModeRef = useRef(config.yMode);
+  yModeRef.current = config.yMode;
 
   const [channelQuery, setChannelQuery] = useState('');
 
@@ -234,7 +236,7 @@ export default function PlotChartPanel({
                 const dx = u.posToVal(left + width, 'x') - u.posToVal(left, 'x');
                 u.setScale('x', { min: sc.x.min - dx, max: sc.x.max - dx });
               }
-              if (allowY && sc.y?.min != null && sc.y?.max != null && config.yMode === 'fixed') {
+              if (allowY && sc.y?.min != null && sc.y?.max != null && yModeRef.current === 'fixed') {
                 const dy = u.posToVal(top, 'y') - u.posToVal(top + height, 'y');
                 u.setScale('y', { min: sc.y.min - dy, max: sc.y.max - dy });
               }
@@ -253,10 +255,10 @@ export default function PlotChartPanel({
             u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
 
             // Recompute auto Y after X-range change.
-            if (config.yMode === 'auto' && dataRef.current) {
-              const sx = plotRef.current?.scales.x;
+            if (yModeRef.current === 'auto' && dataRef.current) {
+              const sx = u.scales.x;
               if (sx?.min != null && sx?.max != null) {
-                autoScaleY(plotRef.current!, dataRef.current, sx.min, sx.max);
+                autoScaleY(u, dataRef.current, sx.min, sx.max);
               }
             }
           },
@@ -328,18 +330,19 @@ export default function PlotChartPanel({
 
     const xs = aligned[0] as number[];
 
-    if (config.yMode === 'auto') {
-      const sx = plot.scales.x;
-      if (sx?.min != null && sx?.max != null) {
-        autoScaleY(plot, aligned, sx.min, sx.max);
-      }
-    }
-
     if (followingRef.current) {
       const lastX = xs[xs.length - 1];
       const scX = plot.scales.x;
       const width = (scX?.max != null && scX?.min != null) ? scX.max - scX.min : LIVE_WINDOW_S;
       plot.setScale('x', { min: lastX - width, max: lastX });
+    }
+
+    // Compute auto Y from the *final* visible X window.
+    if (config.yMode === 'auto') {
+      const sx = plot.scales.x;
+      if (sx?.min != null && sx?.max != null) {
+        autoScaleY(plot, aligned, sx.min, sx.max);
+      }
     }
   });
 
@@ -433,7 +436,7 @@ export default function PlotChartPanel({
       const nearX = my > rect.height - 24;
       const nearY = mx < 50;
       const zoomX = nearX || (!nearX && !nearY);
-      const zoomY = (nearY || (!nearX && !nearY)) && config.yMode === 'fixed';
+      const zoomY = (nearY || (!nearX && !nearY)) && yModeRef.current === 'fixed';
 
       if (zoomX) {
         const cx = plot.posToVal(mx, 'x');
@@ -457,14 +460,14 @@ export default function PlotChartPanel({
       }
 
       // Recompute auto Y after wheel X zoom.
-      if (config.yMode === 'auto' && dataRef.current) {
-        const sx = plotRef.current?.scales.x;
+      if (yModeRef.current === 'auto' && dataRef.current) {
+        const sx = plot.scales.x;
         if (sx?.min != null && sx?.max != null) {
-          autoScaleY(plotRef.current!, dataRef.current, sx.min, sx.max);
+          autoScaleY(plot, dataRef.current, sx.min, sx.max);
         }
       }
     },
-    [config.yMode],
+    [],
   );
 
   // --- Render ---

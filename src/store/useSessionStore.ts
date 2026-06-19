@@ -231,8 +231,6 @@ export const useSessionStore = create<SessionState>((set) => ({
   applySessionStatus: (event) =>
     set((s) => {
       const sid = event.sessionId;
-      const startedAt = s.sessionStartedAtMsById[sid];
-      const isIdle = event.status === 'idle' || event.status === 'error';
 
       // On reconnect, clear old channel samples so the new runtime period
       // starts with a clean buffer and a fresh X-axis origin.
@@ -242,16 +240,15 @@ export const useSessionStore = create<SessionState>((set) => ({
 
       return {
         sessionStatusById: { ...s.sessionStatusById, [sid]: event.status },
-        sessionStartedAtMsById: (() => {
-          if (isIdle) {
-            const { [sid]: _, ...rest } = s.sessionStartedAtMsById;
-            return rest;
-          }
-          if (event.status === 'connected' && !startedAt) {
-            return { ...s.sessionStartedAtMsById, [sid]: Date.now() };
-          }
-          return s.sessionStartedAtMsById;
-        })(),
+        // Always set a fresh startedAtMs on connected.  Samples were
+        // cleared on the preceding 'connecting' transition, so the new
+        // runtime period starts at zero.  Never clear on idle/error —
+        // the stored value is still needed to correctly render buffered
+        // samples from the previous connection period.
+        sessionStartedAtMsById:
+          event.status === 'connected'
+            ? { ...s.sessionStartedAtMsById, [sid]: Date.now() }
+            : s.sessionStartedAtMsById,
         channelSamplesBySession: clearSamples,
       };
     }),
