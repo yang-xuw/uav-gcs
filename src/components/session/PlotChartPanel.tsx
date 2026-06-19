@@ -173,6 +173,14 @@ export default function PlotChartPanel({
     onConfigChange({ ...config, selectedChannelKeys: next });
   };
 
+  // Signal that changes when real samples appear or disappear for
+  // the currently selected channels.  Used by the creation effect to
+  // detect 0→N and N→0 transitions.
+  const totalSamples = config.selectedChannelKeys.reduce(
+    (sum, k) => sum + (sampleMap[k]?.length ?? 0),
+    0,
+  );
+
   // Build/render uPlot.
   useEffect(() => {
     if (!containerRef.current) return;
@@ -307,20 +315,31 @@ export default function PlotChartPanel({
     }
 
     return () => { /* plot destroyed above or by next effect */ };
-  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, timelineMode, sessionId]);
+  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, timelineMode, sessionId, totalSamples]);
 
   // Live update: push new samples when not paused.
   useEffect(() => {
-    const plot = plotRef.current;
-    const data = dataRef.current;
-    if (!plot || !data || data.length < 2) return;
     if (config.paused) return;
 
     const keys = config.selectedChannelKeys;
     if (keys.length === 0) return;
 
+    const plot = plotRef.current;
+    const data = dataRef.current;
+
     const aligned = buildAlignedData(sampleMap, keys, sessionStartedAtMs, timelineMode);
-    if (!aligned || aligned[0].length < 2) return;
+
+    // No real samples — if plot still exists, destroy it to show empty state.
+    if (!aligned || aligned[0].length < 2) {
+      if (plot) {
+        plot.destroy();
+        plotRef.current = null;
+        dataRef.current = null;
+      }
+      return;
+    }
+
+    if (!plot || !data) return;
 
     dataRef.current = aligned;
     plot.setData(aligned, false);
