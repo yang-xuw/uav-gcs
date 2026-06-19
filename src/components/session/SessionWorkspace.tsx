@@ -7,6 +7,7 @@ import SendPanel from './SendPanel';
 import SessionLogPanel from './SessionLogPanel';
 import DecodedMessagesPanel from './DecodedMessagesPanel';
 import PlotPanel from './PlotPanel';
+import ProtocolPanelHost from './ProtocolPanelHost';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -19,14 +20,6 @@ interface Props {
 // ---------------------------------------------------------------------------
 // Placeholder (still used by decoded / plot / protocol)
 // ---------------------------------------------------------------------------
-
-function PlaceholderPanel({ label }: { label: string }) {
-  return (
-    <div className="flex items-center justify-center h-full text-slate-600 text-xs">
-      <span className="bg-slate-800 px-3 py-1 rounded">{label} — coming in later phase</span>
-    </div>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Tab definition
@@ -71,7 +64,7 @@ export default function SessionWorkspace({ onEditSession }: Props) {
       case 'plot':
         return <PlotPanel sessionId={activeSessionId} />;
       case 'protocol':
-        return <PlaceholderPanel label="Protocol Panel" />;
+        return <ProtocolPanelHost sessionId={activeSessionId} />;
     }
   };
 

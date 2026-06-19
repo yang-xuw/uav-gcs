@@ -1,0 +1,208 @@
+import { useEffect, useState } from 'react';
+import { Power, ShieldAlert, Battery, Signal } from 'lucide-react';
+import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet';
+import { useSessionStore, selectActiveStatus } from '../../../store/useSessionStore';
+import { sendSessionProtocolCommand } from '../../../services/SessionBridge';
+import { useMavlinkFlightState, FALLBACK_LAT, FALLBACK_LON } from './useMavlinkSelectors';
+
+// ---------------------------------------------------------------------------
+// Props
+// ---------------------------------------------------------------------------
+
+interface Props {
+  sessionId: string;
+}
+
+// ---------------------------------------------------------------------------
+// Map invalidator
+// ---------------------------------------------------------------------------
+
+function FixMapCenter() {
+  const map = useMap();
+  useEffect(() => {
+    const timer = setTimeout(() => map.invalidateSize(), 100);
+    const handleResize = () => map.invalidateSize();
+    window.addEventListener('resize', handleResize);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [map]);
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// HUD
+// ---------------------------------------------------------------------------
+
+const PITCH_PX_PER_DEGREE = 2;
+
+function FlightHud({ roll, pitch, alt }: { roll: number; pitch: number; alt: number }) {
+  return (
+    <div className="bg-slate-800 p-3 rounded-lg border border-slate-700 flex flex-col items-center">
+      <h3 className="text-slate-400 font-semibold mb-3 w-full text-left text-xs tracking-wider">
+        ATTITUDE HUD
+      </h3>
+
+      <div className="relative w-full aspect-square max-w-[180px] rounded-full border-4 border-slate-600 overflow-hidden bg-sky-400 mx-auto">
+        <div
+          className="absolute inset-0 w-full h-full origin-center transition-transform duration-75"
+          style={{ transform: `rotate(${roll}deg)` }}
+        >
+          <div
+            className="absolute top-1/2 left-[-50%] w-[200%] h-[200%] bg-amber-700 transition-transform duration-75"
+            style={{ transform: `translateY(${pitch * PITCH_PX_PER_DEGREE}px)` }}
+          >
+            <div className="absolute top-0 w-full h-1 bg-white" />
+          </div>
+        </div>
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div className="w-10 h-0.5 bg-yellow-400 rounded" />
+          <div className="w-0.5 h-2 bg-yellow-400 absolute rounded top-1/2 -mt-1" />
+        </div>
+      </div>
+
+      <div className="flex justify-between w-full mt-3 px-2 bg-slate-900 py-1.5 rounded font-mono text-cyan-400 text-xs">
+        <div className="text-center">
+          <div className="text-[9px] text-slate-500">PITCH</div>
+          <div>{pitch.toFixed(1)}°</div>
+        </div>
+        <div className="text-center">
+          <div className="text-[9px] text-slate-500">ROLL</div>
+          <div>{roll.toFixed(1)}°</div>
+        </div>
+        <div className="text-center">
+          <div className="text-[9px] text-slate-500">ALT</div>
+          <div>{alt.toFixed(1)}m</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Panel
+// ---------------------------------------------------------------------------
+
+export default function MavlinkFlightPanel({ sessionId }: Props) {
+  const status = useSessionStore(selectActiveStatus);
+  const flight = useMavlinkFlightState(sessionId);
+  const [cmdError, setCmdError] = useState<string | null>(null);
+
+  const isLive = status === 'connected' || status === 'ready';
+  const center: [number, number] = [
+    flight.lat ?? FALLBACK_LAT,
+    flight.lon ?? FALLBACK_LON,
+  ];
+
+  const handleCommand = async (commandId: string) => {
+    setCmdError(null);
+    try {
+      await sendSessionProtocolCommand({ sessionId, commandId });
+    } catch (e) {
+      setCmdError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <div className="h-full overflow-y-auto [&::-webkit-scrollbar]:hidden">
+      {/* Command error */}
+      {cmdError && (
+        <div className="mx-3 mt-2 bg-red-900/40 border border-red-700 rounded px-3 py-1.5 text-xs text-red-300 flex items-center justify-between">
+          <span className="truncate">{cmdError}</span>
+          <button onClick={() => setCmdError(null)} className="ml-2 text-red-400 hover:text-red-200 shrink-0">
+            ×
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 p-3">
+        {/* Left column: HUD + Commands */}
+        <div className="flex flex-col gap-3">
+          <FlightHud roll={flight.roll} pitch={flight.pitch} alt={flight.alt} />
+
+          {/* Commands */}
+          <div className="bg-slate-800 p-3 rounded-lg border border-slate-700">
+            <h3 className="text-slate-400 font-semibold mb-3 text-xs tracking-wider">COMMAND</h3>
+            <div className="flex flex-col gap-2">
+              <button
+                onClick={() => handleCommand(flight.armed ? 'mavlink.disarm' : 'mavlink.arm')}
+                disabled={!isLive}
+                className={`py-3 rounded flex items-center justify-center gap-2 transition-all font-bold tracking-widest text-sm ${
+                  flight.armed
+                    ? 'bg-red-600 hover:bg-red-500 text-white disabled:bg-slate-700 disabled:text-slate-500'
+                    : 'bg-slate-700 hover:bg-slate-600 text-slate-300 disabled:bg-slate-700 disabled:text-slate-500'
+                }`}
+              >
+                <Power size={16} />
+                {flight.armed ? 'DISARM' : 'ARM'}
+              </button>
+              <button
+                onClick={() => handleCommand('mavlink.rtl')}
+                disabled={!isLive}
+                className="bg-slate-700 hover:bg-slate-600 py-3 rounded flex items-center justify-center gap-2 font-bold text-slate-300 text-sm disabled:bg-slate-700 disabled:text-slate-500"
+              >
+                <ShieldAlert size={16} />
+                RTL
+              </button>
+            </div>
+            <div className="mt-3 pt-2 border-t border-slate-700">
+              <div className="text-[9px] text-slate-500 mb-0.5">FLIGHT MODE</div>
+              <div className="text-lg font-mono font-bold text-cyan-400">{flight.flightMode}</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right column: Map + Status */}
+        <div className="flex flex-col gap-3">
+          {/* Map */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700 overflow-hidden" style={{ minHeight: 280 }}>
+            <MapContainer
+              center={center}
+              zoom={15}
+              style={{ height: 280, width: '100%', zIndex: 0 }}
+              zoomControl={false}
+            >
+              <FixMapCenter />
+              <TileLayer
+                url="http://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}"
+                attribution="&copy; Gaode"
+              />
+              <Marker position={center} />
+            </MapContainer>
+          </div>
+
+          {/* Status */}
+          <div className="bg-slate-800 p-3 rounded-lg border border-slate-700">
+            <h3 className="text-slate-400 font-semibold mb-3 text-xs tracking-wider">STATUS</h3>
+            <div className="flex items-center gap-4 font-mono text-sm">
+              <div className="flex items-center gap-1.5">
+                <Signal className={flight.gpsSats > 0 ? 'text-green-400' : 'text-slate-600'} size={16} />
+                <span className="text-slate-300">GPS {flight.gpsSats}</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Battery className={flight.battery > 30 ? 'text-green-400' : 'text-red-500'} size={16} />
+                <span className="text-slate-300">{flight.battery}%</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`w-2 h-2 rounded-full ${flight.armed ? 'bg-red-500 animate-pulse' : 'bg-slate-600'}`}
+                />
+                <span className="text-slate-400 text-xs">{flight.armed ? 'ARMED' : 'DISARMED'}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Connection status */}
+          <div className="bg-slate-800 p-2 rounded-lg border border-slate-700 text-xs text-slate-500 text-center">
+            {isLive ? (
+              <span className="text-emerald-500">Live</span>
+            ) : (
+              <span>Disconnected — controls disabled</span>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
