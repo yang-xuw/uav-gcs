@@ -49,6 +49,9 @@ interface CursorSeriesValue {
   unit?: string;
   value: number | null;
   color: string;
+  markerTop: number;
+  labelWidthCh: number;
+  valueWidthCh: number;
 }
 
 interface CursorInfo {
@@ -56,7 +59,13 @@ interface CursorInfo {
   top: number;
   containerWidth: number;
   x: number;
+  timeWidthCh: number;
   values: CursorSeriesValue[];
+}
+
+interface TooltipWidths {
+  time: number;
+  valuesByKey: Map<string, number>;
 }
 
 const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa'];
@@ -107,6 +116,115 @@ function fmtNumber(value: number | null): string {
     return value.toExponential(2);
   }
   return value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+function reservedNumberWidth(value: number): number {
+  const abs = Math.abs(value);
+  if (abs >= 1000 || (abs > 0 && abs < 0.01)) {
+    return (-abs).toExponential(2).length;
+  }
+
+  const integerDigits = abs >= 1 ? Math.floor(Math.log10(abs)) + 1 : 1;
+  return 1 + integerDigits + 1 + 3;
+}
+
+function computeTooltipWidths(
+  data: uPlot.AlignedData,
+  fields: PlotFieldOption[],
+): TooltipWidths {
+  const xs = data[0] as number[];
+  let time = 3;
+  for (const x of xs) {
+    if (Number.isFinite(x)) time = Math.max(time, reservedNumberWidth(x) + 3);
+  }
+
+  const valuesByKey = new Map<string, number>();
+  fields.forEach((field, fieldIndex) => {
+    const values = data[fieldIndex + 1] as (number | null)[];
+    let width = 1 + (field.unit?.length ?? 0);
+    for (const value of values) {
+      if (value != null && Number.isFinite(value)) {
+        width = Math.max(width, reservedNumberWidth(value) + (field.unit?.length ?? 0));
+      }
+    }
+    valuesByKey.set(field.channelKey, width);
+  });
+
+  return { time, valuesByKey };
+}
+
+function interpolateSeriesValue(
+  xs: number[],
+  ys: (number | null)[],
+  x: number,
+): number | null {
+  let low = 0;
+  let high = xs.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (xs[mid] < x) low = mid + 1;
+    else high = mid;
+  }
+
+  let left = low;
+  while (left >= 0 && (left >= xs.length || ys[left] == null || !Number.isFinite(ys[left]))) {
+    left -= 1;
+  }
+
+  let right = low;
+  while (right < xs.length && (ys[right] == null || !Number.isFinite(ys[right]))) {
+    right += 1;
+  }
+
+  if (right < xs.length && xs[right] === x) return ys[right];
+  if (left < 0 || right >= xs.length || x < xs[left] || x > xs[right]) return null;
+  if (left === right || xs[left] === xs[right]) return ys[left];
+
+  const leftValue = ys[left];
+  const rightValue = ys[right];
+  if (leftValue == null || rightValue == null) return null;
+
+  const ratio = (x - xs[left]) / (xs[right] - xs[left]);
+  return leftValue + (rightValue - leftValue) * ratio;
+}
+
+function computeYRange(
+  data: uPlot.AlignedData,
+  selectedKeys: string[],
+  hiddenKeys: Set<string>,
+  xMin: number,
+  xMax: number,
+): { min: number; max: number } {
+  const xs = data[0] as number[];
+  let min = Infinity;
+  let max = -Infinity;
+
+  for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
+    if (hiddenKeys.has(selectedKeys[seriesIndex - 1])) continue;
+
+    const ys = data[seriesIndex] as (number | null)[];
+    const edgeValues = [
+      interpolateSeriesValue(xs, ys, xMin),
+      interpolateSeriesValue(xs, ys, xMax),
+    ];
+    for (const value of edgeValues) {
+      if (value == null || !Number.isFinite(value)) continue;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+
+    for (let pointIndex = 0; pointIndex < xs.length; pointIndex += 1) {
+      if (xs[pointIndex] < xMin || xs[pointIndex] > xMax) continue;
+      const value = ys[pointIndex];
+      if (value == null || Number.isNaN(value)) continue;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+  }
+
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: -1, max: 1 };
+  const pad = (max - min) * 0.1 || 1;
+  return { min: min - pad, max: max + pad };
 }
 
 function emptyAlignedData(seriesCount: number): uPlot.AlignedData {
@@ -202,30 +320,7 @@ function autoScaleY(
   xMin: number,
   xMax: number,
 ) {
-  const xs = data[0] as number[];
-  let min = Infinity;
-  let max = -Infinity;
-
-  for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
-    if (hiddenKeys.has(selectedKeys[seriesIndex - 1])) continue;
-
-    const ys = data[seriesIndex] as (number | null)[];
-    for (let pointIndex = 0; pointIndex < xs.length; pointIndex += 1) {
-      if (xs[pointIndex] < xMin || xs[pointIndex] > xMax) continue;
-      const value = ys[pointIndex];
-      if (value == null || Number.isNaN(value)) continue;
-      min = Math.min(min, value);
-      max = Math.max(max, value);
-    }
-  }
-
-  if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    plot.setScale('y', { min: -1, max: 1 });
-    return;
-  }
-
-  const pad = (max - min) * 0.1 || 1;
-  plot.setScale('y', { min: min - pad, max: max + pad });
+  plot.setScale('y', computeYRange(data, selectedKeys, hiddenKeys, xMin, xMax));
 }
 
 function hasDataSamples(data: uPlot.AlignedData | null): boolean {
@@ -255,6 +350,7 @@ export default function PlotChartPanel({
   const plotHostRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<uPlot | null>(null);
   const dataRef = useRef<uPlot.AlignedData | null>(null);
+  const tooltipWidthsRef = useRef<TooltipWidths>({ time: 3, valuesByKey: new Map() });
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const interactionsCleanupRef = useRef<(() => void) | null>(null);
 
@@ -387,40 +483,70 @@ export default function PlotChartPanel({
       if (!mouseInsideRef.current) return;
 
       const data = dataRef.current;
-      const idx = plot.cursor.idx;
-
-      if (!data || idx == null || idx < 0) return;
+      const cursorLeft = plot.cursor.left;
+      if (
+        !data ||
+        cursorLeft == null ||
+        cursorLeft < 0 ||
+        cursorLeft > plot.over.clientWidth
+      ) {
+        setCursorInfo(null);
+        return;
+      }
 
       const xs = data[0] as number[];
-      if (idx >= xs.length) return;
+      const x = plot.posToVal(cursorLeft, 'x');
+      const overRect = plot.over.getBoundingClientRect();
+      const wrapper = wrapperRef.current;
+      const wrapperRect = wrapper?.getBoundingClientRect();
+      const overOffsetLeft = overRect.left - (wrapperRect?.left ?? 0);
+      const overOffsetTop = overRect.top - (wrapperRect?.top ?? 0);
 
       const options = selectedFieldOptionsRef.current;
       const values: CursorSeriesValue[] = [];
       options.forEach((field, seriesIndex) => {
         if (hiddenKeysRef.current.has(field.channelKey)) return;
+
+        const value = interpolateSeriesValue(
+          xs,
+          data[seriesIndex + 1] as (number | null)[],
+          x,
+        );
+        if (value == null) return;
+
+        const markerTop = plot.valToPos(value, 'y');
+        if (
+          !Number.isFinite(markerTop) ||
+          markerTop < 0 ||
+          markerTop > plot.over.clientHeight
+        ) {
+          return;
+        }
+
         values.push({
           key: field.channelKey,
           label: field.displayName,
           unit: field.unit,
           color: SERIES_COLORS[seriesIndex % SERIES_COLORS.length],
-          value: ((data[seriesIndex + 1] as (number | null)[])[idx] ?? null),
+          value,
+          markerTop: overOffsetTop + markerTop,
+          labelWidthCh: clamp(Array.from(field.displayName).length + 1, 4, 24),
+          valueWidthCh: tooltipWidthsRef.current.valuesByKey.get(field.channelKey) ?? 6,
         });
       });
 
-      const overRect = plot.over.getBoundingClientRect();
-      const wrapper = wrapperRef.current;
-      const wrapperRect = wrapper?.getBoundingClientRect();
+      if (values.length === 0) {
+        setCursorInfo(null);
+        return;
+      }
+
       setCursorInfo({
-        left:
-          overRect.left -
-          (wrapperRect?.left ?? 0) +
-          (plot.cursor.left ?? plot.valToPos(xs[idx], 'x')),
+        left: overOffsetLeft + cursorLeft,
         top:
-          overRect.top -
-          (wrapperRect?.top ?? 0) +
-          (plot.cursor.top ?? plot.over.clientHeight / 2),
+          overOffsetTop + (plot.cursor.top ?? plot.over.clientHeight / 2),
         containerWidth: wrapper?.clientWidth ?? overRect.right,
-        x: xs[idx],
+        x,
+        timeWidthCh: tooltipWidthsRef.current.time,
         values,
       });
     },
@@ -711,6 +837,7 @@ export default function PlotChartPanel({
     );
     const initialData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
     dataRef.current = initialData;
+    tooltipWidthsRef.current = computeTooltipWidths(initialData, selectedFieldOptions);
 
     const width = Math.max(
       360,
@@ -929,6 +1056,7 @@ export default function PlotChartPanel({
     const nextData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
 
     dataRef.current = nextData;
+    tooltipWidthsRef.current = computeTooltipWidths(nextData, selectedFieldOptions);
     plot.setData(nextData, false);
 
     const xs = nextData[0] as number[];
@@ -1030,6 +1158,7 @@ export default function PlotChartPanel({
     const nextData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
 
     dataRef.current = nextData;
+    tooltipWidthsRef.current = computeTooltipWidths(nextData, selectedFieldOptions);
     plot.setData(nextData, false);
 
     const xs = nextData[0] as number[];
@@ -1101,13 +1230,23 @@ export default function PlotChartPanel({
       ? computeFullWindow(xs)
       : computeFollowWindow(xs);
 
+    skipNextAutoScaleRef.current = false;
     plot.setScale('x', nextWindow);
     viewRef.current.x = nextWindow;
-    if (config.yMode === 'auto') {
-      applyYScaleForCurrentWindow(plot);
-    } else if (config.fixedYRange) {
-      fixedYRangeRef.current = config.fixedYRange;
-      plot.setScale('y', config.fixedYRange);
+
+    const nextYRange = computeYRange(
+      data,
+      selectedKeysRef.current,
+      hiddenKeysRef.current,
+      nextWindow.min,
+      nextWindow.max,
+    );
+    plot.setScale('y', nextYRange);
+    viewRef.current.y = nextYRange;
+
+    if (config.yMode === 'fixed') {
+      fixedYRangeRef.current = nextYRange;
+      onConfigChange({ ...config, fixedYRange: nextYRange });
     }
     updateCursorOverlay(plot);
   };
@@ -1222,7 +1361,7 @@ export default function PlotChartPanel({
                     key={field.channelKey}
                     type="button"
                     onClick={() => toggleField(field.channelKey)}
-                    className={`rounded px-2 py-1 text-[10px] transition-colors ${
+                    className={`inline-flex h-7 items-center rounded px-2 text-[10px] transition-colors ${
                       checked
                         ? 'bg-cyan-900/50 text-cyan-200'
                         : 'bg-slate-800 text-slate-400 hover:text-slate-200'
@@ -1338,19 +1477,38 @@ export default function PlotChartPanel({
           </div>
         )}
 
-        {cursorInfo && cursorInfo.values.length > 0 && (
+        {cursorInfo?.values.map((entry) => (
+          <span
+            key={`cursor-marker-${entry.key}`}
+            className="pointer-events-none absolute z-20 h-2 w-2 rounded-full"
+            style={{
+              left: cursorInfo.left,
+              top: entry.markerTop,
+              backgroundColor: entry.color,
+              transform: 'translate(-50%, -50%)',
+            }}
+          />
+        ))}
+
+        {cursorInfo && (
           <div
             ref={tooltipRef}
             className="pointer-events-none absolute z-10 box-border flex w-max items-center gap-3 overflow-hidden whitespace-nowrap rounded border border-slate-600 bg-slate-900/95 px-2 py-1 font-mono text-[10px] shadow-lg"
             style={{ left: tooltipLeft, top: tooltipTop, maxWidth: tooltipMaxWidth }}
           >
-            <span className="w-24 shrink-0 overflow-hidden text-right text-slate-400 tabular-nums">
+            <span
+              className="shrink-0 overflow-hidden text-right text-slate-400 tabular-nums"
+              style={{ width: `${cursorInfo.timeWidthCh}ch` }}
+            >
               t={fmtNumber(cursorInfo.x)}s
             </span>
             {cursorInfo.values.map((entry) => (
               <span
                 key={entry.key}
-                className="grid w-44 shrink-0 grid-cols-[0.75rem_minmax(0,1fr)_5.5rem] items-center gap-1 text-slate-300"
+                className="grid shrink-0 items-center gap-1 text-slate-300"
+                style={{
+                  gridTemplateColumns: `0.75rem ${entry.labelWidthCh}ch ${entry.valueWidthCh}ch`,
+                }}
               >
                 <span
                   className="inline-block h-0.5 w-3 shrink-0 rounded"

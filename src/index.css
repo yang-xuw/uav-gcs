@@ -114,7 +114,8 @@ code {
   background: var(--code-bg);
 }
 
-/* uPlot drag select: transparent so only scale pan is visible */
+/* Keep the drag selection visible against the chart's dark grid. */
 .uplot-dark .u-select {
-  background: rgba(255, 255, 255, 0.03) !important;
+  background: rgba(14, 165, 233, 0.2) !important;
+  border: 1px solid rgba(56, 189, 248, 0.95);
 }
