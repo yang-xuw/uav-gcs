@@ -173,12 +173,11 @@ export default function PlotChartPanel({
     onConfigChange({ ...config, selectedChannelKeys: next });
   };
 
-  // Signal that changes when real samples appear or disappear for
-  // the currently selected channels.  Used by the creation effect to
-  // detect 0→N and N→0 transitions.
-  const totalSamples = config.selectedChannelKeys.reduce(
-    (sum, k) => sum + (sampleMap[k]?.length ?? 0),
-    0,
+  // Boolean that only flips on the 0↔N boundary.  Used by the creation
+  // effect to detect empty→non-empty and non-empty→empty transitions
+  // without re-triggering on every new sample (1→2→3…).
+  const hasSamples = config.selectedChannelKeys.some(
+    (k) => (sampleMap[k]?.length ?? 0) > 0,
   );
 
   // Build/render uPlot.
@@ -315,7 +314,7 @@ export default function PlotChartPanel({
     }
 
     return () => { /* plot destroyed above or by next effect */ };
-  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, timelineMode, sessionId, totalSamples]);
+  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, timelineMode, sessionId, hasSamples]);
 
   // Live update: push new samples when not paused.
   useEffect(() => {
