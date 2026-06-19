@@ -29,6 +29,7 @@ function defaultConfig(): PlotChartConfig {
     dragMode: 'pan',
     yMode: 'auto',
     fixedYRange: null,
+    decimalPlaces: 3,
   };
 }
 

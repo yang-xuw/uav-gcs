@@ -30,6 +30,7 @@ export interface PlotChartConfig {
   dragMode: DragMode;
   yMode: YMode;
   fixedYRange: { min: number; max: number } | null;
+  decimalPlaces: number;
 }
 
 interface Props {
@@ -76,6 +77,8 @@ const MIN_X_SPAN_S = 0.05;
 const MIN_Y_SPAN = 1e-6;
 const Y_AXIS_SIZE = 56;
 const OVERLAY_GAP = 8;
+const DEFAULT_DECIMAL_PLACES = 3;
+const MAX_DECIMAL_PLACES = 9;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -86,57 +89,76 @@ function toRelSec(tsMs: number, startedAtMs: number, mode: TimelineMode): number
   return (tsMs - startedAtMs) / 1000;
 }
 
-function getTickDecimals(step: number) {
-  if (!Number.isFinite(step) || step <= 0) return 0;
+function normalizeDecimalPlaces(value: number | undefined): number {
+  if (!Number.isFinite(value)) return DEFAULT_DECIMAL_PLACES;
+  return clamp(Math.trunc(value ?? DEFAULT_DECIMAL_PLACES), 0, MAX_DECIMAL_PLACES);
+}
 
-  let scaled = step;
-  let decimals = 0;
+function toPlainDecimal(value: number): string {
+  const text = String(value);
+  if (!/[eE]/.test(text)) return text;
 
-  while (decimals < 6 && Math.abs(Math.round(scaled) - scaled) > 1e-9) {
-    scaled *= 10;
-    decimals += 1;
+  const [coefficient, exponentText] = text.toLowerCase().split('e');
+  const exponent = Number(exponentText);
+  const negative = coefficient.startsWith('-');
+  const unsigned = negative ? coefficient.slice(1) : coefficient;
+  const [integerPart, fractionPart = ''] = unsigned.split('.');
+  const digits = `${integerPart}${fractionPart}`;
+  const decimalIndex = integerPart.length + exponent;
+
+  let expanded: string;
+  if (decimalIndex <= 0) {
+    expanded = `0.${'0'.repeat(-decimalIndex)}${digits}`;
+  } else if (decimalIndex >= digits.length) {
+    expanded = `${digits}${'0'.repeat(decimalIndex - digits.length)}`;
+  } else {
+    expanded = `${digits.slice(0, decimalIndex)}.${digits.slice(decimalIndex)}`;
   }
 
-  return decimals;
+  return negative ? `-${expanded}` : expanded;
 }
 
-function formatAxisTick(value: number, step: number, suffix = '') {
-  const decimals = getTickDecimals(step);
-  const text = value.toFixed(decimals);
-  const normalized = Math.abs(Number(text)) < 1e-9 ? '0' : text;
-  const compact = normalized.includes('.')
-    ? normalized.replace(/0+$/, '').replace(/\.$/, '')
-    : normalized;
-  return `${compact}${suffix}`;
+function formatFixedNumber(value: number, decimalPlaces: number): string {
+  const places = normalizeDecimalPlaces(decimalPlaces);
+  let text: string;
+
+  if (Math.abs(value) < 1e21) {
+    text = value.toFixed(places);
+  } else {
+    const [integerPart, fractionPart = ''] = toPlainDecimal(value).split('.');
+    text = places === 0
+      ? integerPart
+      : `${integerPart}.${fractionPart.padEnd(places, '0').slice(0, places)}`;
+  }
+
+  if (Number(text) !== 0) return text;
+  return places === 0 ? '0' : `0.${'0'.repeat(places)}`;
 }
 
-function fmtNumber(value: number | null): string {
+function formatAxisTick(value: number, decimalPlaces: number, suffix = '') {
+  return `${formatFixedNumber(value, decimalPlaces)}${suffix}`;
+}
+
+function fmtNumber(value: number | null, decimalPlaces: number): string {
   if (value == null || !Number.isFinite(value)) return '—';
-  const abs = Math.abs(value);
-  if (abs >= 1000 || (abs > 0 && abs < 0.01)) {
-    return value.toExponential(2);
-  }
-  return value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+  return formatFixedNumber(value, decimalPlaces);
 }
 
-function reservedNumberWidth(value: number): number {
-  const abs = Math.abs(value);
-  if (abs >= 1000 || (abs > 0 && abs < 0.01)) {
-    return (-abs).toExponential(2).length;
-  }
-
-  const integerDigits = abs >= 1 ? Math.floor(Math.log10(abs)) + 1 : 1;
-  return 1 + integerDigits + 1 + 3;
+function reservedNumberWidth(value: number, decimalPlaces: number): number {
+  return 1 + formatFixedNumber(Math.abs(value), decimalPlaces).length;
 }
 
 function computeTooltipWidths(
   data: uPlot.AlignedData,
   fields: PlotFieldOption[],
+  decimalPlaces: number,
 ): TooltipWidths {
   const xs = data[0] as number[];
   let time = 3;
   for (const x of xs) {
-    if (Number.isFinite(x)) time = Math.max(time, reservedNumberWidth(x) + 3);
+    if (Number.isFinite(x)) {
+      time = Math.max(time, reservedNumberWidth(x, decimalPlaces) + 3);
+    }
   }
 
   const valuesByKey = new Map<string, number>();
@@ -145,7 +167,10 @@ function computeTooltipWidths(
     let width = 1 + (field.unit?.length ?? 0);
     for (const value of values) {
       if (value != null && Number.isFinite(value)) {
-        width = Math.max(width, reservedNumberWidth(value) + (field.unit?.length ?? 0));
+        width = Math.max(
+          width,
+          reservedNumberWidth(value, decimalPlaces) + (field.unit?.length ?? 0),
+        );
       }
     }
     valuesByKey.set(field.channelKey, width);
@@ -382,6 +407,8 @@ export default function PlotChartPanel({
   const dragModeRef = useRef(config.dragMode);
   const yModeRef = useRef(config.yMode);
   const fixedYRangeRef = useRef(config.fixedYRange);
+  const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
+  const decimalPlacesRef = useRef(decimalPlaces);
   const selectedKeysRef = useRef<string[]>([]);
   const hiddenKeysRef = useRef<Set<string>>(new Set());
   const mouseInsideRef = useRef(false);
@@ -565,6 +592,8 @@ export default function PlotChartPanel({
 
       const options = selectedFieldOptionsRef.current;
       const values: CursorSeriesValue[] = [];
+      let nearestPointX = x;
+      let nearestPointDistance = Infinity;
       options.forEach((field, seriesIndex) => {
         if (hiddenKeysRef.current.has(field.channelKey)) return;
 
@@ -588,6 +617,12 @@ export default function PlotChartPanel({
           return;
         }
 
+        const pointDistance = Math.abs(point.x - x);
+        if (pointDistance < nearestPointDistance) {
+          nearestPointX = point.x;
+          nearestPointDistance = pointDistance;
+        }
+
         values.push({
           key: field.channelKey,
           label: field.displayName,
@@ -596,7 +631,7 @@ export default function PlotChartPanel({
           value: point.value,
           markerLeft: overOffsetLeft + markerLeft,
           markerTop: overOffsetTop + markerTop,
-          labelWidthCh: clamp(Array.from(field.displayName).length + 1, 4, 24),
+          labelWidthCh: Math.max(4, Array.from(field.displayName).length + 1),
           valueWidthCh: tooltipWidthsRef.current.valuesByKey.get(field.channelKey) ?? 6,
         });
       });
@@ -611,7 +646,7 @@ export default function PlotChartPanel({
         top:
           overOffsetTop + (plot.cursor.top ?? plot.over.clientHeight / 2),
         containerWidth: wrapper?.clientWidth ?? overRect.right,
-        x,
+        x: nearestPointX,
         timeWidthCh: tooltipWidthsRef.current.time,
         values,
       });
@@ -891,7 +926,11 @@ export default function PlotChartPanel({
     );
     const initialData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
     dataRef.current = initialData;
-    tooltipWidthsRef.current = computeTooltipWidths(initialData, selectedFieldOptions);
+    tooltipWidthsRef.current = computeTooltipWidths(
+      initialData,
+      selectedFieldOptions,
+      decimalPlacesRef.current,
+    );
 
     const width = Math.max(
       360,
@@ -988,18 +1027,27 @@ export default function PlotChartPanel({
           size: 28,
           gap: 4,
           space: 72,
-          values: (_plot, ticks, _axisIdx, _space, incr) =>
-            ticks.map((value) => formatAxisTick(value, incr, 's')),
+          values: (_plot, ticks) =>
+            ticks.map((value) => formatAxisTick(value, decimalPlacesRef.current, 's')),
         },
         {
           stroke: '#475569',
           grid: { stroke: '#1e293b', width: 1 },
           ticks: { stroke: '#475569', width: 1, size: 4 },
           font: '10px monospace',
-          size: Y_AXIS_SIZE,
+          size: (_plot, values) => {
+            const labels: unknown[] = Array.isArray(values) ? values : [];
+            const longestLabel = labels.reduce<number>((maxLength, value) => {
+              const label = typeof value === 'string' ? value : String(value ?? '');
+              return Math.max(maxLength, Array.from(label).length);
+            }, 0);
+            const nextSize = Math.max(Y_AXIS_SIZE, Math.ceil(longestLabel * 6.1 + 16));
+            wrapperRef.current?.style.setProperty('--plot-y-axis-size', `${nextSize}px`);
+            return nextSize;
+          },
           gap: 4,
-          values: (_plot, ticks, _axisIdx, _space, incr) =>
-            ticks.map((value) => formatAxisTick(value, incr)),
+          values: (_plot, ticks) =>
+            ticks.map((value) => formatAxisTick(value, decimalPlacesRef.current)),
         },
       ],
       scales: {
@@ -1105,7 +1153,11 @@ export default function PlotChartPanel({
     const nextData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
 
     dataRef.current = nextData;
-    tooltipWidthsRef.current = computeTooltipWidths(nextData, selectedFieldOptions);
+    tooltipWidthsRef.current = computeTooltipWidths(
+      nextData,
+      selectedFieldOptions,
+      decimalPlacesRef.current,
+    );
     plot.setData(nextData, false);
 
     const xs = nextData[0] as number[];
@@ -1169,6 +1221,22 @@ export default function PlotChartPanel({
     applySeriesVisibility(plot);
   }, [applySeriesVisibility, hiddenKeySignature]);
 
+  // Number presentation precision
+  useEffect(() => {
+    decimalPlacesRef.current = decimalPlaces;
+    const plot = plotRef.current;
+    const data = dataRef.current;
+    if (!plot || !data) return;
+
+    tooltipWidthsRef.current = computeTooltipWidths(
+      data,
+      selectedFieldOptionsRef.current,
+      decimalPlaces,
+    );
+    plot.redraw(true, true);
+    updateCursorOverlay(plot);
+  }, [decimalPlaces, updateCursorOverlay]);
+
   // ResizeObserver for container width
   useEffect(() => {
     const wrapper = wrapperRef.current;
@@ -1215,7 +1283,11 @@ export default function PlotChartPanel({
     const nextData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
 
     dataRef.current = nextData;
-    tooltipWidthsRef.current = computeTooltipWidths(nextData, selectedFieldOptions);
+    tooltipWidthsRef.current = computeTooltipWidths(
+      nextData,
+      selectedFieldOptions,
+      decimalPlacesRef.current,
+    );
     plot.setData(nextData, false);
 
     const xs = nextData[0] as number[];
@@ -1303,6 +1375,13 @@ export default function PlotChartPanel({
     onConfigChange({
       ...config,
       selectedMessageName: messageName,
+    });
+  };
+
+  const handleDecimalPlacesChange = (value: string) => {
+    onConfigChange({
+      ...config,
+      decimalPlaces: normalizeDecimalPlaces(Number(value)),
     });
   };
 
@@ -1455,6 +1534,21 @@ export default function PlotChartPanel({
         >
           {config.yMode === 'auto' ? 'Auto' : 'Fix'}
         </button>
+        <label
+          className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
+          title="Displayed decimal places"
+        >
+          <span>Dec</span>
+          <input
+            type="number"
+            min={0}
+            max={MAX_DECIMAL_PLACES}
+            step={1}
+            value={decimalPlaces}
+            onChange={(event) => handleDecimalPlacesChange(event.target.value)}
+            className="h-5 w-9 rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none"
+          />
+        </label>
         <button
           type="button"
           onClick={togglePause}
@@ -1485,7 +1579,9 @@ export default function PlotChartPanel({
         {selectedFieldOptions.length > 0 && (
           <div
             className="absolute top-2 z-10 flex max-w-[72%] flex-wrap gap-x-3 gap-y-1 rounded bg-slate-950/80 px-2 py-1 backdrop-blur-sm"
-            style={{ left: Y_AXIS_SIZE + OVERLAY_GAP }}
+            style={{
+              left: `calc(var(--plot-y-axis-size, ${Y_AXIS_SIZE}px) + ${OVERLAY_GAP}px)`,
+            }}
           >
             {selectedFieldOptions.map((field, index) => {
               const hidden = hiddenKeySet.has(field.channelKey);
@@ -1540,14 +1636,14 @@ export default function PlotChartPanel({
         {cursorInfo && (
           <div
             ref={tooltipRef}
-            className="pointer-events-none absolute z-10 box-border flex w-max items-center gap-3 overflow-hidden whitespace-nowrap rounded border border-slate-600 bg-slate-900/95 px-2 py-1 font-mono text-[10px] shadow-lg"
+            className="pointer-events-none absolute z-10 box-border flex w-max flex-wrap items-center gap-3 whitespace-nowrap rounded border border-slate-600 bg-slate-900/95 px-2 py-1 font-mono text-[10px] shadow-lg"
             style={{ left: tooltipLeft, top: tooltipTop, maxWidth: tooltipMaxWidth }}
           >
             <span
-              className="shrink-0 overflow-hidden text-right text-slate-400 tabular-nums"
+              className="shrink-0 text-right text-slate-400 tabular-nums"
               style={{ width: `${cursorInfo.timeWidthCh}ch` }}
             >
-              t={fmtNumber(cursorInfo.x)}s
+              t={fmtNumber(cursorInfo.x, decimalPlaces)}s
             </span>
             {cursorInfo.values.map((entry) => (
               <span
@@ -1561,9 +1657,9 @@ export default function PlotChartPanel({
                   className="inline-block h-0.5 w-3 shrink-0 rounded"
                   style={{ backgroundColor: entry.color }}
                 />
-                <span className="truncate">{entry.label}=</span>
-                <span className="overflow-hidden text-right tabular-nums">
-                  {fmtNumber(entry.value)}{entry.unit ?? ''}
+                <span>{entry.label}=</span>
+                <span className="text-right tabular-nums">
+                  {fmtNumber(entry.value, decimalPlaces)}{entry.unit ?? ''}
                 </span>
               </span>
             ))}

@@ -13,7 +13,7 @@ Working features:
 - MAVLink protocol panel (flight HUD, map, arm/disarm/RTL, status)
 - Raw byte RX/TX console
 - Generic decoded message viewer (grouped by messageKey, rates, payload)
-- Generic real-time plot (uPlot): multi-chart, field selection, pause, pan/zoom, per-chart buffer
+- Generic real-time plot (uPlot): multi-chart, message/field selection, live follow, Auto/Fix Y scaling, pause, pan/zoom, nearest-sample cursor, configurable precision
 - Local HLOG file open with complete/partial classification
 - MAVLink remote SD-log browser: catalog refresh, offset-based download, retry, open-as-HLOG
 - PX4 bootloader firmware flash with auto-detection and progress
@@ -147,6 +147,36 @@ Single-mode workspace shell (no legacy toggle).
 **Dialogs:**
 - SessionCreateDialog: create or edit session config
 - BootloaderDialog: PX4 firmware flash workflow
+
+## Plot Panel
+
+### Components and data flow
+
+- `PlotPanel.tsx` builds message and field options from channel descriptors and the current session sample map. Field order follows descriptor/sample discovery order; fields are not alphabetically re-sorted.
+- Each chart owns a `PlotChartConfig`: selected message and channels, height, pause state, drag mode, Y mode/range, and displayed decimal places.
+- New charts default to a 240px height, live plotting, pan mode, Auto Y mode, and 3 decimal places.
+- `PlotChartPanel.tsx` aligns selected channel samples by timestamp and renders them with a dedicated uPlot instance.
+- Plot width follows the current container through `ResizeObserver`, including window maximize/fullscreen changes and chart-instance recreation.
+
+### Live plotting and scales
+
+- The pause button is the only control that stops data updates. While running, the X window always follows the latest sample.
+- Live X zoom changes the visible time span but remains anchored to the latest sample. X panning is available only while paused, which prevents a live drag from fighting the follow window and flickering.
+- Auto Y mode recalculates the Y range from visible, non-hidden series in the current X window. Interpolated values at the X-window edges are included in the range calculation.
+- Switching from Auto to Fix captures the currently visible Y range. Fix mode permits independent Y pan, wheel zoom, and box zoom while data continues to arrive.
+- Reset View restores the full paused X range or the default live-follow window, then recalculates Y from the visible curve data in both Auto and Fix modes.
+- Adding or removing a field preserves the current chart view instead of resetting the axes.
+- The Y-axis width is calculated from the longest rendered tick label. The in-chart legend follows the resulting axis width so large values are not clipped or covered.
+
+### Cursor and number presentation
+
+- Cursor overlays are shown only while the pointer is inside the plotting area.
+- For each visible series, the cursor selects the real sample with the smallest horizontal distance to the vertical crosshair. Selection is disabled when the cursor X lies outside that series' first and last valid sample.
+- A small filled marker is drawn at each selected sample's actual X/Y position. The tooltip time is the timestamp of the displayed marker closest to the crosshair, not the crosshair's interpolated time.
+- The tooltip is aligned to the pointer height and placed 24px to its right. It mirrors to the left when its right edge would exceed the chart.
+- Tooltip field names are not truncated. Entries wrap instead of being clipped when the combined content is wider than the available chart area.
+- The per-chart `Dec` input controls displayed precision from 0 to 9 decimal places; the default is 3. Tooltip values and both axes use fixed-point decimal formatting and never switch to scientific notation.
+- Tooltip value columns reserve a sign position and are sized from the current data, preventing positive/negative changes at the same magnitude from shifting adjacent elements.
 
 ## Session Architecture
 
