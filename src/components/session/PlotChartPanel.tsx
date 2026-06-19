@@ -49,6 +49,7 @@ interface CursorSeriesValue {
   unit?: string;
   value: number | null;
   color: string;
+  markerLeft: number;
   markerTop: number;
   labelWidthCh: number;
   valueWidthCh: number;
@@ -166,19 +167,20 @@ function interpolateSeriesValue(
     else high = mid;
   }
 
-  let left = low;
-  while (left >= 0 && (left >= xs.length || ys[left] == null || !Number.isFinite(ys[left]))) {
-    left -= 1;
-  }
-
   let right = low;
   while (right < xs.length && (ys[right] == null || !Number.isFinite(ys[right]))) {
     right += 1;
   }
 
   if (right < xs.length && xs[right] === x) return ys[right];
+
+  let left = Math.min(low - 1, xs.length - 1);
+  while (left >= 0 && (ys[left] == null || !Number.isFinite(ys[left]))) {
+    left -= 1;
+  }
+
   if (left < 0 || right >= xs.length || x < xs[left] || x > xs[right]) return null;
-  if (left === right || xs[left] === xs[right]) return ys[left];
+  if (xs[left] === xs[right]) return ys[left];
 
   const leftValue = ys[left];
   const rightValue = ys[right];
@@ -186,6 +188,39 @@ function interpolateSeriesValue(
 
   const ratio = (x - xs[left]) / (xs[right] - xs[left]);
   return leftValue + (rightValue - leftValue) * ratio;
+}
+
+function findNearestSeriesPoint(
+  xs: number[],
+  ys: (number | null)[],
+  x: number,
+): { x: number; value: number } | null {
+  let low = 0;
+  let high = xs.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (xs[mid] < x) low = mid + 1;
+    else high = mid;
+  }
+
+  let right = low;
+  while (right < xs.length && (ys[right] == null || !Number.isFinite(ys[right]))) {
+    right += 1;
+  }
+
+  let left = Math.min(low, xs.length - 1);
+  if (left >= 0 && xs[left] > x) left -= 1;
+  while (left >= 0 && (ys[left] == null || !Number.isFinite(ys[left]))) {
+    left -= 1;
+  }
+
+  if (left < 0 || right >= xs.length) return null;
+
+  const pointIndex = x - xs[left] <= xs[right] - x ? left : right;
+  const value = ys[pointIndex];
+  if (value == null || !Number.isFinite(value)) return null;
+
+  return { x: xs[pointIndex], value };
 }
 
 function computeYRange(
@@ -312,17 +347,6 @@ function zoomRange(
   return { min: nextMin, max: nextMax };
 }
 
-function autoScaleY(
-  plot: uPlot,
-  data: uPlot.AlignedData,
-  selectedKeys: string[],
-  hiddenKeys: Set<string>,
-  xMin: number,
-  xMax: number,
-) {
-  plot.setScale('y', computeYRange(data, selectedKeys, hiddenKeys, xMin, xMax));
-}
-
 function hasDataSamples(data: uPlot.AlignedData | null): boolean {
   if (!data || data.length < 2) return false;
 
@@ -361,7 +385,6 @@ export default function PlotChartPanel({
   const selectedKeysRef = useRef<string[]>([]);
   const hiddenKeysRef = useRef<Set<string>>(new Set());
   const mouseInsideRef = useRef(false);
-  const skipNextAutoScaleRef = useRef(false);
   const viewRef = useRef<{
     x: { min: number; max: number } | null;
     y: { min: number; max: number } | null;
@@ -463,20 +486,58 @@ export default function PlotChartPanel({
     const xScale = plot.scales.x;
     if (xScale.min == null || xScale.max == null) return;
 
-    autoScaleY(
-      plot,
+    const nextRange = computeYRange(
       data,
       selectedKeysRef.current,
       hiddenKeysRef.current,
       xScale.min,
       xScale.max,
     );
-
-    const yScale = plot.scales.y;
-    if (yScale.min != null && yScale.max != null) {
-      viewRef.current.y = { min: yScale.min, max: yScale.max };
-    }
+    plot.batch(() => plot.setScale('y', nextRange));
+    viewRef.current.y = nextRange;
   }, []);
+
+  const commitScaleRanges = useCallback(
+    (
+      plot: uPlot,
+      nextX: { min: number; max: number } | null,
+      nextY: { min: number; max: number } | null,
+    ) => {
+      if (!nextX && !nextY) return;
+
+      plot.batch(() => {
+        if (nextX) plot.setScale('x', nextX);
+        if (nextY) plot.setScale('y', nextY);
+      });
+
+      if (nextX) viewRef.current.x = { ...nextX };
+      if (nextY) viewRef.current.y = { ...nextY };
+    },
+    [],
+  );
+
+  const applyScaleRanges = useCallback(
+    (
+      plot: uPlot,
+      nextX: { min: number; max: number } | null,
+      nextFixedY: { min: number; max: number } | null = null,
+    ) => {
+      const data = dataRef.current;
+      const nextY =
+        nextX && yModeRef.current === 'auto' && data
+          ? computeYRange(
+              data,
+              selectedKeysRef.current,
+              hiddenKeysRef.current,
+              nextX.min,
+              nextX.max,
+            )
+          : nextFixedY;
+
+      commitScaleRanges(plot, nextX, nextY);
+    },
+    [commitScaleRanges],
+  );
 
   const updateCursorOverlay = useCallback(
     (plot: uPlot) => {
@@ -507,16 +568,20 @@ export default function PlotChartPanel({
       options.forEach((field, seriesIndex) => {
         if (hiddenKeysRef.current.has(field.channelKey)) return;
 
-        const value = interpolateSeriesValue(
+        const point = findNearestSeriesPoint(
           xs,
           data[seriesIndex + 1] as (number | null)[],
           x,
         );
-        if (value == null) return;
+        if (!point) return;
 
-        const markerTop = plot.valToPos(value, 'y');
+        const markerLeft = plot.valToPos(point.x, 'x');
+        const markerTop = plot.valToPos(point.value, 'y');
         if (
+          !Number.isFinite(markerLeft) ||
           !Number.isFinite(markerTop) ||
+          markerLeft < 0 ||
+          markerLeft > plot.over.clientWidth ||
           markerTop < 0 ||
           markerTop > plot.over.clientHeight
         ) {
@@ -528,7 +593,8 @@ export default function PlotChartPanel({
           label: field.displayName,
           unit: field.unit,
           color: SERIES_COLORS[seriesIndex % SERIES_COLORS.length],
-          value,
+          value: point.value,
+          markerLeft: overOffsetLeft + markerLeft,
           markerTop: overOffsetTop + markerTop,
           labelWidthCh: clamp(Array.from(field.displayName).length + 1, 4, 24),
           valueWidthCh: tooltipWidthsRef.current.valuesByKey.get(field.channelKey) ?? 6,
@@ -597,12 +663,12 @@ export default function PlotChartPanel({
       if (yModeRef.current === 'auto') {
         applyYScaleForCurrentWindow(plot);
       } else if (fixedYRangeRef.current) {
-        plot.setScale('y', fixedYRangeRef.current);
+        commitScaleRanges(plot, null, fixedYRangeRef.current);
         viewRef.current.y = { ...fixedYRangeRef.current };
       }
       updateCursorOverlay(plot);
     },
-    [applyYScaleForCurrentWindow, updateCursorOverlay],
+    [applyYScaleForCurrentWindow, commitScaleRanges, updateCursorOverlay],
   );
 
   const attachInteractions = useCallback(
@@ -666,28 +732,18 @@ export default function PlotChartPanel({
         }
 
         if (inXAxisRegion && nextX) {
-          plot.setScale('x', nextX);
-          viewRef.current.x = nextX;
+          applyScaleRanges(plot, nextX);
           updateCursorOverlay(plot);
           return;
         }
 
         if (inYAxisRegion && nextY) {
-          plot.setScale('y', nextY);
-          viewRef.current.y = nextY;
+          applyScaleRanges(plot, null, nextY);
           updateCursorOverlay(plot);
           return;
         }
 
-        if (nextX) {
-          plot.setScale('x', nextX);
-          viewRef.current.x = nextX;
-        }
-
-        if (nextY) {
-          plot.setScale('y', nextY);
-          viewRef.current.y = nextY;
-        }
+        applyScaleRanges(plot, nextX, nextY);
 
         updateCursorOverlay(plot);
       };
@@ -718,12 +774,13 @@ export default function PlotChartPanel({
         lastClientX = event.clientX;
         lastClientY = event.clientY;
 
+        let nextX: { min: number; max: number } | null = null;
+        let nextY: { min: number; max: number } | null = null;
+
         if (panX) {
           const xSpan = xScale.max - xScale.min;
           const dxValue = (dxPx / width) * xSpan;
-          const nextX = { min: xScale.min - dxValue, max: xScale.max - dxValue };
-          plot.setScale('x', nextX);
-          viewRef.current.x = nextX;
+          nextX = { min: xScale.min - dxValue, max: xScale.max - dxValue };
         }
 
         if (
@@ -733,11 +790,10 @@ export default function PlotChartPanel({
         ) {
           const ySpan = yScale.max - yScale.min;
           const dyValue = -(dyPx / height) * ySpan;
-          const nextY = { min: yScale.min - dyValue, max: yScale.max - dyValue };
-          plot.setScale('y', nextY);
-          viewRef.current.y = nextY;
+          nextY = { min: yScale.min - dyValue, max: yScale.max - dyValue };
         }
 
+        applyScaleRanges(plot, nextX, nextY);
         updateCursorOverlay(plot);
       };
 
@@ -772,7 +828,7 @@ export default function PlotChartPanel({
         window.removeEventListener('mouseup', stopPanning);
       };
     },
-    [updateCursorOverlay],
+    [applyScaleRanges, updateCursorOverlay],
   );
 
   // Validate selectedChannelKeys — prune invalid keys
@@ -819,8 +875,6 @@ export default function PlotChartPanel({
     const previousFixedYRange = fixedYRangeRef.current
       ? { ...fixedYRangeRef.current }
       : null;
-    skipNextAutoScaleRef.current = false;
-
     destroyPlot();
     dataRef.current = null;
     setCursorInfo(null);
@@ -868,7 +922,8 @@ export default function PlotChartPanel({
             const { left, top, width: selectWidth, height: selectHeight } = plot.select;
             if (selectWidth <= 0 && selectHeight <= 0) return;
 
-            let didZoom = false;
+            let nextXRange: { min: number; max: number } | null = null;
+            let nextYRange: { min: number; max: number } | null = null;
 
             if (selectWidth > 0) {
               const xMin = plot.posToVal(left, 'x');
@@ -879,9 +934,7 @@ export default function PlotChartPanel({
                   const xs = dataRef.current?.[0] as number[] | undefined;
                   nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min);
                 }
-                plot.setScale('x', nextX);
-                viewRef.current.x = nextX;
-                didZoom = true;
+                nextXRange = nextX;
               }
             }
 
@@ -890,14 +943,16 @@ export default function PlotChartPanel({
               const yMin = plot.posToVal(top + selectHeight, 'y');
               const nextY = { min: Math.min(yMin, yMax), max: Math.max(yMin, yMax) };
               if (nextY.max - nextY.min >= MIN_Y_SPAN) {
-                plot.setScale('y', nextY);
-                viewRef.current.y = nextY;
-                didZoom = true;
+                nextYRange = nextY;
               }
             }
 
-            if (didZoom) {
-              updateCursorOverlay(plot);
+            if (nextXRange || nextYRange) {
+              queueMicrotask(() => {
+                if (plotRef.current !== plot) return;
+                applyScaleRanges(plot, nextXRange, nextYRange);
+                updateCursorOverlay(plot);
+              });
             }
 
             plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
@@ -909,13 +964,6 @@ export default function PlotChartPanel({
               const scale = plot.scales.x;
               if (scale.min != null && scale.max != null) {
                 viewRef.current.x = { min: scale.min, max: scale.max };
-                if (yModeRef.current === 'auto') {
-                  if (skipNextAutoScaleRef.current) {
-                    skipNextAutoScaleRef.current = false;
-                  } else {
-                    applyYScaleForCurrentWindow(plot);
-                  }
-                }
               }
             }
 
@@ -984,21 +1032,21 @@ export default function PlotChartPanel({
       ? previousView.x ?? computeFullWindow(initialXs)
       : computeFollowWindow(initialXs, currentSpan);
 
-    plot.setScale('x', initialWindow);
-    viewRef.current.x = initialWindow;
-    if (previousView.y) {
-      plot.setScale('y', previousView.y);
-      viewRef.current.y = previousView.y;
-      if (yModeRef.current === 'fixed') {
-        fixedYRangeRef.current = previousView.y;
-      }
-      skipNextAutoScaleRef.current = yModeRef.current === 'auto';
-    } else if (yModeRef.current === 'auto') {
-      applyYScaleForCurrentWindow(plot);
-    } else {
-      const fixedRange = previousFixedYRange ?? { min: -1, max: 1 };
-      plot.setScale('y', fixedRange);
-      viewRef.current.y = { ...fixedRange };
+    const initialYRange =
+      previousView.y ??
+      (yModeRef.current === 'auto'
+        ? computeYRange(
+            initialData,
+            selectedKeysRef.current,
+            hiddenKeysRef.current,
+            initialWindow.min,
+            initialWindow.max,
+          )
+        : previousFixedYRange ?? { min: -1, max: 1 });
+
+    commitScaleRanges(plot, initialWindow, initialYRange);
+    if (yModeRef.current === 'fixed') {
+      fixedYRangeRef.current = initialYRange;
     }
 
     if (aligned) {
@@ -1011,7 +1059,8 @@ export default function PlotChartPanel({
   }, [
     attachInteractions,
     applySeriesVisibility,
-    applyYScaleForCurrentWindow,
+    applyScaleRanges,
+    commitScaleRanges,
     config.height,
     destroyPlot,
     selectedFieldKeySignature,
@@ -1065,15 +1114,14 @@ export default function PlotChartPanel({
         ? viewRef.current.x.max - viewRef.current.x.min
         : LIVE_WINDOW_S;
     const nextWindow = computeFollowWindow(xs, currentSpan);
-    plot.setScale('x', nextWindow);
-    viewRef.current.x = nextWindow;
+    applyScaleRanges(plot, nextWindow);
     if (!mouseInsideRef.current) {
       syncCursorToLatest(plot);
     } else {
       updateCursorOverlay(plot);
     }
   }, [
-    applyYScaleForCurrentWindow,
+    applyScaleRanges,
     config.paused,
     sampleMap,
     selectedFieldKeySignature,
@@ -1097,8 +1145,7 @@ export default function PlotChartPanel({
           : { min: -1, max: 1 });
 
       fixedYRangeRef.current = nextRange;
-      plot.setScale('y', nextRange);
-      viewRef.current.y = nextRange;
+      commitScaleRanges(plot, null, nextRange);
       updateCursorOverlay(plot);
       return;
     }
@@ -1106,7 +1153,13 @@ export default function PlotChartPanel({
     fixedYRangeRef.current = null;
     applyYScaleForCurrentWindow(plot);
     updateCursorOverlay(plot);
-  }, [applyYScaleForCurrentWindow, config.fixedYRange, config.yMode, updateCursorOverlay]);
+  }, [
+    applyYScaleForCurrentWindow,
+    commitScaleRanges,
+    config.fixedYRange,
+    config.yMode,
+    updateCursorOverlay,
+  ]);
 
   // Series visibility
   useEffect(() => {
@@ -1118,13 +1171,17 @@ export default function PlotChartPanel({
 
   // ResizeObserver for container width
   useEffect(() => {
-    const plot = plotRef.current;
     const wrapper = wrapperRef.current;
-    if (!plot || !wrapper) return;
+    if (!wrapper) return;
 
     const observer = new ResizeObserver(() => {
+      const plot = plotRef.current;
+      if (!plot) return;
+
       const width = Math.max(360, Math.floor(wrapper.getBoundingClientRect().width - 2));
-      plot.setSize({ width, height: plot.height });
+      if (width !== plot.width) {
+        plot.batch(() => plot.setSize({ width, height: plot.height }));
+      }
       updateCursorOverlay(plot);
     });
 
@@ -1163,12 +1220,7 @@ export default function PlotChartPanel({
 
     const xs = nextData[0] as number[];
     const nextWindow = pausedRef.current ? computeFullWindow(xs) : computeFollowWindow(xs);
-    plot.setScale('x', nextWindow);
-    viewRef.current.x = nextWindow;
-    if (yModeRef.current === 'auto') {
-      skipNextAutoScaleRef.current = false;
-      applyYScaleForCurrentWindow(plot);
-    }
+    applyScaleRanges(plot, nextWindow);
     applySeriesVisibility(plot);
 
     if (aligned) {
@@ -1178,7 +1230,7 @@ export default function PlotChartPanel({
     }
   }, [
     applySeriesVisibility,
-    applyYScaleForCurrentWindow,
+    applyScaleRanges,
     clearEpoch,
     selectedFieldKeySignature,
     sessionStartedAtMs,
@@ -1230,10 +1282,6 @@ export default function PlotChartPanel({
       ? computeFullWindow(xs)
       : computeFollowWindow(xs);
 
-    skipNextAutoScaleRef.current = false;
-    plot.setScale('x', nextWindow);
-    viewRef.current.x = nextWindow;
-
     const nextYRange = computeYRange(
       data,
       selectedKeysRef.current,
@@ -1241,8 +1289,7 @@ export default function PlotChartPanel({
       nextWindow.min,
       nextWindow.max,
     );
-    plot.setScale('y', nextYRange);
-    viewRef.current.y = nextYRange;
+    commitScaleRanges(plot, nextWindow, nextYRange);
 
     if (config.yMode === 'fixed') {
       fixedYRangeRef.current = nextYRange;
@@ -1480,9 +1527,9 @@ export default function PlotChartPanel({
         {cursorInfo?.values.map((entry) => (
           <span
             key={`cursor-marker-${entry.key}`}
-            className="pointer-events-none absolute z-20 h-2 w-2 rounded-full"
+            className="pointer-events-none absolute z-20 block h-1.5 w-1.5 rounded-full shadow-sm"
             style={{
-              left: cursorInfo.left,
+              left: entry.markerLeft,
               top: entry.markerTop,
               backgroundColor: entry.color,
               transform: 'translate(-50%, -50%)',
