@@ -64,6 +64,8 @@ const LIVE_WINDOW_S = 5;
 const MIN_CHART_HEIGHT = 120;
 const MIN_X_SPAN_S = 0.05;
 const MIN_Y_SPAN = 1e-6;
+const Y_AXIS_SIZE = 56;
+const OVERLAY_GAP = 8;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -263,11 +265,13 @@ export default function PlotChartPanel({
   const selectedKeysRef = useRef<string[]>([]);
   const hiddenKeysRef = useRef<Set<string>>(new Set());
   const mouseInsideRef = useRef(false);
+  const skipNextAutoScaleRef = useRef(false);
   const viewRef = useRef<{
     x: { min: number; max: number } | null;
     y: { min: number; max: number } | null;
   }>({ x: null, y: null });
   const clearEpochRef = useRef(clearEpoch);
+  const handledClearEpochRef = useRef(clearEpoch);
 
   const onConfigChangeRef = useRef(onConfigChange);
   onConfigChangeRef.current = onConfigChange;
@@ -380,6 +384,8 @@ export default function PlotChartPanel({
 
   const updateCursorOverlay = useCallback(
     (plot: uPlot) => {
+      if (!mouseInsideRef.current) return;
+
       const data = dataRef.current;
       const idx = plot.cursor.idx;
 
@@ -480,6 +486,8 @@ export default function PlotChartPanel({
       if (!wrapper) return;
 
       let panning = false;
+      let panX = false;
+      let panY = false;
       let lastClientX = 0;
       let lastClientY = 0;
 
@@ -526,12 +534,14 @@ export default function PlotChartPanel({
           nextY = zoomRange(yScale.min, yScale.max, anchorY, factor, MIN_Y_SPAN);
         }
 
+        if (nextX && !pausedRef.current) {
+          const xs = dataRef.current?.[0] as number[] | undefined;
+          nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min);
+        }
+
         if (inXAxisRegion && nextX) {
           plot.setScale('x', nextX);
           viewRef.current.x = nextX;
-          if (yModeRef.current === 'auto') {
-            applyYScaleForCurrentWindow(plot);
-          }
           updateCursorOverlay(plot);
           return;
         }
@@ -551,8 +561,6 @@ export default function PlotChartPanel({
         if (nextY) {
           plot.setScale('y', nextY);
           viewRef.current.y = nextY;
-        } else if (nextX && yModeRef.current === 'auto') {
-          applyYScaleForCurrentWindow(plot);
         }
 
         updateCursorOverlay(plot);
@@ -560,6 +568,10 @@ export default function PlotChartPanel({
 
       const handleMouseDown = (event: MouseEvent) => {
         if (dragModeRef.current !== 'pan' || event.button !== 0) return;
+        panX = pausedRef.current;
+        panY = yModeRef.current === 'fixed';
+        if (!panX && !panY) return;
+
         event.preventDefault();
         panning = true;
         lastClientX = event.clientX;
@@ -580,13 +592,16 @@ export default function PlotChartPanel({
         lastClientX = event.clientX;
         lastClientY = event.clientY;
 
-        const xSpan = xScale.max - xScale.min;
-        const dxValue = (dxPx / width) * xSpan;
-        plot.setScale('x', { min: xScale.min - dxValue, max: xScale.max - dxValue });
-        viewRef.current.x = { min: xScale.min - dxValue, max: xScale.max - dxValue };
+        if (panX) {
+          const xSpan = xScale.max - xScale.min;
+          const dxValue = (dxPx / width) * xSpan;
+          const nextX = { min: xScale.min - dxValue, max: xScale.max - dxValue };
+          plot.setScale('x', nextX);
+          viewRef.current.x = nextX;
+        }
 
         if (
-          yModeRef.current === 'fixed' &&
+          panY &&
           yScale.min != null &&
           yScale.max != null
         ) {
@@ -602,6 +617,8 @@ export default function PlotChartPanel({
 
       const stopPanning = () => {
         panning = false;
+        panX = false;
+        panY = false;
       };
 
       const handleMouseEnter = () => {
@@ -610,6 +627,7 @@ export default function PlotChartPanel({
 
       const handleMouseLeave = () => {
         mouseInsideRef.current = false;
+        setCursorInfo(null);
       };
 
       wrapper.addEventListener('wheel', handleWheel, { passive: false });
@@ -628,7 +646,7 @@ export default function PlotChartPanel({
         window.removeEventListener('mouseup', stopPanning);
       };
     },
-    [applyYScaleForCurrentWindow, updateCursorOverlay],
+    [updateCursorOverlay],
   );
 
   // Validate selectedChannelKeys — prune invalid keys
@@ -668,6 +686,15 @@ export default function PlotChartPanel({
 
   // Create / destroy uPlot
   useEffect(() => {
+    const previousView = {
+      x: viewRef.current.x ? { ...viewRef.current.x } : null,
+      y: viewRef.current.y ? { ...viewRef.current.y } : null,
+    };
+    const previousFixedYRange = fixedYRangeRef.current
+      ? { ...fixedYRangeRef.current }
+      : null;
+    skipNextAutoScaleRef.current = false;
+
     destroyPlot();
     dataRef.current = null;
     setCursorInfo(null);
@@ -719,8 +746,12 @@ export default function PlotChartPanel({
             if (selectWidth > 0) {
               const xMin = plot.posToVal(left, 'x');
               const xMax = plot.posToVal(left + selectWidth, 'x');
-              const nextX = { min: Math.min(xMin, xMax), max: Math.max(xMin, xMax) };
+              let nextX = { min: Math.min(xMin, xMax), max: Math.max(xMin, xMax) };
               if (nextX.max - nextX.min >= MIN_X_SPAN_S) {
+                if (!pausedRef.current) {
+                  const xs = dataRef.current?.[0] as number[] | undefined;
+                  nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min);
+                }
                 plot.setScale('x', nextX);
                 viewRef.current.x = nextX;
                 didZoom = true;
@@ -752,7 +783,11 @@ export default function PlotChartPanel({
               if (scale.min != null && scale.max != null) {
                 viewRef.current.x = { min: scale.min, max: scale.max };
                 if (yModeRef.current === 'auto') {
-                  applyYScaleForCurrentWindow(plot);
+                  if (skipNextAutoScaleRef.current) {
+                    skipNextAutoScaleRef.current = false;
+                  } else {
+                    applyYScaleForCurrentWindow(plot);
+                  }
                 }
               }
             }
@@ -786,7 +821,7 @@ export default function PlotChartPanel({
           grid: { stroke: '#1e293b', width: 1 },
           ticks: { stroke: '#475569', width: 1, size: 4 },
           font: '10px monospace',
-          size: 56,
+          size: Y_AXIS_SIZE,
           gap: 4,
           values: (_plot, ticks, _axisIdx, _space, incr) =>
             ticks.map((value) => formatAxisTick(value, incr)),
@@ -811,26 +846,33 @@ export default function PlotChartPanel({
     const plot = new uPlot(options, initialData, plotHostRef.current);
     plotRef.current = plot;
     attachInteractions(plot);
+    applySeriesVisibility(plot);
 
     const initialXs = initialData[0] as number[];
     const currentSpan =
-      viewRef.current.x && Number.isFinite(viewRef.current.x.max - viewRef.current.x.min)
-        ? viewRef.current.x.max - viewRef.current.x.min
+      previousView.x && Number.isFinite(previousView.x.max - previousView.x.min)
+        ? previousView.x.max - previousView.x.min
         : LIVE_WINDOW_S;
     const initialWindow = pausedRef.current
-      ? viewRef.current.x ?? computeFullWindow(initialXs)
+      ? previousView.x ?? computeFullWindow(initialXs)
       : computeFollowWindow(initialXs, currentSpan);
 
     plot.setScale('x', initialWindow);
     viewRef.current.x = initialWindow;
-    if (yModeRef.current === 'auto') {
+    if (previousView.y) {
+      plot.setScale('y', previousView.y);
+      viewRef.current.y = previousView.y;
+      if (yModeRef.current === 'fixed') {
+        fixedYRangeRef.current = previousView.y;
+      }
+      skipNextAutoScaleRef.current = yModeRef.current === 'auto';
+    } else if (yModeRef.current === 'auto') {
       applyYScaleForCurrentWindow(plot);
     } else {
-      const fixedRange = fixedYRangeRef.current ?? viewRef.current.y ?? { min: -1, max: 1 };
+      const fixedRange = previousFixedYRange ?? { min: -1, max: 1 };
       plot.setScale('y', fixedRange);
       viewRef.current.y = { ...fixedRange };
     }
-    applySeriesVisibility(plot);
 
     if (aligned) {
       syncCursorToLatest(plot);
@@ -897,9 +939,6 @@ export default function PlotChartPanel({
     const nextWindow = computeFollowWindow(xs, currentSpan);
     plot.setScale('x', nextWindow);
     viewRef.current.x = nextWindow;
-    if (yModeRef.current === 'auto') {
-      applyYScaleForCurrentWindow(plot);
-    }
     if (!mouseInsideRef.current) {
       syncCursorToLatest(plot);
     } else {
@@ -975,6 +1014,8 @@ export default function PlotChartPanel({
 
   // Clear epoch — rebuild data, reset view
   useEffect(() => {
+    if (handledClearEpochRef.current === clearEpoch) return;
+    handledClearEpochRef.current = clearEpoch;
     clearEpochRef.current = clearEpoch;
 
     const plot = plotRef.current;
@@ -996,6 +1037,7 @@ export default function PlotChartPanel({
     plot.setScale('x', nextWindow);
     viewRef.current.x = nextWindow;
     if (yModeRef.current === 'auto') {
+      skipNextAutoScaleRef.current = false;
       applyYScaleForCurrentWindow(plot);
     }
     applySeriesVisibility(plot);
@@ -1146,7 +1188,7 @@ export default function PlotChartPanel({
 
   const containerWidth = cursorInfo?.containerWidth ?? 480;
   const tooltipMaxWidth = Math.max(0, containerWidth - 24);
-  const gap = 12;
+  const gap = 24;
   const tooltipLeft = cursorInfo
     ? cursorInfo.left + tooltipWidth + gap > containerWidth
       ? Math.max(0, cursorInfo.left - tooltipWidth - gap)
@@ -1197,6 +1239,8 @@ export default function PlotChartPanel({
           </div>
         </div>
 
+        {selectionError && <span className="text-amber-300">{selectionError}</span>}
+
         <button
           type="button"
           onClick={handleResetZoom}
@@ -1245,15 +1289,6 @@ export default function PlotChartPanel({
         </button>
       </div>
 
-      <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-1 text-[10px] text-slate-500">
-        <span>
-          {config.paused
-            ? `Paused · ${config.dragMode === 'pan' ? 'drag to pan X/Y' : 'drag to zoom X/Y'} · wheel to zoom`
-            : `Live follow · ${config.dragMode === 'pan' ? 'drag to pan' : 'drag to zoom'} · wheel to zoom`}
-        </span>
-        {selectionError && <span className="text-amber-300">{selectionError}</span>}
-      </div>
-
       <div
         ref={wrapperRef}
         className="relative overflow-hidden bg-slate-950"
@@ -1262,7 +1297,10 @@ export default function PlotChartPanel({
         <div ref={plotHostRef} className="uplot-dark" />
 
         {selectedFieldOptions.length > 0 && (
-          <div className="absolute left-2 top-2 z-10 flex max-w-[72%] flex-wrap gap-x-3 gap-y-1 rounded bg-slate-950/80 px-2 py-1 backdrop-blur-sm">
+          <div
+            className="absolute top-2 z-10 flex max-w-[72%] flex-wrap gap-x-3 gap-y-1 rounded bg-slate-950/80 px-2 py-1 backdrop-blur-sm"
+            style={{ left: Y_AXIS_SIZE + OVERLAY_GAP }}
+          >
             {selectedFieldOptions.map((field, index) => {
               const hidden = hiddenKeySet.has(field.channelKey);
               return (
@@ -1306,16 +1344,21 @@ export default function PlotChartPanel({
             className="pointer-events-none absolute z-10 box-border flex w-max items-center gap-3 overflow-hidden whitespace-nowrap rounded border border-slate-600 bg-slate-900/95 px-2 py-1 font-mono text-[10px] shadow-lg"
             style={{ left: tooltipLeft, top: tooltipTop, maxWidth: tooltipMaxWidth }}
           >
-            <span className="text-slate-400">t={fmtNumber(cursorInfo.x)}s</span>
+            <span className="w-24 shrink-0 overflow-hidden text-right text-slate-400 tabular-nums">
+              t={fmtNumber(cursorInfo.x)}s
+            </span>
             {cursorInfo.values.map((entry) => (
-              <span key={entry.key} className="flex items-center gap-1 text-slate-300">
+              <span
+                key={entry.key}
+                className="grid w-44 shrink-0 grid-cols-[0.75rem_minmax(0,1fr)_5.5rem] items-center gap-1 text-slate-300"
+              >
                 <span
-                  className="inline-block h-0.5 w-3 rounded"
+                  className="inline-block h-0.5 w-3 shrink-0 rounded"
                   style={{ backgroundColor: entry.color }}
                 />
-                <span>
-                  {entry.label}={fmtNumber(entry.value)}
-                  {entry.unit ? entry.unit : ''}
+                <span className="truncate">{entry.label}=</span>
+                <span className="overflow-hidden text-right tabular-nums">
+                  {fmtNumber(entry.value)}{entry.unit ?? ''}
                 </span>
               </span>
             ))}

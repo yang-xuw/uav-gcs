@@ -103,12 +103,7 @@ function buildMessageOptions(
     }
   }
 
-  return [...byMessage.values()]
-    .map((message) => ({
-      ...message,
-      fields: [...message.fields].sort((a, b) => a.displayName.localeCompare(b.displayName)),
-    }))
-    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  return [...byMessage.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
 // ---------------------------------------------------------------------------
