@@ -1,19 +1,16 @@
 mod bootloader;
-mod mavlink_service;
 mod protocol;
 mod session;
-mod telemetry;
 mod transport;
 
 use bootloader::BootloaderError;
-use mavlink_service::{MavLinkState, ServiceCommand};
 use serde::Serialize;
 use serialport::{SerialPortInfo as SerialPortInfoRaw, SerialPortType};
 use session::manager::SessionManager;
 use session::types::{ProtocolCommandRequest, SessionConfig};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,55 +60,6 @@ fn serial_port_label(port: &SerialPortInfoRaw) -> String {
         SerialPortType::PciPort => "PCI Serial".to_string(),
         SerialPortType::Unknown => "Serial Port".to_string(),
     }
-}
-
-#[tauri::command]
-fn connect(
-    state: State<'_, MavLinkState>,
-    app_handle: AppHandle,
-    address: String,
-) -> Result<(), String> {
-    match state.connect(app_handle.clone(), address) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = app_handle.emit("conn-error", format!("Connection failed: {}", e));
-            Err(e)
-        }
-    }
-}
-
-#[tauri::command]
-fn disconnect(state: State<'_, MavLinkState>) -> Result<(), String> {
-    state.disconnect();
-    Ok(())
-}
-
-#[tauri::command]
-fn send_command(state: State<'_, MavLinkState>, command: String) -> Result<(), String> {
-    match command.as_str() {
-        "arm" => state.send_command(ServiceCommand::ArmDisarm(true)),
-        "disarm" => state.send_command(ServiceCommand::ArmDisarm(false)),
-        "rtl" => state.send_command(ServiceCommand::Rtl),
-        _ => Err(format!("Unknown command: {}", command)),
-    }
-}
-
-#[tauri::command]
-fn set_inspector_active(state: State<'_, MavLinkState>, active: bool) -> Result<(), String> {
-    state.set_inspector_active(active);
-    Ok(())
-}
-
-#[tauri::command]
-fn set_plot_active(state: State<'_, MavLinkState>, active: bool) -> Result<(), String> {
-    state.set_plot_active(active);
-    Ok(())
-}
-
-#[tauri::command]
-fn open_mavlink_inspector(state: State<'_, MavLinkState>) -> Result<(), String> {
-    state.set_inspector_active(true);
-    Ok(())
 }
 
 // --- Generic session commands ---
@@ -282,10 +230,9 @@ fn flash_bootloader_firmware(
                 bootloader::FlashProgress {
                     stage: "error".into(),
                     percent: 0.0,
-                    message: msg.clone(),
+                    message: msg,
                 },
             );
-            let _ = handle.emit("log-msg", format!("Flash error: {}", msg));
         }
     });
 
@@ -301,7 +248,6 @@ fn cancel_bootloader_flash(state: State<'_, BootloaderState>) -> Result<(), Stri
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(MavLinkState::new())
         .manage(BootloaderState::new())
         .manage(SessionManager::new())
         .plugin(tauri_plugin_dialog::init())
@@ -316,14 +262,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            // Legacy MAVLink commands
-            connect,
-            disconnect,
-            send_command,
             list_serial_ports,
-            open_mavlink_inspector,
-            set_inspector_active,
-            set_plot_active,
             // Generic session commands
             list_parsers,
             create_session,
