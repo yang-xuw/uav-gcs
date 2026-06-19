@@ -26,7 +26,13 @@ impl Transport for TcpClientTransport {
     }
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stream.read(buf)
+        match self.stream.read(buf) {
+            Ok(0) => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "TCP peer disconnected",
+            )),
+            other => other,
+        }
     }
 
     fn write_all(&mut self, data: &[u8]) -> io::Result<()> {

@@ -26,6 +26,15 @@ export const RATE_DECAY_REFRESH_MS = 250;
 const MAX_RATE_TIMESTAMPS_PER_GROUP = 5000;
 const MAX_DECODED_GROUPS = 500;
 
+// Stable empty references for Zustand selectors. Returning freshly allocated
+// objects/arrays from selectors causes rerender loops with React 19 +
+// Zustand 5.
+export const EMPTY_RAW_FRAMES: RawFrameEvent[] = [];
+export const EMPTY_DECODED_GROUPS: Record<string, DecodedMessageGroup> = {};
+export const EMPTY_CHANNEL_DESCRIPTORS: ChannelDescriptor[] = [];
+export const EMPTY_CHANNEL_SAMPLES: Record<string, ChannelSample[]> = {};
+export const EMPTY_LOGS: SessionLogEntry[] = [];
+
 // ---------------------------------------------------------------------------
 // Decoded message group (for rate calculation and detail display)
 // ---------------------------------------------------------------------------
@@ -120,32 +129,32 @@ export const selectActiveCapabilities = (s: SessionState): ParserCapabilities | 
 };
 
 export const selectActiveRawFrames = (s: SessionState): RawFrameEvent[] => {
-  if (!s.activeSessionId) return [];
-  return s.rawFramesBySession[s.activeSessionId] ?? [];
+  if (!s.activeSessionId) return EMPTY_RAW_FRAMES;
+  return s.rawFramesBySession[s.activeSessionId] ?? EMPTY_RAW_FRAMES;
 };
 
 export const selectActiveDecodedGroups = (
   s: SessionState,
 ): Record<string, DecodedMessageGroup> => {
-  if (!s.activeSessionId) return {};
-  return s.decodedGroupsBySession[s.activeSessionId] ?? {};
+  if (!s.activeSessionId) return EMPTY_DECODED_GROUPS;
+  return s.decodedGroupsBySession[s.activeSessionId] ?? EMPTY_DECODED_GROUPS;
 };
 
 export const selectActiveChannelDescriptors = (s: SessionState): ChannelDescriptor[] => {
-  if (!s.activeSessionId) return [];
-  return s.channelDescriptorsBySession[s.activeSessionId] ?? [];
+  if (!s.activeSessionId) return EMPTY_CHANNEL_DESCRIPTORS;
+  return s.channelDescriptorsBySession[s.activeSessionId] ?? EMPTY_CHANNEL_DESCRIPTORS;
 };
 
 export const selectActiveChannelSamples = (
   s: SessionState,
 ): Record<string, ChannelSample[]> => {
-  if (!s.activeSessionId) return {};
-  return s.channelSamplesBySession[s.activeSessionId] ?? {};
+  if (!s.activeSessionId) return EMPTY_CHANNEL_SAMPLES;
+  return s.channelSamplesBySession[s.activeSessionId] ?? EMPTY_CHANNEL_SAMPLES;
 };
 
 export const selectActiveLogs = (s: SessionState): SessionLogEntry[] => {
-  if (!s.activeSessionId) return [];
-  return s.logsBySession[s.activeSessionId] ?? [];
+  if (!s.activeSessionId) return EMPTY_LOGS;
+  return s.logsBySession[s.activeSessionId] ?? EMPTY_LOGS;
 };
 
 export const selectSessionStartedAtMs = (s: SessionState): number => {
@@ -250,6 +259,12 @@ export const useSessionStore = create<SessionState>((set) => ({
             ? { ...s.sessionStartedAtMsById, [sid]: Date.now() }
             : s.sessionStartedAtMsById,
         channelSamplesBySession: clearSamples,
+        workspaceError:
+          event.status === 'error'
+            ? event.message ?? s.workspaceError
+            : event.status === 'connected' || event.status === 'idle'
+              ? null
+              : s.workspaceError,
       };
     }),
 

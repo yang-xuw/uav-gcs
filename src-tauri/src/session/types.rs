@@ -30,22 +30,40 @@ pub enum SessionStatus {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TransportConfig {
     #[serde(rename = "serial")]
-    Serial { port: String, baud_rate: u32 },
+    Serial {
+        port: String,
+        #[serde(rename = "baudRate", alias = "baud_rate")]
+        baud_rate: u32,
+    },
     #[serde(rename = "tcp-client")]
     TcpClient { host: String, port: u16 },
     #[serde(rename = "udp")]
     Udp {
+        #[serde(rename = "localHost", alias = "local_host")]
         local_host: String,
+        #[serde(rename = "localPort", alias = "local_port")]
         local_port: u16,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "remoteHost",
+            alias = "remote_host",
+            skip_serializing_if = "Option::is_none"
+        )]
         remote_host: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "remotePort",
+            alias = "remote_port",
+            skip_serializing_if = "Option::is_none"
+        )]
         remote_port: Option<u16>,
     },
     #[serde(rename = "file")]
     File {
         path: String,
-        #[serde(default = "default_file_read_only")]
+        #[serde(
+            rename = "readOnly",
+            alias = "read_only",
+            default = "default_file_read_only"
+        )]
         read_only: bool,
     },
 }

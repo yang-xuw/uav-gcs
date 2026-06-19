@@ -297,6 +297,10 @@ impl SessionWorker {
                     {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                     } else {
+                        worker.emit_status(
+                            SessionStatus::Error,
+                            Some(format!("Transport read error: {}", e)),
+                        );
                         worker.emit_log(
                             LogLevel::Error,
                             format!("Transport read error: {}", e),

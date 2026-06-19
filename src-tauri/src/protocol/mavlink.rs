@@ -165,7 +165,7 @@ impl ProtocolAdapter for MavlinkAdapter {
 ///
 /// Wire format:
 ///   V1: magic(1) + len(1) + seq(1) + sys(1) + comp(1) + msg(1) + payload + ck(2)
-///   V2: magic(1) + len(2) + incompat(1) + compat(1) + seq(1) + sys(1) + comp(1) + msg(3) + payload + ck(2) + sig(13 opt)
+///   V2: magic(1) + len(1) + incompat(1) + compat(1) + seq(1) + sys(1) + comp(1) + msg(3) + payload + ck(2) + sig(13 opt)
 ///
 /// MavFrame::deser expects input starting at `seq`, continuing through the payload.
 fn extract_frame(buf: &[u8]) -> (Option<MavFrame<MavMessage>>, usize) {
@@ -206,29 +206,25 @@ fn extract_frame(buf: &[u8]) -> (Option<MavFrame<MavMessage>>, usize) {
         }
         0xFD => {
             // --- V2 ---
-            // Need at least magic + len(2).
-            if buf.len() < 3 {
+            // Need at least magic + len + incompat + compat.
+            if buf.len() < 4 {
                 return (None, stx_pos);
             }
-            let payload_len = u16::from_le_bytes([buf[1], buf[2]]) as usize;
-            if payload_len > 255 {
-                return (None, stx_pos + 1);
-            }
-            // Frame without signature: magic(1) + len(2) + incompat(1) + compat(1) + seq+sys+comp+msg(6) + payload + ck(2)
-            // = 1 + 2 + 1 + 1 + 6 + payload + 2 = 13 + payload
-            let frame_len = 13 + payload_len;
+            let payload_len = buf[1] as usize;
+            let incompat_flags = buf[2];
+            let has_signature = (incompat_flags & 0x01) != 0;
+            // Base frame: magic(1) + len(1) + incompat(1) + compat(1) + seq+sys+comp+msg(6) + payload + ck(2)
+            // = 1 + 1 + 1 + 1 + 6 + payload + 2 = 12 + payload
+            let frame_len = 12 + payload_len + if has_signature { 13 } else { 0 };
             if buf.len() < frame_len {
                 return (None, stx_pos);
             }
 
             // MavFrame::deser(V2) expects: seq(1) + sys(1) + comp(1) + msg(3) + payload = 6 + payload_len
-            // starting at offset 5 from magic.
-            let deser_input = &buf[5..5 + 6 + payload_len];
+            // starting at offset 4 from magic.
+            let deser_input = &buf[4..4 + 6 + payload_len];
             match MavFrame::deser(MavlinkVersion::V2, deser_input) {
                 Ok(frame) => {
-                    // If signing is used the next 13 bytes are the signature link; we
-                    // consume only the base frame. Any trailing signature bytes will be
-                    // skipped by the STX scanner on the next iteration.
                     (Some(frame), stx_pos + frame_len)
                 }
                 Err(_) => (None, stx_pos + 1),

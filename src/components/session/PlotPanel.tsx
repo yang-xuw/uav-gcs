@@ -1,6 +1,8 @@
 import { useCallback, useState } from 'react';
 import { Plus } from 'lucide-react';
 import {
+  EMPTY_CHANNEL_DESCRIPTORS,
+  EMPTY_CHANNEL_SAMPLES,
   useSessionStore,
   selectActiveCapabilities,
   selectActiveStatus,
@@ -68,8 +70,12 @@ interface Props {
 export default function PlotPanel({ sessionId }: Props) {
   const caps = useSessionStore(selectActiveCapabilities);
   const status = useSessionStore(selectActiveStatus);
-  const descriptors = useSessionStore((s) => s.channelDescriptorsBySession[sessionId] ?? []);
-  const sampleMap = useSessionStore((s) => s.channelSamplesBySession[sessionId] ?? {});
+  const descriptors = useSessionStore(
+    (s) => s.channelDescriptorsBySession[sessionId] ?? EMPTY_CHANNEL_DESCRIPTORS,
+  );
+  const sampleMap = useSessionStore(
+    (s) => s.channelSamplesBySession[sessionId] ?? EMPTY_CHANNEL_SAMPLES,
+  );
   const startedAt = useSessionStore((s) => s.sessionStartedAtMsById[sessionId] ?? 0);
   const clearChannelSamples = useSessionStore((s) => s.clearChannelSamples);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);

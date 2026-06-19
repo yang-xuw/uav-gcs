@@ -50,6 +50,8 @@ const TABS: { id: TabId; label: string }[] = [
 export default function SessionWorkspace({ onEditSession }: Props) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const config = useSessionStore(selectActiveConfig);
+  const workspaceError = useSessionStore((s) => s.workspaceError);
+  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
   const [activeTab, setActiveTab] = useState<TabId>('raw');
 
   if (!activeSessionId || !config) {
@@ -79,6 +81,19 @@ export default function SessionWorkspace({ onEditSession }: Props) {
         sessionId={activeSessionId}
         onEdit={onEditSession ? () => onEditSession(activeSessionId) : undefined}
       />
+
+      {workspaceError && (
+        <div className="mx-3 mt-2 bg-red-900/40 border border-red-700 rounded px-3 py-2 text-xs text-red-300 flex items-center justify-between">
+          <span className="truncate">{workspaceError}</span>
+          <button
+            onClick={() => setWorkspaceError(null)}
+            className="ml-2 shrink-0 text-red-400 hover:text-red-200"
+            title="Dismiss error"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex items-center gap-0 bg-slate-950 border-b border-slate-800 px-3">

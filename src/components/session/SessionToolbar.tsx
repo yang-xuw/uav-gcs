@@ -9,24 +9,31 @@ interface Props {
 export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const status = useSessionStore(selectActiveStatus);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
+  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
 
   const isConnected = status === 'connected' || status === 'ready';
   const isConnecting = status === 'connecting' || status === 'loading';
   const isBusy = isConnected || isConnecting || status === 'disconnecting';
 
   const handleConnect = async () => {
+    setWorkspaceError(null);
     try {
       await connectSession(sessionId);
     } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
       console.error('Connect failed:', e);
+      setWorkspaceError(`Connect failed: ${msg}`);
     }
   };
 
   const handleDisconnect = async () => {
+    setWorkspaceError(null);
     try {
       await disconnectSession(sessionId);
     } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
       console.error('Disconnect failed:', e);
+      setWorkspaceError(`Disconnect failed: ${msg}`);
     }
   };
 

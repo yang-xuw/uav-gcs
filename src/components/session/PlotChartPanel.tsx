@@ -184,6 +184,13 @@ export default function PlotChartPanel({
   useEffect(() => {
     if (!containerRef.current) return;
 
+    // While paused, preserve the currently frozen view exactly as-is.
+    // This also prevents 0→N sample transitions from creating a new plot
+    // from live store data until the user explicitly resumes.
+    if (config.paused) {
+      return;
+    }
+
     if (plotRef.current) {
       plotRef.current.destroy();
       plotRef.current = null;
@@ -314,7 +321,7 @@ export default function PlotChartPanel({
     }
 
     return () => { /* plot destroyed above or by next effect */ };
-  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, timelineMode, sessionId, hasSamples]);
+  }, [config.selectedChannelKeys.join(','), config.height, sessionStartedAtMs, timelineMode, sessionId, hasSamples, config.paused]);
 
   // Live update: push new samples when not paused.
   useEffect(() => {

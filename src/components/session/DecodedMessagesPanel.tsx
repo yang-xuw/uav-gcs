@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  EMPTY_DECODED_GROUPS,
   useSessionStore,
   selectActiveCapabilities,
   selectActiveStatus,
@@ -41,7 +42,9 @@ function computeRate(timestamps: number[], now: number): number {
 // ---------------------------------------------------------------------------
 
 export default function DecodedMessagesPanel({ sessionId }: Props) {
-  const rawGroups = useSessionStore((s) => s.decodedGroupsBySession[sessionId] ?? {});
+  const rawGroups = useSessionStore(
+    (s) => s.decodedGroupsBySession[sessionId] ?? EMPTY_DECODED_GROUPS,
+  );
   const status = useSessionStore(selectActiveStatus);
   const caps = useSessionStore(selectActiveCapabilities);
   const clearDecodedGroups = useSessionStore((s) => s.clearDecodedGroups);

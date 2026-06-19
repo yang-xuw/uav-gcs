@@ -54,13 +54,14 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const sessionsById = useSessionStore((s) => s.sessionsById);
   const addSession = useSessionStore((s) => s.addSession);
   const replaceSession = useSessionStore((s) => s.replaceSession);
+  const setActiveSession = useSessionStore((s) => s.setActiveSession);
 
   const [name, setName] = useState('');
   const [transportKind, setTransportKind] = useState<TransportConfig['kind']>('serial');
   const [serialPort, setSerialPort] = useState('');
   const [serialBaud, setSerialBaud] = useState('115200');
-  const [tcpHost, setTcpHost] = useState('');
-  const [tcpPort, setTcpPort] = useState('5760');
+  const [tcpHost, setTcpHost] = useState('127.0.0.1');
+  const [tcpPort, setTcpPort] = useState('8080');
   const [udpLocalHost, setUdpLocalHost] = useState('0.0.0.0');
   const [udpLocalPort, setUdpLocalPort] = useState('14550');
   const [parserId, setParserId] = useState('mavlink');
@@ -78,8 +79,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       setTransportKind('serial');
       setSerialPort('');
       setSerialBaud('115200');
-      setTcpHost('');
-      setTcpPort('5760');
+      setTcpHost('127.0.0.1');
+      setTcpPort('8080');
       setUdpLocalHost('0.0.0.0');
       setUdpLocalPort('14550');
       setParserId('mavlink');
@@ -111,7 +112,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       case 'serial':
         return { kind: 'serial', port: serialPort || '/dev/ttyACM0', baudRate: parseInt(serialBaud, 10) || 115200 };
       case 'tcp-client':
-        return { kind: 'tcp-client', host: tcpHost || 'localhost', port: parseInt(tcpPort, 10) || 5760 };
+        return { kind: 'tcp-client', host: tcpHost || '127.0.0.1', port: parseInt(tcpPort, 10) || 8080 };
       case 'udp':
         return { kind: 'udp', localHost: udpLocalHost || '0.0.0.0', localPort: parseInt(udpLocalPort, 10) || 14550 };
       default:
@@ -145,6 +146,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
         await createSession(config);
         addSession(config);
       }
+      setActiveSession(config.id);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -240,7 +242,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 type="text"
                 value={tcpHost}
                 onChange={(e) => setTcpHost(e.target.value)}
-                placeholder="localhost"
+                placeholder="127.0.0.1"
                 className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -250,7 +252,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 type="text"
                 value={tcpPort}
                 onChange={(e) => setTcpPort(e.target.value)}
-                placeholder="5760"
+                placeholder="8080"
                 className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
               />
             </div>

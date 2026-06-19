@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSessionStore, selectActiveStatus } from '../../store/useSessionStore';
+import {
+  EMPTY_RAW_FRAMES,
+  useSessionStore,
+  selectActiveStatus,
+} from '../../store/useSessionStore';
 import type { RawFrameEvent } from '../../services/SessionBridge';
 
 // ---------------------------------------------------------------------------
@@ -61,7 +65,7 @@ function RawFrameRow({ frame }: { frame: RawFrameEvent }) {
 // ---------------------------------------------------------------------------
 
 export default function RawConsolePanel({ sessionId }: Props) {
-  const rawFrames = useSessionStore((s) => s.rawFramesBySession[sessionId] ?? []);
+  const rawFrames = useSessionStore((s) => s.rawFramesBySession[sessionId] ?? EMPTY_RAW_FRAMES);
   const status = useSessionStore(selectActiveStatus);
   const clearRawFrames = useSessionStore((s) => s.clearRawFrames);
 
