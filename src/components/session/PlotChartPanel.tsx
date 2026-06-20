@@ -80,6 +80,62 @@ interface TooltipWidths {
 
 type FacetedSeriesData = [xValues: number[], yValues: (number | null)[]];
 
+const unorderedXYPathBuilder: uPlot.Series.PathBuilder = (
+  plot,
+  seriesIndex,
+  firstIndex,
+  lastIndex,
+) =>
+  uPlot.orient(
+    plot,
+    seriesIndex,
+    (
+      series,
+      xValues,
+      yValues,
+      xScale,
+      yScale,
+      xToPosition,
+      yToPosition,
+      xOffset,
+      yOffset,
+      xDimension,
+      yDimension,
+      moveTo,
+      lineTo,
+    ) => {
+      const stroke = new Path2D();
+      let pathStarted = false;
+
+      for (let index = firstIndex; index <= lastIndex; index += 1) {
+        const xValue = xValues[index];
+        const yValue = yValues[index];
+        if (!Number.isFinite(xValue) || yValue == null || !Number.isFinite(yValue)) {
+          if (!series.spanGaps) pathStarted = false;
+          continue;
+        }
+
+        const x = xToPosition(xValue, xScale, xDimension, xOffset);
+        const y = yToPosition(yValue, yScale, yDimension, yOffset);
+        if (pathStarted) {
+          lineTo(stroke, x, y);
+        } else {
+          moveTo(stroke, x, y);
+          pathStarted = true;
+        }
+      }
+
+      return {
+        stroke,
+        fill: null,
+        clip: null,
+        band: null,
+        gaps: [],
+        flags: 0,
+      };
+    },
+  );
+
 const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa'];
 const PLOT_TARGET_FPS = 60;
 const PLOT_FRAME_INTERVAL_MS = 1000 / PLOT_TARGET_FPS;
@@ -1392,6 +1448,8 @@ export default function PlotChartPanel({
           spanGaps: true,
           ...(faceted
             ? {
+                // uPlot's default dense-line decimator assumes monotonic X values.
+                paths: unorderedXYPathBuilder,
                 facets: [
                   { scale: 'x', auto: false, sorted: 0 as const },
                   { scale: 'y', auto: false, sorted: 0 as const },
