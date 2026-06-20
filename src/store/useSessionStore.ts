@@ -20,8 +20,21 @@ import { appendAppLog } from './useAppLogStore';
 // ---------------------------------------------------------------------------
 
 const MAX_RAW_FRAMES = 2000;
-const MAX_SAMPLES_PER_CHANNEL = 60000;
+export const DEFAULT_MAX_SAMPLES_PER_CHANNEL = 60000;
+export const MIN_SAMPLES_PER_CHANNEL = 100;
+export const MAX_SAMPLES_PER_CHANNEL = 1000000;
 const MAX_LOGS = 500;
+
+export function normalizeChannelSampleLimit(value: number | undefined): number {
+  if (!Number.isFinite(value)) return DEFAULT_MAX_SAMPLES_PER_CHANNEL;
+  return Math.min(
+    MAX_SAMPLES_PER_CHANNEL,
+    Math.max(
+      MIN_SAMPLES_PER_CHANNEL,
+      Math.trunc(value ?? DEFAULT_MAX_SAMPLES_PER_CHANNEL),
+    ),
+  );
+}
 
 // Decoded constants (Phase 4).
 export const RATE_WINDOW_MS = 5000;
@@ -100,6 +113,7 @@ interface SessionState {
   decodedGroupsBySession: Record<string, Record<string, DecodedMessageGroup>>;
   channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
   channelSamplesBySession: Record<string, Record<string, ChannelSample[]>>;
+  channelSampleLimitBySession: Record<string, number>;
   logsBySession: Record<string, SessionLogEntry[]>;
 
   // Session start timestamps (for X-axis offset)
@@ -141,6 +155,7 @@ interface SessionState {
   clearRawFrames: (sessionId: string) => void;
   clearDecodedGroups: (sessionId: string) => void;
   clearChannelSamples: (sessionId: string) => void;
+  setChannelSampleLimit: (sessionId: string, maxSamples: number) => void;
   clearLogs: (sessionId: string) => void;
 
   // Remote log
@@ -236,6 +251,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   decodedGroupsBySession: {},
   channelDescriptorsBySession: {},
   channelSamplesBySession: {},
+  channelSampleLimitBySession: {},
   logsBySession: {},
   sessionStartedAtMsById: {},
   sessionStatusMessageById: {},
@@ -280,6 +296,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         decodedGroupsBySession: withoutKey(s.decodedGroupsBySession, sessionId),
         channelDescriptorsBySession: withoutKey(s.channelDescriptorsBySession, sessionId),
         channelSamplesBySession: withoutKey(s.channelSamplesBySession, sessionId),
+        channelSampleLimitBySession: withoutKey(s.channelSampleLimitBySession, sessionId),
         logsBySession: withoutKey(s.logsBySession, sessionId),
       };
     }),
@@ -472,11 +489,13 @@ export const useSessionStore = create<SessionState>((set) => ({
       const next = { ...s.channelSamplesBySession };
       for (const [sid, chMap] of Object.entries(bySession)) {
         const cur = { ...(next[sid] ?? {}) };
+        const maxSamples =
+          s.channelSampleLimitBySession[sid] ?? DEFAULT_MAX_SAMPLES_PER_CHANNEL;
         for (const [chKey, samples] of Object.entries(chMap)) {
           cur[chKey] = appendBounded(
             cur[chKey] ?? [],
             samples,
-            MAX_SAMPLES_PER_CHANNEL,
+            maxSamples,
           );
         }
         next[sid] = cur;
@@ -514,6 +533,35 @@ export const useSessionStore = create<SessionState>((set) => ({
     set((s) => ({
       channelSamplesBySession: { ...s.channelSamplesBySession, [sessionId]: {} },
     })),
+
+  setChannelSampleLimit: (sessionId, maxSamples) =>
+    set((s) => {
+      const normalizedLimit = normalizeChannelSampleLimit(maxSamples);
+      const currentLimit =
+        s.channelSampleLimitBySession[sessionId] ?? DEFAULT_MAX_SAMPLES_PER_CHANNEL;
+      if (normalizedLimit === currentLimit) return {};
+
+      const currentSamples = s.channelSamplesBySession[sessionId] ?? {};
+      const nextSamples = normalizedLimit < currentLimit
+        ? Object.fromEntries(
+            Object.entries(currentSamples).map(([channelKey, samples]) => [
+              channelKey,
+              samples.length > normalizedLimit ? samples.slice(-normalizedLimit) : samples,
+            ]),
+          )
+        : currentSamples;
+
+      return {
+        channelSampleLimitBySession: {
+          ...s.channelSampleLimitBySession,
+          [sessionId]: normalizedLimit,
+        },
+        channelSamplesBySession:
+          nextSamples === currentSamples
+            ? s.channelSamplesBySession
+            : { ...s.channelSamplesBySession, [sessionId]: nextSamples },
+      };
+    }),
 
   clearLogs: (sessionId) =>
     set((s) => ({

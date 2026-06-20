@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { Grid2X2, Plus, Rows3 } from 'lucide-react';
 import {
+  DEFAULT_MAX_SAMPLES_PER_CHANNEL,
   EMPTY_CHANNEL_DESCRIPTORS,
   EMPTY_CHANNEL_SAMPLES,
   useSessionStore,
@@ -154,6 +155,10 @@ export default function PlotPanel({ sessionId }: Props) {
   );
   const startedAt = useSessionStore((s) => s.sessionStartedAtMsById[sessionId] ?? 0);
   const clearChannelSamples = useSessionStore((s) => s.clearChannelSamples);
+  const maxDataPoints = useSessionStore(
+    (s) => s.channelSampleLimitBySession[sessionId] ?? DEFAULT_MAX_SAMPLES_PER_CHANNEL,
+  );
+  const setChannelSampleLimit = useSessionStore((s) => s.setChannelSampleLimit);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
 
   const timelineMode =
@@ -303,9 +308,11 @@ export default function PlotPanel({ sessionId }: Props) {
         config={cfg}
         messageOptions={messageOptions}
         sampleMap={sampleMap}
+        maxDataPoints={maxDataPoints}
         sessionStartedAtMs={startedAt}
         onConfigChange={(next) => handleConfigChange(cfg.id, next)}
         onRemove={() => handleRemove(cfg.id)}
+        onMaxDataPointsChange={(maxSamples) => setChannelSampleLimit(sessionId, maxSamples)}
         timelineMode={timelineMode}
         clearEpoch={clearEpoch}
       />

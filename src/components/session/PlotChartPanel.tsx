@@ -3,6 +3,11 @@ import { Move, Pause, Play, Trash2, X, ZoomIn } from 'lucide-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import type { ChannelSample } from '../../services/SessionBridge';
+import {
+  MAX_SAMPLES_PER_CHANNEL,
+  MIN_SAMPLES_PER_CHANNEL,
+  normalizeChannelSampleLimit,
+} from '../../store/useSessionStore';
 
 export type DragMode = 'pan' | 'zoom';
 export type YMode = 'auto' | 'fixed';
@@ -38,10 +43,12 @@ interface Props {
   config: PlotChartConfig;
   messageOptions: PlotMessageOption[];
   sampleMap: Record<string, ChannelSample[]>;
+  maxDataPoints: number;
   sessionStartedAtMs: number;
   timelineMode: TimelineMode;
   onConfigChange: (next: PlotChartConfig) => void;
   onRemove: () => void;
+  onMaxDataPointsChange: (maxSamples: number) => void;
   clearEpoch: number;
 }
 
@@ -382,21 +389,21 @@ function buildFacetedSeries(
     if (!Number.isFinite(xSample.value)) continue;
 
     while (
-      yIndex + 1 < ySamples.length &&
-      ySamples[yIndex + 1].timestampMs <= xSample.timestampMs
+      yIndex < ySamples.length &&
+      ySamples[yIndex].timestampMs < xSample.timestampMs
     ) {
       yIndex += 1;
     }
 
-    const left = ySamples[yIndex];
-    if (!left) continue;
-
     let yValue: number | null = null;
-    if (left.timestampMs === xSample.timestampMs) {
-      yValue = left.value;
+    const exact = ySamples[yIndex];
+    if (exact?.timestampMs === xSample.timestampMs) {
+      yValue = exact.value;
+      yIndex += 1;
     } else {
-      const right = ySamples[yIndex + 1];
-      if (right && left.timestampMs < xSample.timestampMs) {
+      const left = ySamples[yIndex - 1];
+      const right = ySamples[yIndex];
+      if (left && right) {
         const span = right.timestampMs - left.timestampMs;
         if (span > 0) {
           const ratio = (xSample.timestampMs - left.timestampMs) / span;
@@ -417,17 +424,23 @@ function buildAlignedData(
   sampleMap: Record<string, ChannelSample[]>,
   selectedKeys: string[],
   xAxisChannelKey: string,
+  maxDataPoints: number,
   startedAtMs: number,
   mode: TimelineMode,
 ): uPlot.AlignedData | null {
   if (selectedKeys.length === 0) return null;
 
+  const recentSamples = (channelKey: string) => {
+    const samples = sampleMap[channelKey] ?? [];
+    return samples.length > maxDataPoints ? samples.slice(-maxDataPoints) : samples;
+  };
+
   if (xAxisChannelKey) {
-    const xSamples = sampleMap[xAxisChannelKey] ?? [];
+    const xSamples = recentSamples(xAxisChannelKey);
     if (xSamples.length === 0) return null;
 
     const series = selectedKeys.map((key) =>
-      buildFacetedSeries(xSamples, sampleMap[key] ?? []),
+      buildFacetedSeries(xSamples, recentSamples(key)),
     );
     if (!series.some(([xs]) => xs.length > 0)) return null;
 
@@ -436,7 +449,7 @@ function buildAlignedData(
 
   const tsSet = new Set<number>();
   for (const key of selectedKeys) {
-    for (const sample of sampleMap[key] ?? []) {
+    for (const sample of recentSamples(key)) {
       tsSet.add(sample.timestampMs);
     }
   }
@@ -451,7 +464,7 @@ function buildAlignedData(
   const xs = sortedTs.map((ts) => toRelSec(ts, startedAtMs, mode));
   const ys = selectedKeys.map((key) => {
     const valueByTs = new Map<number, number>();
-    for (const sample of sampleMap[key] ?? []) {
+    for (const sample of recentSamples(key)) {
       valueByTs.set(sample.timestampMs, sample.value);
     }
     return sortedTs.map((ts) => valueByTs.get(ts) ?? null);
@@ -547,10 +560,12 @@ export default function PlotChartPanel({
   config,
   messageOptions,
   sampleMap,
+  maxDataPoints: configuredMaxDataPoints,
   sessionStartedAtMs,
   timelineMode,
   onConfigChange,
   onRemove,
+  onMaxDataPointsChange,
   clearEpoch,
 }: Props) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -573,6 +588,8 @@ export default function PlotChartPanel({
   const xAxisChannelKeyRef = useRef(xAxisChannelKey);
   const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
   const decimalPlacesRef = useRef(decimalPlaces);
+  const maxDataPoints = normalizeChannelSampleLimit(configuredMaxDataPoints);
+  const maxDataPointsRef = useRef(maxDataPoints);
   const heightRef = useRef(config.height);
   const selectedKeysRef = useRef<string[]>([]);
   const hiddenKeysRef = useRef<Set<string>>(new Set());
@@ -635,6 +652,7 @@ export default function PlotChartPanel({
     dragModeRef.current = config.dragMode;
     yModeRef.current = config.yMode;
     xAxisChannelKeyRef.current = xAxisChannelKey;
+    maxDataPointsRef.current = maxDataPoints;
     heightRef.current = config.height;
     selectedFieldOptionsRef.current = selectedFieldOptions;
     selectedKeysRef.current = selectedKeys;
@@ -646,6 +664,7 @@ export default function PlotChartPanel({
     config.paused,
     config.yMode,
     hiddenKeySet,
+    maxDataPoints,
     onConfigChange,
     sampleMap,
     selectedFieldOptions,
@@ -684,6 +703,23 @@ export default function PlotChartPanel({
   const hasSamples = selectedFieldOptions.some(
     (field) => (sampleMap[field.channelKey]?.length ?? 0) > 0,
   );
+  const retainedSampleCounts = selectedFieldOptions.map((field) =>
+    Math.min(sampleMap[field.channelKey]?.length ?? 0, maxDataPoints),
+  );
+  const minimumSampleCount = retainedSampleCounts.length > 0
+    ? Math.min(...retainedSampleCounts)
+    : 0;
+  const maximumSampleCount = retainedSampleCounts.length > 0
+    ? Math.max(...retainedSampleCounts)
+    : 0;
+  const sampleCountLabel = minimumSampleCount === maximumSampleCount
+    ? maximumSampleCount.toLocaleString()
+    : `${minimumSampleCount.toLocaleString()}-${maximumSampleCount.toLocaleString()}`;
+  const sampleCountTitle = selectedFieldOptions.length > 0
+    ? selectedFieldOptions
+        .map((field, index) => `${field.displayName}: ${retainedSampleCounts[index].toLocaleString()}`)
+        .join('\n')
+    : 'No fields selected';
 
   const destroyPlot = useCallback(() => {
     if (liveUpdateFrameRef.current != null) {
@@ -914,6 +950,7 @@ export default function PlotChartPanel({
       sampleMapRef.current,
       fields.map((field) => field.channelKey),
       currentXAxisChannelKey,
+      maxDataPointsRef.current,
       sessionStartedAtMs,
       timelineMode,
     );
@@ -1184,6 +1221,7 @@ export default function PlotChartPanel({
       sampleMapRef.current,
       fields.map((field) => field.channelKey),
       xAxisChannelKey,
+      maxDataPoints,
       sessionStartedAtMs,
       timelineMode,
     );
@@ -1415,6 +1453,7 @@ export default function PlotChartPanel({
     applyScaleRanges,
     commitScaleRanges,
     destroyPlot,
+    maxDataPoints,
     selectedFieldKeySignature,
     sessionStartedAtMs,
     syncCursorToLatest,
@@ -1578,6 +1617,7 @@ export default function PlotChartPanel({
       sampleMapRef.current,
       fields.map((field) => field.channelKey),
       xAxisChannelKey,
+      maxDataPoints,
       sessionStartedAtMs,
       timelineMode,
     );
@@ -1606,6 +1646,7 @@ export default function PlotChartPanel({
     applySeriesVisibility,
     applyScaleRanges,
     clearEpoch,
+    maxDataPoints,
     selectedFieldKeySignature,
     sessionStartedAtMs,
     syncCursorToLatest,
@@ -1696,6 +1737,14 @@ export default function PlotChartPanel({
     });
   };
 
+  const commitMaxDataPoints = (input: HTMLInputElement) => {
+    const nextMaxDataPoints = normalizeChannelSampleLimit(Number(input.value));
+    input.value = String(nextMaxDataPoints);
+    if (nextMaxDataPoints === maxDataPoints) return;
+
+    onMaxDataPointsChange(nextMaxDataPoints);
+  };
+
   const handleXAxisChange = (channelKey: string) => {
     viewRef.current.x = null;
     xViewManuallyAdjustedRef.current = false;
@@ -1752,6 +1801,7 @@ export default function PlotChartPanel({
         ? container.clientWidth
         : 1;
     event.preventDefault();
+    event.stopPropagation();
     container.scrollBy({
       left: rawDelta * multiplier,
       behavior: 'smooth',
@@ -1821,7 +1871,7 @@ export default function PlotChartPanel({
 
         <div
           onWheel={handleFieldStripWheel}
-          className="plot-scrollbar-horizontal min-w-0 flex-1 overflow-x-auto"
+          className="plot-scrollbar-horizontal min-w-0 flex-1 overflow-x-auto overscroll-x-contain"
         >
           <div className="flex min-w-max items-center gap-1">
             {selectedMessage ? (
@@ -1852,8 +1902,8 @@ export default function PlotChartPanel({
         <select
           value={xAxisChannelKey}
           onChange={(event) => handleXAxisChange(event.target.value)}
-          className="h-7 max-w-40 rounded border border-slate-700 bg-slate-800 px-1.5 font-mono text-[10px] text-slate-300 outline-none"
-          title="X axis channel"
+          className="h-7 w-24 min-w-0 rounded border border-slate-700 bg-slate-800 px-1.5 font-mono text-[10px] text-slate-300 outline-none"
+          title={xAxisField ? `X axis: ${xAxisField.displayName}` : 'X axis: Time'}
         >
           <option value="">X: Time</option>
           {selectableFields.map((field) => (
@@ -1867,6 +1917,29 @@ export default function PlotChartPanel({
 
         <label
           className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
+          title={`${sampleCountTitle}\nMaximum plotted points per field`}
+        >
+          <span>Pts</span>
+          <span className="font-mono tabular-nums text-slate-300">{sampleCountLabel}</span>
+          <span>/</span>
+          <input
+            key={maxDataPoints}
+            type="number"
+            min={MIN_SAMPLES_PER_CHANNEL}
+            max={MAX_SAMPLES_PER_CHANNEL}
+            step={100}
+            defaultValue={maxDataPoints}
+            onBlur={(event) => commitMaxDataPoints(event.currentTarget)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur();
+            }}
+            className="h-5 w-14 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            aria-label="Maximum plotted points per field"
+          />
+        </label>
+
+        <label
+          className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
           title="Displayed decimal places"
         >
           <span>Dec</span>
@@ -1877,7 +1950,7 @@ export default function PlotChartPanel({
             step={1}
             value={decimalPlaces}
             onChange={(event) => handleDecimalPlacesChange(event.target.value)}
-            className="h-5 w-9 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            className="h-5 w-7 appearance-none rounded border border-slate-700 bg-slate-950 px-0.5 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
           />
         </label>
         <button
