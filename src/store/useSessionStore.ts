@@ -19,7 +19,9 @@ import { appendAppLog } from './useAppLogStore';
 // Buffer limits
 // ---------------------------------------------------------------------------
 
-const MAX_RAW_FRAMES = 2000;
+export const DEFAULT_MAX_RAW_FRAMES = 50000;
+export const MIN_RAW_FRAMES = 100;
+export const MAX_RAW_FRAMES = 1000000;
 export const DEFAULT_MAX_SAMPLES_PER_CHANNEL = 60000;
 export const MIN_SAMPLES_PER_CHANNEL = 100;
 export const MAX_SAMPLES_PER_CHANNEL = 1000000;
@@ -114,6 +116,7 @@ interface SessionState {
   channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
   channelSamplesBySession: Record<string, Record<string, ChannelSample[]>>;
   channelSampleLimitBySession: Record<string, number>;
+  rawFrameLimitBySession: Record<string, number>;
   logsBySession: Record<string, SessionLogEntry[]>;
 
   // Session start timestamps (for X-axis offset)
@@ -156,6 +159,7 @@ interface SessionState {
   clearDecodedGroups: (sessionId: string) => void;
   clearChannelSamples: (sessionId: string) => void;
   setChannelSampleLimit: (sessionId: string, maxSamples: number) => void;
+  setRawFrameLimit: (sessionId: string, maxFrames: number) => void;
   clearLogs: (sessionId: string) => void;
 
   // Remote log
@@ -237,6 +241,11 @@ export const selectActiveRemoteLogDownload = (
   return s.remoteLogDownloadBySession[s.activeSessionId] ?? null;
 };
 
+export const selectActiveRawFrameLimit = (s: SessionState): number => {
+  if (!s.activeSessionId) return DEFAULT_MAX_RAW_FRAMES;
+  return s.rawFrameLimitBySession[s.activeSessionId] ?? DEFAULT_MAX_RAW_FRAMES;
+};
+
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
@@ -252,6 +261,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   channelDescriptorsBySession: {},
   channelSamplesBySession: {},
   channelSampleLimitBySession: {},
+  rawFrameLimitBySession: {},
   logsBySession: {},
   sessionStartedAtMsById: {},
   sessionStatusMessageById: {},
@@ -297,6 +307,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         channelDescriptorsBySession: withoutKey(s.channelDescriptorsBySession, sessionId),
         channelSamplesBySession: withoutKey(s.channelSamplesBySession, sessionId),
         channelSampleLimitBySession: withoutKey(s.channelSampleLimitBySession, sessionId),
+        rawFrameLimitBySession: withoutKey(s.rawFrameLimitBySession, sessionId),
         logsBySession: withoutKey(s.logsBySession, sessionId),
       };
     }),
@@ -407,8 +418,9 @@ export const useSessionStore = create<SessionState>((set) => ({
       }
       const next = { ...s.rawFramesBySession };
       for (const [sid, frames] of Object.entries(bySession)) {
+        const limit = s.rawFrameLimitBySession[sid] ?? DEFAULT_MAX_RAW_FRAMES;
         const cur = next[sid] ?? [];
-        const merged = [...cur, ...frames].slice(-MAX_RAW_FRAMES);
+        const merged = [...cur, ...frames].slice(-limit);
         next[sid] = merged;
       }
       return { rawFramesBySession: next };
@@ -560,6 +572,32 @@ export const useSessionStore = create<SessionState>((set) => ({
           nextSamples === currentSamples
             ? s.channelSamplesBySession
             : { ...s.channelSamplesBySession, [sessionId]: nextSamples },
+      };
+    }),
+
+  setRawFrameLimit: (sessionId, maxFrames) =>
+    set((s) => {
+      const limit = Math.min(
+        MAX_RAW_FRAMES,
+        Math.max(MIN_RAW_FRAMES, Math.trunc(maxFrames)),
+      );
+      const currentLimit = s.rawFrameLimitBySession[sessionId] ?? DEFAULT_MAX_RAW_FRAMES;
+      if (limit === currentLimit) return {};
+
+      const currentFrames = s.rawFramesBySession[sessionId] ?? [];
+      const nextFrames = limit < currentLimit
+        ? currentFrames.slice(-limit)
+        : currentFrames;
+
+      return {
+        rawFrameLimitBySession: {
+          ...s.rawFrameLimitBySession,
+          [sessionId]: limit,
+        },
+        rawFramesBySession:
+          nextFrames === currentFrames
+            ? s.rawFramesBySession
+            : { ...s.rawFramesBySession, [sessionId]: nextFrames },
       };
     }),
 

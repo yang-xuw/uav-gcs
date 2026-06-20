@@ -4,8 +4,7 @@ import PanelErrorBoundary from './PanelErrorBoundary';
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
 
-const RawConsolePanel = lazy(() => import('./RawConsolePanel'));
-const SendPanel = lazy(() => import('./SendPanel'));
+const IoPanel = lazy(() => import('./IoPanel'));
 const SessionLogPanel = lazy(() => import('./SessionLogPanel'));
 const DecodedMessagesPanel = lazy(() => import('./DecodedMessagesPanel'));
 const PlotPanel = lazy(() => import('./PlotPanel'));
@@ -20,18 +19,13 @@ interface Props {
 }
 
 // ---------------------------------------------------------------------------
-// Placeholder (still used by decoded / plot / protocol)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Tab definition
 // ---------------------------------------------------------------------------
 
-type TabId = 'raw' | 'send' | 'decoded' | 'plot' | 'protocol' | 'logs';
+type TabId = 'io' | 'decoded' | 'plot' | 'protocol' | 'logs';
 
 const TABS: { id: TabId; label: string }[] = [
-  { id: 'raw', label: 'Raw' },
-  { id: 'send', label: 'Send' },
+  { id: 'io', label: 'I/O' },
   { id: 'decoded', label: 'Decoded' },
   { id: 'plot', label: 'Plot' },
   { id: 'protocol', label: 'Protocol' },
@@ -47,10 +41,10 @@ export default function SessionWorkspace({ onEditSession }: Props) {
   const config = useSessionStore(selectActiveConfig);
   const workspaceError = useSessionStore((s) => s.workspaceError);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
-  const [activeTab, setActiveTab] = useState<TabId>('raw');
+  const [activeTab, setActiveTab] = useState<TabId>('io');
 
   useEffect(() => {
-    setActiveTab('raw');
+    setActiveTab('io');
   }, [activeSessionId]);
 
   if (!activeSessionId || !config) {
@@ -65,10 +59,8 @@ export default function SessionWorkspace({ onEditSession }: Props) {
 
   const renderTabContent = () => {
     switch (activeTab) {
-      case 'raw':
-        return <RawConsolePanel sessionId={activeSessionId} />;
-      case 'send':
-        return <SendPanel sessionId={activeSessionId} />;
+      case 'io':
+        return <IoPanel sessionId={activeSessionId} />;
       case 'logs':
         return <SessionLogPanel sessionId={activeSessionId} />;
       case 'decoded':
