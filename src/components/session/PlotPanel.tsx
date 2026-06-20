@@ -1,5 +1,13 @@
-import { useCallback, useMemo, useState } from 'react';
-import { Plus } from 'lucide-react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { Grid2X2, Plus, Rows3 } from 'lucide-react';
 import {
   EMPTY_CHANNEL_DESCRIPTORS,
   EMPTY_CHANNEL_SAMPLES,
@@ -14,6 +22,17 @@ import type { ChannelDescriptor, ChannelSample } from '../../services/SessionBri
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+type PlotLayoutMode = 'list' | 'grid';
+
+const MIN_TWO_COLUMN_WIDTH = 860;
+const COLUMN_GAP_PX = 8;
+const MIN_COLUMN_PERCENT = 30;
+const MAX_COLUMN_PERCENT = 70;
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
 
 function makeId() {
   return `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -142,6 +161,11 @@ export default function PlotPanel({ sessionId }: Props) {
 
   const [charts, setCharts] = useState<PlotChartConfig[]>([]);
   const [clearEpoch, setClearEpoch] = useState(0);
+  const [layoutMode, setLayoutMode] = useState<PlotLayoutMode>('list');
+  const [columnSplitPercent, setColumnSplitPercent] = useState(50);
+  const [contentWidth, setContentWidth] = useState(0);
+  const [isResizingColumns, setIsResizingColumns] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const availableChannels = useMemo(
     () => buildAvailableChannels(descriptors, sampleMap),
@@ -153,6 +177,23 @@ export default function PlotPanel({ sessionId }: Props) {
   );
   const unsupported = caps === null || !caps.numericChannels;
   const isLive = status === 'connected' || status === 'ready';
+  const hasChartContent = charts.length > 0 && availableChannels.length > 0 && !unsupported;
+  const showTwoColumns = layoutMode === 'grid' && contentWidth >= MIN_TWO_COLUMN_WIDTH;
+
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) {
+      setContentWidth(0);
+      return;
+    }
+
+    const updateWidth = () => setContentWidth(container.clientWidth);
+    updateWidth();
+
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [hasChartContent]);
 
   const handleAddChart = useCallback(() => {
     setCharts((prev) => [...prev, defaultConfig()]);
@@ -170,6 +211,56 @@ export default function PlotPanel({ sessionId }: Props) {
     clearChannelSamples(sessionId);
     setClearEpoch((e) => e + 1);
   }, [sessionId, clearChannelSamples]);
+
+  const updateColumnSplit = useCallback((clientX: number) => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const rect = container.getBoundingClientRect();
+    const availableWidth = rect.width - COLUMN_GAP_PX;
+    if (availableWidth <= 0) return;
+
+    const leftColumnWidth = clientX - rect.left - COLUMN_GAP_PX / 2;
+    const percent = (leftColumnWidth / availableWidth) * 100;
+    setColumnSplitPercent(clamp(percent, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT));
+  }, []);
+
+  const handleDividerPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setIsResizingColumns(true);
+      updateColumnSplit(event.clientX);
+    },
+    [updateColumnSplit],
+  );
+
+  const handleDividerPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+      updateColumnSplit(event.clientX);
+    },
+    [updateColumnSplit],
+  );
+
+  const handleDividerPointerEnd = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      setIsResizingColumns(false);
+    },
+    [],
+  );
+
+  const handleDividerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const direction = event.key === 'ArrowLeft' ? -2 : 2;
+    setColumnSplitPercent((current) =>
+      clamp(current + direction, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT),
+    );
+  }, []);
 
   // --- Render ---
 
@@ -206,21 +297,78 @@ export default function PlotPanel({ sessionId }: Props) {
       );
     }
 
+    const renderChart = (cfg: PlotChartConfig) => (
+      <PlotChartPanel
+        key={cfg.id}
+        config={cfg}
+        messageOptions={messageOptions}
+        sampleMap={sampleMap}
+        sessionStartedAtMs={startedAt}
+        onConfigChange={(next) => handleConfigChange(cfg.id, next)}
+        onRemove={() => handleRemove(cfg.id)}
+        timelineMode={timelineMode}
+        clearEpoch={clearEpoch}
+      />
+    );
+
+    const leftCharts = showTwoColumns
+      ? charts.filter((_, index) => index % 2 === 0)
+      : charts;
+    const rightCharts = showTwoColumns
+      ? charts.filter((_, index) => index % 2 === 1)
+      : [];
+
     return (
-      <div className="flex-1 overflow-y-auto [&::-webkit-scrollbar]:hidden">
-        {charts.map((cfg) => (
-          <PlotChartPanel
-            key={cfg.id}
-            config={cfg}
-            messageOptions={messageOptions}
-            sampleMap={sampleMap}
-            sessionStartedAtMs={startedAt}
-            onConfigChange={(next) => handleConfigChange(cfg.id, next)}
-            onRemove={() => handleRemove(cfg.id)}
-            timelineMode={timelineMode}
-            clearEpoch={clearEpoch}
-          />
-        ))}
+      <div
+        ref={scrollContainerRef}
+        data-plot-scroll-container
+        className="plot-scrollbar flex-1 overflow-y-scroll [scrollbar-gutter:stable]"
+      >
+        {showTwoColumns ? (
+          <div className="flex items-stretch">
+            <div
+              className="min-w-0 basis-0"
+              style={{ flexGrow: columnSplitPercent }}
+            >
+              {leftCharts.map(renderChart)}
+            </div>
+
+            <div
+              role="separator"
+              aria-label="Resize plot columns"
+              aria-orientation="vertical"
+              aria-valuemin={MIN_COLUMN_PERCENT}
+              aria-valuemax={MAX_COLUMN_PERCENT}
+              aria-valuenow={Math.round(columnSplitPercent)}
+              tabIndex={0}
+              onPointerDown={handleDividerPointerDown}
+              onPointerMove={handleDividerPointerMove}
+              onPointerUp={handleDividerPointerEnd}
+              onPointerCancel={handleDividerPointerEnd}
+              onDoubleClick={() => setColumnSplitPercent(50)}
+              onKeyDown={handleDividerKeyDown}
+              className="group relative z-30 w-2 shrink-0 cursor-col-resize touch-none outline-none"
+              title="Drag to resize columns; double-click to reset"
+            >
+              <div
+                className={`mx-auto h-full w-px transition-colors ${
+                  isResizingColumns
+                    ? 'bg-emerald-400'
+                    : 'bg-slate-700 group-hover:bg-emerald-500 group-focus-visible:bg-emerald-400'
+                }`}
+              />
+            </div>
+
+            <div
+              className="min-w-0 basis-0"
+              style={{ flexGrow: 100 - columnSplitPercent }}
+            >
+              {rightCharts.map(renderChart)}
+            </div>
+          </div>
+        ) : (
+          <div>{leftCharts.map(renderChart)}</div>
+        )}
       </div>
     );
   };
@@ -229,11 +377,49 @@ export default function PlotPanel({ sessionId }: Props) {
     <div className="flex flex-col h-full bg-slate-950">
       {/* Toolbar */}
       <div className="flex items-center gap-3 px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs">
+        <button
+          onClick={handleClear}
+          className="px-2 py-0.5 text-[10px] text-slate-500 hover:text-red-400 transition-colors"
+        >
+          Clear Data
+        </button>
+
         <span className="text-slate-500 tabular-nums">
           {messageOptions.length} messages / {availableChannels.length} channels / {charts.length} charts
         </span>
 
         <div className="flex-1" />
+
+        <div className="flex h-6 items-center overflow-hidden rounded border border-slate-700 bg-slate-950">
+          <button
+            type="button"
+            onClick={() => setLayoutMode('list')}
+            className={`flex h-full w-7 items-center justify-center transition-colors ${
+              layoutMode === 'list'
+                ? 'bg-slate-700 text-slate-200'
+                : 'text-slate-500 hover:text-slate-300'
+            }`}
+            title="Single-column view"
+            aria-label="Single-column view"
+            aria-pressed={layoutMode === 'list'}
+          >
+            <Rows3 size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setLayoutMode('grid')}
+            className={`flex h-full w-7 items-center justify-center border-l border-slate-700 transition-colors ${
+              layoutMode === 'grid'
+                ? 'bg-slate-700 text-slate-200'
+                : 'text-slate-500 hover:text-slate-300'
+            }`}
+            title="Two-column view"
+            aria-label="Two-column view"
+            aria-pressed={layoutMode === 'grid'}
+          >
+            <Grid2X2 size={13} />
+          </button>
+        </div>
 
         <button
           onClick={handleAddChart}
@@ -241,13 +427,6 @@ export default function PlotPanel({ sessionId }: Props) {
           className="flex items-center gap-1 px-2 py-0.5 text-[10px] bg-emerald-800 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-200 rounded transition-colors"
         >
           <Plus size={12} /> Add Chart
-        </button>
-
-        <button
-          onClick={handleClear}
-          className="px-2 py-0.5 text-[10px] text-slate-500 hover:text-red-400 transition-colors"
-        >
-          Clear Data
         </button>
       </div>
 

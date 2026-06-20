@@ -119,3 +119,47 @@ code {
   background: rgba(14, 165, 233, 0.2) !important;
   border: 1px solid rgba(56, 189, 248, 0.95);
 }
+
+.plot-scrollbar,
+.plot-scrollbar-horizontal {
+  scrollbar-color: #475569 #0f172a;
+  scrollbar-width: thin;
+}
+
+.plot-scrollbar::-webkit-scrollbar {
+  width: 10px;
+}
+
+.plot-scrollbar::-webkit-scrollbar-track {
+  background: #0f172a;
+  border-left: 1px solid #1e293b;
+}
+
+.plot-scrollbar::-webkit-scrollbar-thumb {
+  background: #475569;
+  border: 2px solid #0f172a;
+  border-radius: 999px;
+}
+
+.plot-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+.plot-scrollbar-horizontal::-webkit-scrollbar {
+  height: 10px;
+}
+
+.plot-scrollbar-horizontal::-webkit-scrollbar-track {
+  background: #0f172a;
+  border-top: 1px solid #1e293b;
+}
+
+.plot-scrollbar-horizontal::-webkit-scrollbar-thumb {
+  background: #475569;
+  border: 2px solid #0f172a;
+  border-radius: 999px;
+}
+
+.plot-scrollbar-horizontal::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}

@@ -465,6 +465,16 @@ function hasDataSamples(data: uPlot.AlignedData | null): boolean {
   return false;
 }
 
+function configurePlotDrag(plot: uPlot, dragMode: DragMode) {
+  const drag = plot.cursor.drag;
+  if (!drag) return;
+
+  drag.x = dragMode === 'zoom';
+  drag.y = dragMode === 'zoom';
+  drag.setScale = false;
+  plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+}
+
 export default function PlotChartPanel({
   config,
   messageOptions,
@@ -482,6 +492,7 @@ export default function PlotChartPanel({
   const tooltipWidthsRef = useRef<TooltipWidths>({ time: 3, valuesByKey: new Map() });
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const interactionsCleanupRef = useRef<(() => void) | null>(null);
+  const sampleMapRef = useRef(sampleMap);
 
   const pausedRef = useRef(config.paused);
   const dragModeRef = useRef(config.dragMode);
@@ -491,6 +502,7 @@ export default function PlotChartPanel({
   const xAxisChannelKeyRef = useRef(xAxisChannelKey);
   const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
   const decimalPlacesRef = useRef(decimalPlaces);
+  const heightRef = useRef(config.height);
   const selectedKeysRef = useRef<string[]>([]);
   const hiddenKeysRef = useRef<Set<string>>(new Set());
   const mouseInsideRef = useRef(false);
@@ -502,16 +514,11 @@ export default function PlotChartPanel({
   const handledClearEpochRef = useRef(clearEpoch);
 
   const onConfigChangeRef = useRef(onConfigChange);
-  onConfigChangeRef.current = onConfigChange;
 
   const [cursorInfo, setCursorInfo] = useState<CursorInfo | null>(null);
   const [tooltipWidth, setTooltipWidth] = useState(0);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [hiddenChannelKeys, setHiddenChannelKeys] = useState<string[]>([]);
-
-  pausedRef.current = config.paused;
-  dragModeRef.current = config.dragMode;
-  yModeRef.current = config.yMode;
 
   const fieldByKey = useMemo(() => {
     const map = new Map<string, PlotFieldOption>();
@@ -541,11 +548,39 @@ export default function PlotChartPanel({
   );
 
   const selectedFieldOptionsRef = useRef(selectedFieldOptions);
-  selectedFieldOptionsRef.current = selectedFieldOptions;
+  const selectedKeys = useMemo(
+    () => selectedFieldOptions.map((field) => field.channelKey),
+    [selectedFieldOptions],
+  );
+  const selectedKeySet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const hiddenKeySet = useMemo(
+    () => new Set(hiddenChannelKeys.filter((key) => selectedKeySet.has(key))),
+    [hiddenChannelKeys, selectedKeySet],
+  );
 
-  const hiddenKeySet = useMemo(() => new Set(hiddenChannelKeys), [hiddenChannelKeys]);
-  hiddenKeysRef.current = hiddenKeySet;
-  selectedKeysRef.current = selectedFieldOptions.map((field) => field.channelKey);
+  useLayoutEffect(() => {
+    onConfigChangeRef.current = onConfigChange;
+    pausedRef.current = config.paused;
+    dragModeRef.current = config.dragMode;
+    yModeRef.current = config.yMode;
+    xAxisChannelKeyRef.current = xAxisChannelKey;
+    heightRef.current = config.height;
+    selectedFieldOptionsRef.current = selectedFieldOptions;
+    selectedKeysRef.current = selectedKeys;
+    hiddenKeysRef.current = hiddenKeySet;
+    sampleMapRef.current = sampleMap;
+  }, [
+    config.dragMode,
+    config.height,
+    config.paused,
+    config.yMode,
+    hiddenKeySet,
+    onConfigChange,
+    sampleMap,
+    selectedFieldOptions,
+    selectedKeys,
+    xAxisChannelKey,
+  ]);
 
   const selectedFieldKeySignature = useMemo(
     () => selectedFieldOptions.map((field) => field.channelKey).join('\u0000'),
@@ -553,8 +588,8 @@ export default function PlotChartPanel({
   );
 
   const hiddenKeySignature = useMemo(
-    () => hiddenChannelKeys.join('\u0000'),
-    [hiddenChannelKeys],
+    () => [...hiddenKeySet].join('\u0000'),
+    [hiddenKeySet],
   );
   const hasCursorInfo = cursorInfo !== null;
 
@@ -802,6 +837,15 @@ export default function PlotChartPanel({
       let lastClientY = 0;
 
       const handleWheel = (event: WheelEvent) => {
+        if (event.shiftKey) {
+          event.preventDefault();
+          const scrollContainer = wrapper.closest<HTMLElement>('[data-plot-scroll-container]');
+          const scrollDelta =
+            Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+          scrollContainer?.scrollBy({ top: scrollDelta });
+          return;
+        }
+
         event.preventDefault();
 
         const overRect = over.getBoundingClientRect();
@@ -981,24 +1025,9 @@ export default function PlotChartPanel({
     });
   }, [config.selectedMessageName, selectedMessage, config]);
 
-  // Clean up hidden keys when selected keys change
-  useEffect(() => {
-    setHiddenChannelKeys((prev) => {
-      const valid = new Set(config.selectedChannelKeys);
-      const next = prev.filter((key) => valid.has(key));
-      if (next.length === prev.length && next.every((key, index) => key === prev[index])) {
-        return prev;
-      }
-      return next;
-    });
-  }, [config.selectedChannelKeys]);
-
-  useEffect(() => {
-    xAxisChannelKeyRef.current = xAxisChannelKey;
-  }, [xAxisChannelKey]);
-
   // Create / destroy uPlot
   useEffect(() => {
+    const fields = selectedFieldOptionsRef.current;
     const previousView = {
       x: viewRef.current.x ? { ...viewRef.current.x } : null,
       y: viewRef.current.y ? { ...viewRef.current.y } : null,
@@ -1008,24 +1037,23 @@ export default function PlotChartPanel({
       : null;
     destroyPlot();
     dataRef.current = null;
-    setCursorInfo(null);
 
-    if (!plotHostRef.current || selectedFieldOptions.length === 0) {
+    if (!plotHostRef.current || fields.length === 0) {
       return;
     }
 
     const aligned = buildAlignedData(
-      sampleMap,
-      selectedFieldOptions.map((field) => field.channelKey),
+      sampleMapRef.current,
+      fields.map((field) => field.channelKey),
       xAxisChannelKey,
       sessionStartedAtMs,
       timelineMode,
     );
-    const initialData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
+    const initialData = aligned ?? emptyAlignedData(fields.length);
     dataRef.current = initialData;
     tooltipWidthsRef.current = computeTooltipWidths(
       initialData,
-      selectedFieldOptions,
+      fields,
       decimalPlacesRef.current,
     );
 
@@ -1036,7 +1064,7 @@ export default function PlotChartPanel({
 
     const options: uPlot.Options = {
       width,
-      height: config.height,
+      height: heightRef.current,
       legend: { show: false },
       focus: { alpha: 1 },
       cursor: {
@@ -1172,7 +1200,7 @@ export default function PlotChartPanel({
       },
       series: [
         {},
-        ...selectedFieldOptions.map((field, index) => ({
+        ...fields.map((field, index) => ({
           label: field.displayName,
           stroke: SERIES_COLORS[index % SERIES_COLORS.length],
           width: 1.6,
@@ -1185,6 +1213,7 @@ export default function PlotChartPanel({
     const plot = new uPlot(options, initialData, plotHostRef.current);
     plotRef.current = plot;
     attachInteractions(plot);
+    configurePlotDrag(plot, dragModeRef.current);
     applySeriesVisibility(plot);
 
     const initialXs = initialData[0] as number[];
@@ -1220,9 +1249,7 @@ export default function PlotChartPanel({
       fixedYRangeRef.current = initialYRange;
     }
 
-    if (aligned) {
-      syncCursorToLatest(plot);
-    }
+    syncCursorToLatest(plot);
 
     return () => {
       destroyPlot();
@@ -1232,7 +1259,6 @@ export default function PlotChartPanel({
     applySeriesVisibility,
     applyScaleRanges,
     commitScaleRanges,
-    config.height,
     destroyPlot,
     selectedFieldKeySignature,
     sessionStartedAtMs,
@@ -1245,13 +1271,9 @@ export default function PlotChartPanel({
   // Sync drag mode to uPlot cursor
   useEffect(() => {
     const plot = plotRef.current;
-    const drag = plot?.cursor.drag;
-    if (!plot || !drag) return;
+    if (!plot) return;
 
-    drag.x = config.dragMode === 'zoom';
-    drag.y = config.dragMode === 'zoom';
-    drag.setScale = false;
-    plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+    configurePlotDrag(plot, config.dragMode);
 
     if (!config.paused && hasDataSamples(dataRef.current)) {
       syncCursorToLatest(plot);
@@ -1266,21 +1288,22 @@ export default function PlotChartPanel({
     }
 
     const plot = plotRef.current;
-    if (!plot || selectedFieldOptions.length === 0 || pausedRef.current) return;
+    const fields = selectedFieldOptionsRef.current;
+    if (!plot || fields.length === 0 || pausedRef.current) return;
 
     const aligned = buildAlignedData(
       sampleMap,
-      selectedFieldOptions.map((field) => field.channelKey),
+      fields.map((field) => field.channelKey),
       xAxisChannelKey,
       sessionStartedAtMs,
       timelineMode,
     );
-    const nextData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
+    const nextData = aligned ?? emptyAlignedData(fields.length);
 
     dataRef.current = nextData;
     tooltipWidthsRef.current = computeTooltipWidths(
       nextData,
-      selectedFieldOptions,
+      fields,
       decimalPlacesRef.current,
     );
     plot.setData(nextData, false);
@@ -1303,6 +1326,7 @@ export default function PlotChartPanel({
     }
   }, [
     applyScaleRanges,
+    clearEpoch,
     config.paused,
     sampleMap,
     selectedFieldKeySignature,
@@ -1403,20 +1427,21 @@ export default function PlotChartPanel({
 
     const plot = plotRef.current;
     if (!plot) return;
+    const fields = selectedFieldOptionsRef.current;
 
     const aligned = buildAlignedData(
-      sampleMap,
-      selectedFieldOptions.map((field) => field.channelKey),
+      sampleMapRef.current,
+      fields.map((field) => field.channelKey),
       xAxisChannelKey,
       sessionStartedAtMs,
       timelineMode,
     );
-    const nextData = aligned ?? emptyAlignedData(selectedFieldOptions.length);
+    const nextData = aligned ?? emptyAlignedData(fields.length);
 
     dataRef.current = nextData;
     tooltipWidthsRef.current = computeTooltipWidths(
       nextData,
-      selectedFieldOptions,
+      fields,
       decimalPlacesRef.current,
     );
     plot.setData(nextData, false);
@@ -1429,11 +1454,7 @@ export default function PlotChartPanel({
     applyScaleRanges(plot, nextWindow);
     applySeriesVisibility(plot);
 
-    if (aligned) {
-      syncCursorToLatest(plot);
-    } else {
-      setCursorInfo(null);
-    }
+    syncCursorToLatest(plot);
   }, [
     applySeriesVisibility,
     applyScaleRanges,
@@ -1565,6 +1586,26 @@ export default function PlotChartPanel({
     );
   };
 
+  const handleFieldStripWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    const container = event.currentTarget;
+    if (container.scrollWidth <= container.clientWidth) return;
+
+    const rawDelta =
+      Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (rawDelta === 0) return;
+
+    const multiplier = event.deltaMode === 1
+      ? 16
+      : event.deltaMode === 2
+        ? container.clientWidth
+        : 1;
+    event.preventDefault();
+    container.scrollBy({
+      left: rawDelta * multiplier,
+      behavior: 'smooth',
+    });
+  };
+
   const resizeRef = useRef({ startY: 0, startHeight: 0 });
   const handleResizeMouseDown = (event: React.MouseEvent) => {
     event.preventDefault();
@@ -1578,10 +1619,11 @@ export default function PlotChartPanel({
     const handleMove = (moveEvent: MouseEvent) => {
       const delta = moveEvent.clientY - resizeRef.current.startY;
       const nextHeight = Math.max(MIN_CHART_HEIGHT, resizeRef.current.startHeight + delta);
-      plotRef.current?.setSize({
-        width: plotRef.current.width,
-        height: nextHeight,
-      });
+      const wrapper = wrapperRef.current;
+      const plot = plotRef.current;
+
+      if (wrapper) wrapper.style.height = `${nextHeight}px`;
+      if (plot) plot.setSize({ width: plot.width, height: nextHeight });
     };
 
     const handleUp = (upEvent: MouseEvent) => {
@@ -1625,7 +1667,10 @@ export default function PlotChartPanel({
           ))}
         </select>
 
-        <div className="min-w-0 flex-1 overflow-x-auto [&::-webkit-scrollbar]:hidden">
+        <div
+          onWheel={handleFieldStripWheel}
+          className="plot-scrollbar-horizontal min-w-0 flex-1 overflow-x-auto"
+        >
           <div className="flex min-w-max items-center gap-1">
             {selectedMessage ? (
               selectableFields.map((field) => {
@@ -1734,7 +1779,7 @@ export default function PlotChartPanel({
       <div
         ref={wrapperRef}
         className="relative overflow-hidden bg-slate-950"
-        style={{ minHeight: config.height }}
+        style={{ height: config.height }}
       >
         <div ref={plotHostRef} className="uplot-dark" />
 
@@ -1831,19 +1876,13 @@ export default function PlotChartPanel({
         )}
 
         {selectedFieldOptions.length === 0 && config.selectedMessageName === '' && (
-          <div
-            className="absolute inset-0 flex items-center justify-center text-xs text-slate-600"
-            style={{ height: config.height }}
-          >
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-600">
             Select a message to start plotting.
           </div>
         )}
 
         {selectedFieldOptions.length === 0 && config.selectedMessageName !== '' && (
-          <div
-            className="absolute inset-0 flex items-center justify-center text-xs text-slate-600"
-            style={{ height: config.height }}
-          >
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-600">
             Select one or more fields from the chosen message.
           </div>
         )}
