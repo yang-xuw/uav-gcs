@@ -71,7 +71,11 @@ interface TooltipWidths {
   valuesByKey: Map<string, number>;
 }
 
+type FacetedSeriesData = [xValues: number[], yValues: (number | null)[]];
+
 const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa'];
+const PLOT_TARGET_FPS = 60;
+const PLOT_FRAME_INTERVAL_MS = 1000 / PLOT_TARGET_FPS;
 const LIVE_WINDOW_S = 5;
 const MIN_CHART_HEIGHT = 120;
 const MIN_X_SPAN_S = 0.001;
@@ -165,31 +169,59 @@ function computeTooltipWidths(
   data: uPlot.AlignedData,
   fields: PlotFieldOption[],
   decimalPlaces: number,
+  faceted: boolean,
 ): TooltipWidths {
-  const xs = data[0] as number[];
   let time = 3;
-  for (const x of xs) {
-    if (Number.isFinite(x)) {
-      time = Math.max(time, reservedNumberWidth(x, decimalPlaces) + 3);
-    }
-  }
-
   const valuesByKey = new Map<string, number>();
+
   fields.forEach((field, fieldIndex) => {
-    const values = data[fieldIndex + 1] as (number | null)[];
-    let width = 1 + (field.unit?.length ?? 0);
+    const [xs, values] = getSeriesArrays(data, fieldIndex + 1, faceted);
+    let maxAbsX = 0;
+    let maxAbsValue = 0;
+
+    for (const x of xs) {
+      if (Number.isFinite(x)) maxAbsX = Math.max(maxAbsX, Math.abs(x));
+    }
     for (const value of values) {
       if (value != null && Number.isFinite(value)) {
-        width = Math.max(
-          width,
-          reservedNumberWidth(value, decimalPlaces) + (field.unit?.length ?? 0),
-        );
+        maxAbsValue = Math.max(maxAbsValue, Math.abs(value));
       }
     }
+
+    time = Math.max(time, reservedNumberWidth(maxAbsX, decimalPlaces) + 3);
+    const width = Math.max(
+      1 + (field.unit?.length ?? 0),
+      reservedNumberWidth(maxAbsValue, decimalPlaces) + (field.unit?.length ?? 0),
+    );
     valuesByKey.set(field.channelKey, width);
   });
 
   return { time, valuesByKey };
+}
+
+function getSeriesArrays(
+  data: uPlot.AlignedData,
+  seriesIndex: number,
+  faceted: boolean,
+): FacetedSeriesData {
+  if (faceted) {
+    return data[seriesIndex] as unknown as FacetedSeriesData;
+  }
+
+  return [
+    data[0] as number[],
+    data[seriesIndex] as (number | null)[],
+  ];
+}
+
+function getPrimaryXs(data: uPlot.AlignedData, faceted: boolean): number[] {
+  if (!faceted) return data[0] as number[];
+
+  for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
+    const xs = (data[seriesIndex] as unknown as FacetedSeriesData | undefined)?.[0];
+    if (xs && xs.length > 0) return xs;
+  }
+  return [];
 }
 
 function interpolateSeriesValue(
@@ -228,7 +260,7 @@ function interpolateSeriesValue(
   return leftValue + (rightValue - leftValue) * ratio;
 }
 
-function findNearestSeriesPoint(
+function findNearestSortedSeriesPoint(
   xs: number[],
   ys: (number | null)[],
   x: number,
@@ -261,29 +293,53 @@ function findNearestSeriesPoint(
   return { x: xs[pointIndex], value };
 }
 
+function findNearestUnsortedSeriesPoint(
+  xs: number[],
+  ys: (number | null)[],
+  x: number,
+): { x: number; value: number } | null {
+  let nearestIndex = -1;
+  let nearestDistance = Infinity;
+
+  for (let index = 0; index < xs.length; index += 1) {
+    const value = ys[index];
+    if (value == null || !Number.isFinite(value)) continue;
+
+    const distance = Math.abs(xs[index] - x);
+    if (distance < nearestDistance) {
+      nearestIndex = index;
+      nearestDistance = distance;
+    }
+  }
+
+  return nearestIndex < 0 ? null : { x: xs[nearestIndex], value: ys[nearestIndex]! };
+}
+
 function computeYRange(
   data: uPlot.AlignedData,
   selectedKeys: string[],
   hiddenKeys: Set<string>,
   xMin: number,
   xMax: number,
+  faceted: boolean,
 ): { min: number; max: number } {
-  const xs = data[0] as number[];
   let min = Infinity;
   let max = -Infinity;
 
   for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
     if (hiddenKeys.has(selectedKeys[seriesIndex - 1])) continue;
 
-    const ys = data[seriesIndex] as (number | null)[];
-    const edgeValues = [
-      interpolateSeriesValue(xs, ys, xMin),
-      interpolateSeriesValue(xs, ys, xMax),
-    ];
-    for (const value of edgeValues) {
-      if (value == null || !Number.isFinite(value)) continue;
-      min = Math.min(min, value);
-      max = Math.max(max, value);
+    const [xs, ys] = getSeriesArrays(data, seriesIndex, faceted);
+    if (!faceted) {
+      const edgeValues = [
+        interpolateSeriesValue(xs, ys, xMin),
+        interpolateSeriesValue(xs, ys, xMax),
+      ];
+      for (const value of edgeValues) {
+        if (value == null || !Number.isFinite(value)) continue;
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+      }
     }
 
     for (let pointIndex = 0; pointIndex < xs.length; pointIndex += 1) {
@@ -300,40 +356,61 @@ function computeYRange(
   return { min: min - pad, max: max + pad };
 }
 
-function emptyAlignedData(seriesCount: number): uPlot.AlignedData {
+function emptyPlotData(seriesCount: number, faceted: boolean): uPlot.AlignedData {
+  if (faceted) {
+    return [
+      null,
+      ...Array.from({ length: seriesCount }, () => [[], []]),
+    ] as unknown as uPlot.AlignedData;
+  }
+
   return [
     [0, 1],
     ...Array.from({ length: seriesCount }, () => [null, null]),
   ] as uPlot.AlignedData;
 }
 
-function interpolateSampleAtTimestamp(
-  samples: ChannelSample[],
-  timestampMs: number,
-): number | null {
-  let low = 0;
-  let high = samples.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (samples[mid].timestampMs < timestampMs) low = mid + 1;
-    else high = mid;
+function buildFacetedSeries(
+  xSamples: ChannelSample[],
+  ySamples: ChannelSample[],
+): FacetedSeriesData {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  let yIndex = 0;
+
+  for (const xSample of xSamples) {
+    if (!Number.isFinite(xSample.value)) continue;
+
+    while (
+      yIndex + 1 < ySamples.length &&
+      ySamples[yIndex + 1].timestampMs <= xSample.timestampMs
+    ) {
+      yIndex += 1;
+    }
+
+    const left = ySamples[yIndex];
+    if (!left) continue;
+
+    let yValue: number | null = null;
+    if (left.timestampMs === xSample.timestampMs) {
+      yValue = left.value;
+    } else {
+      const right = ySamples[yIndex + 1];
+      if (right && left.timestampMs < xSample.timestampMs) {
+        const span = right.timestampMs - left.timestampMs;
+        if (span > 0) {
+          const ratio = (xSample.timestampMs - left.timestampMs) / span;
+          yValue = left.value + (right.value - left.value) * ratio;
+        }
+      }
+    }
+
+    if (yValue == null || !Number.isFinite(yValue)) continue;
+    xs.push(xSample.value);
+    ys.push(yValue);
   }
 
-  if (low < samples.length && samples[low].timestampMs === timestampMs) {
-    return samples[low].value;
-  }
-
-  const left = low - 1;
-  const right = low;
-  if (left < 0 || right >= samples.length) return null;
-
-  const leftSample = samples[left];
-  const rightSample = samples[right];
-  const span = rightSample.timestampMs - leftSample.timestampMs;
-  if (span <= 0) return leftSample.value;
-
-  const ratio = (timestampMs - leftSample.timestampMs) / span;
-  return leftSample.value + (rightSample.value - leftSample.value) * ratio;
+  return [xs, ys];
 }
 
 function buildAlignedData(
@@ -346,33 +423,15 @@ function buildAlignedData(
   if (selectedKeys.length === 0) return null;
 
   if (xAxisChannelKey) {
-    const xByTimestamp = new Map<number, number>();
-    for (const sample of sampleMap[xAxisChannelKey] ?? []) {
-      if (Number.isFinite(sample.value)) {
-        xByTimestamp.set(sample.timestampMs, sample.value);
-      }
-    }
-    if (xByTimestamp.size === 0) return null;
+    const xSamples = sampleMap[xAxisChannelKey] ?? [];
+    if (xSamples.length === 0) return null;
 
-    const rows = [...xByTimestamp]
-      .map(([timestampMs, x]) => ({ timestampMs, x }))
-      .sort((a, b) => a.x - b.x || a.timestampMs - b.timestampMs);
-    const ySamples = selectedKeys.map((key) =>
-      [...(sampleMap[key] ?? [])]
-        .filter((sample) => Number.isFinite(sample.value))
-        .sort((a, b) => a.timestampMs - b.timestampMs),
+    const series = selectedKeys.map((key) =>
+      buildFacetedSeries(xSamples, sampleMap[key] ?? []),
     );
+    if (!series.some(([xs]) => xs.length > 0)) return null;
 
-    const xs = rows.map((row) => row.x);
-    const ys = ySamples.map((samples) =>
-      rows.map((row) => interpolateSampleAtTimestamp(samples, row.timestampMs)),
-    );
-    if (rows.length === 1) {
-      xs.push(rows[0].x + Math.max(Math.abs(rows[0].x) * 1e-6, 1e-6));
-      ys.forEach((values) => values.push(null));
-    }
-
-    return [xs, ...ys] as uPlot.AlignedData;
+    return [null, ...series] as unknown as uPlot.AlignedData;
   }
 
   const tsSet = new Set<number>();
@@ -407,13 +466,22 @@ function computeFullWindow(
 ): { min: number; max: number } {
   if (xs.length === 0) return { min: 0, max: LIVE_WINDOW_S };
 
-  const first = xs[0];
-  const last = xs[xs.length - 1];
-  if (last - first < minSpan) {
-    return { min: first, max: first + Math.max(1, LIVE_WINDOW_S / 5) };
+  let min = Infinity;
+  let max = -Infinity;
+  for (const x of xs) {
+    if (!Number.isFinite(x)) continue;
+    min = Math.min(min, x);
+    max = Math.max(max, x);
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    return { min: 0, max: LIVE_WINDOW_S };
+  }
+  if (max - min < minSpan) {
+    const span = Math.max(Math.abs(min) * 1e-6, minSpan);
+    return { min: min - span / 2, max: min + span / 2 };
   }
 
-  return { min: first, max: last };
+  return { min, max };
 }
 
 function computeFollowWindow(
@@ -452,11 +520,11 @@ function zoomRange(
   return { min: nextMin, max: nextMax };
 }
 
-function hasDataSamples(data: uPlot.AlignedData | null): boolean {
+function hasDataSamples(data: uPlot.AlignedData | null, faceted: boolean): boolean {
   if (!data || data.length < 2) return false;
 
   for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
-    const ys = data[seriesIndex] as (number | null)[];
+    const [, ys] = getSeriesArrays(data, seriesIndex, faceted);
     if (ys.some((value) => value != null && !Number.isNaN(value))) {
       return true;
     }
@@ -493,6 +561,9 @@ export default function PlotChartPanel({
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const interactionsCleanupRef = useRef<(() => void) | null>(null);
   const sampleMapRef = useRef(sampleMap);
+  const liveUpdateFrameRef = useRef<number | null>(null);
+  const lastPlotRefreshAtRef = useRef(0);
+  const xViewManuallyAdjustedRef = useRef(false);
 
   const pausedRef = useRef(config.paused);
   const dragModeRef = useRef(config.dragMode);
@@ -615,6 +686,10 @@ export default function PlotChartPanel({
   );
 
   const destroyPlot = useCallback(() => {
+    if (liveUpdateFrameRef.current != null) {
+      cancelAnimationFrame(liveUpdateFrameRef.current);
+      liveUpdateFrameRef.current = null;
+    }
     interactionsCleanupRef.current?.();
     interactionsCleanupRef.current = null;
 
@@ -637,6 +712,7 @@ export default function PlotChartPanel({
       hiddenKeysRef.current,
       xScale.min,
       xScale.max,
+      Boolean(xAxisChannelKeyRef.current),
     );
     plot.batch(() => plot.setScale('y', nextRange));
     viewRef.current.y = nextRange;
@@ -676,6 +752,7 @@ export default function PlotChartPanel({
               hiddenKeysRef.current,
               nextX.min,
               nextX.max,
+              Boolean(xAxisChannelKeyRef.current),
             )
           : nextFixedY;
 
@@ -700,7 +777,7 @@ export default function PlotChartPanel({
         return;
       }
 
-      const xs = data[0] as number[];
+      const faceted = Boolean(xAxisChannelKeyRef.current);
       const x = plot.posToVal(cursorLeft, 'x');
       const overRect = plot.over.getBoundingClientRect();
       const wrapper = wrapperRef.current;
@@ -715,11 +792,10 @@ export default function PlotChartPanel({
       options.forEach((field, seriesIndex) => {
         if (hiddenKeysRef.current.has(field.channelKey)) return;
 
-        const point = findNearestSeriesPoint(
-          xs,
-          data[seriesIndex + 1] as (number | null)[],
-          x,
-        );
+        const [xs, ys] = getSeriesArrays(data, seriesIndex + 1, faceted);
+        const point = faceted
+          ? findNearestUnsortedSeriesPoint(xs, ys, x)
+          : findNearestSortedSeriesPoint(xs, ys, x);
         if (!point) return;
 
         const markerLeft = plot.valToPos(point.x, 'x');
@@ -777,7 +853,7 @@ export default function PlotChartPanel({
       const data = dataRef.current;
       if (!data) return;
 
-      const xs = data[0] as number[];
+      const xs = getPrimaryXs(data, Boolean(xAxisChannelKeyRef.current));
       if (index < 0 || index >= xs.length) return;
 
       const xPos = plot.valToPos(xs[index], 'x');
@@ -791,12 +867,13 @@ export default function PlotChartPanel({
   const syncCursorToLatest = useCallback(
     (plot: uPlot) => {
       const data = dataRef.current;
-      if (!hasDataSamples(data)) {
+      const faceted = Boolean(xAxisChannelKeyRef.current);
+      if (!hasDataSamples(data, faceted)) {
         setCursorInfo(null);
         return;
       }
 
-      const xs = data?.[0] as number[];
+      const xs = getPrimaryXs(data!, faceted);
       setCursorToIndex(plot, xs.length - 1);
     },
     [setCursorToIndex],
@@ -823,6 +900,59 @@ export default function PlotChartPanel({
     },
     [applyYScaleForCurrentWindow, commitScaleRanges, updateCursorOverlay],
   );
+
+  const refreshLivePlot = useCallback(() => {
+    liveUpdateFrameRef.current = null;
+
+    const plot = plotRef.current;
+    const fields = selectedFieldOptionsRef.current;
+    if (!plot || fields.length === 0 || pausedRef.current) return;
+
+    const currentXAxisChannelKey = xAxisChannelKeyRef.current;
+    const faceted = Boolean(currentXAxisChannelKey);
+    const aligned = buildAlignedData(
+      sampleMapRef.current,
+      fields.map((field) => field.channelKey),
+      currentXAxisChannelKey,
+      sessionStartedAtMs,
+      timelineMode,
+    );
+    const nextData = aligned ?? emptyPlotData(fields.length, faceted);
+
+    dataRef.current = nextData;
+    tooltipWidthsRef.current = computeTooltipWidths(
+      nextData,
+      fields,
+      decimalPlacesRef.current,
+      faceted,
+    );
+    plot.setData(nextData, false);
+
+    const xs = getPrimaryXs(nextData, faceted);
+    const minXSpan = faceted ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
+    const currentSpan =
+      viewRef.current.x && Number.isFinite(viewRef.current.x.max - viewRef.current.x.min)
+        ? viewRef.current.x.max - viewRef.current.x.min
+        : LIVE_WINDOW_S;
+    const nextWindow = faceted
+      ? xViewManuallyAdjustedRef.current && viewRef.current.x
+        ? viewRef.current.x
+        : computeFullWindow(xs, minXSpan)
+      : computeFollowWindow(xs, currentSpan, minXSpan);
+
+    applyScaleRanges(plot, nextWindow);
+    if (!mouseInsideRef.current) {
+      syncCursorToLatest(plot);
+    } else {
+      updateCursorOverlay(plot);
+    }
+  }, [
+    applyScaleRanges,
+    sessionStartedAtMs,
+    syncCursorToLatest,
+    timelineMode,
+    updateCursorOverlay,
+  ]);
 
   const attachInteractions = useCallback(
     (plot: uPlot) => {
@@ -889,12 +1019,15 @@ export default function PlotChartPanel({
           nextY = zoomRange(yScale.min, yScale.max, anchorY, factor, MIN_Y_SPAN);
         }
 
-        if (nextX && !pausedRef.current) {
-          const xs = dataRef.current?.[0] as number[] | undefined;
+        if (nextX && !pausedRef.current && !xAxisChannelKeyRef.current) {
+          const xs = dataRef.current
+            ? getPrimaryXs(dataRef.current, false)
+            : [];
           nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min, minXSpan);
         }
 
         if (inXAxisRegion && nextX) {
+          if (xAxisChannelKeyRef.current) xViewManuallyAdjustedRef.current = true;
           applyScaleRanges(plot, nextX);
           updateCursorOverlay(plot);
           return;
@@ -906,6 +1039,9 @@ export default function PlotChartPanel({
           return;
         }
 
+        if (nextX && xAxisChannelKeyRef.current) {
+          xViewManuallyAdjustedRef.current = true;
+        }
         applyScaleRanges(plot, nextX, nextY);
 
         updateCursorOverlay(plot);
@@ -913,7 +1049,7 @@ export default function PlotChartPanel({
 
       const handleMouseDown = (event: MouseEvent) => {
         if (dragModeRef.current !== 'pan' || event.button !== 0) return;
-        panX = pausedRef.current;
+        panX = pausedRef.current || Boolean(xAxisChannelKeyRef.current);
         panY = yModeRef.current === 'fixed';
         if (!panX && !panY) return;
 
@@ -944,6 +1080,7 @@ export default function PlotChartPanel({
           const xSpan = xScale.max - xScale.min;
           const dxValue = (dxPx / width) * xSpan;
           nextX = { min: xScale.min - dxValue, max: xScale.max - dxValue };
+          if (xAxisChannelKeyRef.current) xViewManuallyAdjustedRef.current = true;
         }
 
         if (
@@ -1028,6 +1165,7 @@ export default function PlotChartPanel({
   // Create / destroy uPlot
   useEffect(() => {
     const fields = selectedFieldOptionsRef.current;
+    const faceted = Boolean(xAxisChannelKey);
     const previousView = {
       x: viewRef.current.x ? { ...viewRef.current.x } : null,
       y: viewRef.current.y ? { ...viewRef.current.y } : null,
@@ -1049,12 +1187,13 @@ export default function PlotChartPanel({
       sessionStartedAtMs,
       timelineMode,
     );
-    const initialData = aligned ?? emptyAlignedData(fields.length);
+    const initialData = aligned ?? emptyPlotData(fields.length, faceted);
     dataRef.current = initialData;
     tooltipWidthsRef.current = computeTooltipWidths(
       initialData,
       fields,
       decimalPlacesRef.current,
+      faceted,
     );
 
     const width = Math.max(
@@ -1063,6 +1202,7 @@ export default function PlotChartPanel({
     );
 
     const options: uPlot.Options = {
+      mode: faceted ? 2 : 1,
       width,
       height: heightRef.current,
       legend: { show: false },
@@ -1072,6 +1212,7 @@ export default function PlotChartPanel({
         y: true,
         points: { show: false },
         drag: { x: false, y: false, dist: 5, setScale: false },
+        ...(faceted ? { dataIdx: () => null } : {}),
       },
       select: { show: true, left: 0, top: 0, width: 0, height: 0 },
       hooks: {
@@ -1097,15 +1238,20 @@ export default function PlotChartPanel({
                 ? MIN_VALUE_X_SPAN
                 : MIN_X_SPAN_S;
               if (nextX.max - nextX.min >= minXSpan) {
-                if (!pausedRef.current) {
-                  const xs = dataRef.current?.[0] as number[] | undefined;
+                if (!pausedRef.current && !xAxisChannelKeyRef.current) {
+                  const xs = dataRef.current
+                    ? getPrimaryXs(dataRef.current, false)
+                    : [];
                   nextX = computeFollowWindow(
-                    xs ?? [],
+                    xs,
                     nextX.max - nextX.min,
                     minXSpan,
                   );
                 }
                 nextXRange = nextX;
+                if (xAxisChannelKeyRef.current) {
+                  xViewManuallyAdjustedRef.current = true;
+                }
               }
             }
 
@@ -1206,6 +1352,14 @@ export default function PlotChartPanel({
           width: 1.6,
           points: { show: false },
           spanGaps: true,
+          ...(faceted
+            ? {
+                facets: [
+                  { scale: 'x', auto: false, sorted: 0 as const },
+                  { scale: 'y', auto: false, sorted: 0 as const },
+                ],
+              }
+            : {}),
         })),
       ],
     };
@@ -1216,21 +1370,21 @@ export default function PlotChartPanel({
     configurePlotDrag(plot, dragModeRef.current);
     applySeriesVisibility(plot);
 
-    const initialXs = initialData[0] as number[];
+    const initialXs = getPrimaryXs(initialData, faceted);
     const minXSpan = xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
-    const fullXSpan = Math.max(
-      (initialXs.at(-1) ?? 0) - (initialXs[0] ?? 0),
-      minXSpan,
-    );
+    const fullWindow = computeFullWindow(initialXs, minXSpan);
+    const fullXSpan = fullWindow.max - fullWindow.min;
     const currentSpan =
       previousView.x && Number.isFinite(previousView.x.max - previousView.x.min)
         ? previousView.x.max - previousView.x.min
         : xAxisChannelKey
           ? fullXSpan
           : LIVE_WINDOW_S;
-    const initialWindow = pausedRef.current
-      ? previousView.x ?? computeFullWindow(initialXs, minXSpan)
-      : computeFollowWindow(initialXs, currentSpan, minXSpan);
+    const initialWindow = previousView.x ?? (
+      pausedRef.current || faceted
+        ? fullWindow
+        : computeFollowWindow(initialXs, currentSpan, minXSpan)
+    );
 
     const initialYRange =
       previousView.y ??
@@ -1241,6 +1395,7 @@ export default function PlotChartPanel({
             hiddenKeysRef.current,
             initialWindow.min,
             initialWindow.max,
+            faceted,
           )
         : previousFixedYRange ?? { min: -1, max: 1 });
 
@@ -1275,66 +1430,50 @@ export default function PlotChartPanel({
 
     configurePlotDrag(plot, config.dragMode);
 
-    if (!config.paused && hasDataSamples(dataRef.current)) {
+    if (!config.paused && hasDataSamples(dataRef.current, Boolean(xAxisChannelKeyRef.current))) {
       syncCursorToLatest(plot);
     }
   }, [config.dragMode, config.paused, syncCursorToLatest]);
 
-  // Live data update — skip if clearEpoch just changed (clear effect handles it)
+  // Coalesce high-frequency sample events into at most one full plot refresh per frame.
   useEffect(() => {
     if (clearEpochRef.current !== clearEpoch) {
       clearEpochRef.current = clearEpoch;
       return;
     }
 
-    const plot = plotRef.current;
-    const fields = selectedFieldOptionsRef.current;
-    if (!plot || fields.length === 0 || pausedRef.current) return;
+    if (pausedRef.current || liveUpdateFrameRef.current != null) return;
 
-    const aligned = buildAlignedData(
-      sampleMap,
-      fields.map((field) => field.channelKey),
-      xAxisChannelKey,
-      sessionStartedAtMs,
-      timelineMode,
-    );
-    const nextData = aligned ?? emptyAlignedData(fields.length);
+    const refreshWhenDue = (frameTime: number) => {
+      if (pausedRef.current) {
+        liveUpdateFrameRef.current = null;
+        return;
+      }
 
-    dataRef.current = nextData;
-    tooltipWidthsRef.current = computeTooltipWidths(
-      nextData,
-      fields,
-      decimalPlacesRef.current,
-    );
-    plot.setData(nextData, false);
+      const lastRefreshAt = lastPlotRefreshAtRef.current;
+      if (
+        lastRefreshAt > 0 &&
+        frameTime - lastRefreshAt < PLOT_FRAME_INTERVAL_MS - 0.5
+      ) {
+        liveUpdateFrameRef.current = requestAnimationFrame(refreshWhenDue);
+        return;
+      }
 
-    const xs = nextData[0] as number[];
-    const currentSpan =
-      viewRef.current.x && Number.isFinite(viewRef.current.x.max - viewRef.current.x.min)
-        ? viewRef.current.x.max - viewRef.current.x.min
-        : LIVE_WINDOW_S;
-    const nextWindow = computeFollowWindow(
-      xs,
-      currentSpan,
-      xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S,
-    );
-    applyScaleRanges(plot, nextWindow);
-    if (!mouseInsideRef.current) {
-      syncCursorToLatest(plot);
-    } else {
-      updateCursorOverlay(plot);
-    }
+      const nextRefreshAt = lastRefreshAt + PLOT_FRAME_INTERVAL_MS;
+      lastPlotRefreshAtRef.current =
+        lastRefreshAt === 0 || frameTime - nextRefreshAt > PLOT_FRAME_INTERVAL_MS
+          ? frameTime
+          : nextRefreshAt;
+      refreshLivePlot();
+    };
+
+    liveUpdateFrameRef.current = requestAnimationFrame(refreshWhenDue);
   }, [
-    applyScaleRanges,
     clearEpoch,
     config.paused,
+    refreshLivePlot,
     sampleMap,
     selectedFieldKeySignature,
-    sessionStartedAtMs,
-    syncCursorToLatest,
-    timelineMode,
-    updateCursorOverlay,
-    xAxisChannelKey,
   ]);
 
   // Y mode / fixed range
@@ -1386,6 +1525,7 @@ export default function PlotChartPanel({
       data,
       selectedFieldOptionsRef.current,
       decimalPlaces,
+      Boolean(xAxisChannelKeyRef.current),
     );
     plot.redraw(true, true);
     updateCursorOverlay(plot);
@@ -1424,6 +1564,11 @@ export default function PlotChartPanel({
     if (handledClearEpochRef.current === clearEpoch) return;
     handledClearEpochRef.current = clearEpoch;
     clearEpochRef.current = clearEpoch;
+    xViewManuallyAdjustedRef.current = false;
+    if (liveUpdateFrameRef.current != null) {
+      cancelAnimationFrame(liveUpdateFrameRef.current);
+      liveUpdateFrameRef.current = null;
+    }
 
     const plot = plotRef.current;
     if (!plot) return;
@@ -1436,17 +1581,19 @@ export default function PlotChartPanel({
       sessionStartedAtMs,
       timelineMode,
     );
-    const nextData = aligned ?? emptyAlignedData(fields.length);
+    const faceted = Boolean(xAxisChannelKey);
+    const nextData = aligned ?? emptyPlotData(fields.length, faceted);
 
     dataRef.current = nextData;
     tooltipWidthsRef.current = computeTooltipWidths(
       nextData,
       fields,
       decimalPlacesRef.current,
+      faceted,
     );
     plot.setData(nextData, false);
 
-    const xs = nextData[0] as number[];
+    const xs = getPrimaryXs(nextData, faceted);
     const minXSpan = xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
     const nextWindow = pausedRef.current || xAxisChannelKey
       ? computeFullWindow(xs, minXSpan)
@@ -1505,7 +1652,9 @@ export default function PlotChartPanel({
     const data = dataRef.current;
     if (!plot || !data) return;
 
-    const xs = data[0] as number[];
+    xViewManuallyAdjustedRef.current = false;
+    const faceted = Boolean(xAxisChannelKey);
+    const xs = getPrimaryXs(data, faceted);
     const minXSpan = xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
     const nextWindow = config.paused || xAxisChannelKey
       ? computeFullWindow(xs, minXSpan)
@@ -1517,6 +1666,7 @@ export default function PlotChartPanel({
       hiddenKeysRef.current,
       nextWindow.min,
       nextWindow.max,
+      faceted,
     );
     commitScaleRanges(plot, nextWindow, nextYRange);
 
@@ -1530,6 +1680,7 @@ export default function PlotChartPanel({
   const handleMessageChange = (messageName: string) => {
     setSelectionError(null);
     viewRef.current.x = null;
+    xViewManuallyAdjustedRef.current = false;
     setCursorInfo(null);
     onConfigChange({
       ...config,
@@ -1547,6 +1698,7 @@ export default function PlotChartPanel({
 
   const handleXAxisChange = (channelKey: string) => {
     viewRef.current.x = null;
+    xViewManuallyAdjustedRef.current = false;
     setCursorInfo(null);
     onConfigChange({
       ...config,

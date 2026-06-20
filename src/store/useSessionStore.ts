@@ -29,6 +29,33 @@ export const RATE_DECAY_REFRESH_MS = 250;
 const MAX_RATE_TIMESTAMPS_PER_GROUP = 5000;
 const MAX_DECODED_GROUPS = 500;
 
+function appendBounded<T>(current: T[], incoming: T[], maxLength: number): T[] {
+  const combinedLength = current.length + incoming.length;
+  const retainedLength = Math.min(combinedLength, maxLength);
+  const droppedLength = combinedLength - retainedLength;
+  const currentStart = Math.min(droppedLength, current.length);
+  const incomingStart = Math.max(0, droppedLength - current.length);
+  const next = new Array<T>(retainedLength);
+  let nextIndex = 0;
+
+  for (let index = currentStart; index < current.length; index += 1) {
+    next[nextIndex] = current[index];
+    nextIndex += 1;
+  }
+  for (let index = incomingStart; index < incoming.length; index += 1) {
+    next[nextIndex] = incoming[index];
+    nextIndex += 1;
+  }
+
+  return next;
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
 // Stable empty references for Zustand selectors. Returning freshly allocated
 // objects/arrays from selectors causes rerender loops with React 19 +
 // Zustand 5.
@@ -240,31 +267,20 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   removeSessionDef: (sessionId) =>
     set((s) => {
-      const { [sessionId]: _, ...restById } = s.sessionsById;
-      const { [sessionId]: __, ...restRaw } = s.rawFramesBySession;
-      const { [sessionId]: ___, ...restDecoded } = s.decodedGroupsBySession;
-      const { [sessionId]: ____, ...restChDesc } = s.channelDescriptorsBySession;
-      const { [sessionId]: _____, ...restChSamples } = s.channelSamplesBySession;
-      const { [sessionId]: ______, ...restLogs } = s.logsBySession;
-      const { [sessionId]: _______, ...restStatus } = s.sessionStatusById;
-      const { [sessionId]: ________, ...restStartedAt } = s.sessionStartedAtMsById;
-      const { [sessionId]: _________, ...restStatusMsg } = s.sessionStatusMessageById;
-      const { [sessionId]: __________, ...restRemoteLogCatalog } = s.remoteLogCatalogBySession;
-      const { [sessionId]: ___________, ...restRemoteLogDownload } = s.remoteLogDownloadBySession;
       return {
-        sessionsById: restById,
+        sessionsById: withoutKey(s.sessionsById, sessionId),
         sessionOrder: s.sessionOrder.filter((id) => id !== sessionId),
         activeSessionId: s.activeSessionId === sessionId ? null : s.activeSessionId,
-        sessionStatusById: restStatus,
-        sessionStartedAtMsById: restStartedAt,
-        sessionStatusMessageById: restStatusMsg,
-        remoteLogCatalogBySession: restRemoteLogCatalog,
-        remoteLogDownloadBySession: restRemoteLogDownload,
-        rawFramesBySession: restRaw,
-        decodedGroupsBySession: restDecoded,
-        channelDescriptorsBySession: restChDesc,
-        channelSamplesBySession: restChSamples,
-        logsBySession: restLogs,
+        sessionStatusById: withoutKey(s.sessionStatusById, sessionId),
+        sessionStartedAtMsById: withoutKey(s.sessionStartedAtMsById, sessionId),
+        sessionStatusMessageById: withoutKey(s.sessionStatusMessageById, sessionId),
+        remoteLogCatalogBySession: withoutKey(s.remoteLogCatalogBySession, sessionId),
+        remoteLogDownloadBySession: withoutKey(s.remoteLogDownloadBySession, sessionId),
+        rawFramesBySession: withoutKey(s.rawFramesBySession, sessionId),
+        decodedGroupsBySession: withoutKey(s.decodedGroupsBySession, sessionId),
+        channelDescriptorsBySession: withoutKey(s.channelDescriptorsBySession, sessionId),
+        channelSamplesBySession: withoutKey(s.channelSamplesBySession, sessionId),
+        logsBySession: withoutKey(s.logsBySession, sessionId),
       };
     }),
 
@@ -457,8 +473,11 @@ export const useSessionStore = create<SessionState>((set) => ({
       for (const [sid, chMap] of Object.entries(bySession)) {
         const cur = { ...(next[sid] ?? {}) };
         for (const [chKey, samples] of Object.entries(chMap)) {
-          const merged = [...(cur[chKey] ?? []), ...samples].slice(-MAX_SAMPLES_PER_CHANNEL);
-          cur[chKey] = merged;
+          cur[chKey] = appendBounded(
+            cur[chKey] ?? [],
+            samples,
+            MAX_SAMPLES_PER_CHANNEL,
+          );
         }
         next[sid] = cur;
       }
