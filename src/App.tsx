@@ -42,7 +42,7 @@ function GroundStationApp() {
             WEB GCS{' '}
             <button
               type="button"
-              onDoubleClick={() => setShowAppLogPanel((open) => !open)}
+              onClick={() => setShowAppLogPanel((open) => !open)}
               className="text-slate-500 text-sm"
             >
               v2.0

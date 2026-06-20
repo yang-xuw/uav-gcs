@@ -24,6 +24,7 @@ function defaultConfig(): PlotChartConfig {
     id: makeId(),
     selectedMessageName: '',
     selectedChannelKeys: [],
+    xAxisChannelKey: '',
     height: 240,
     paused: false,
     dragMode: 'pan',

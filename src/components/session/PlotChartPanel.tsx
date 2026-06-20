@@ -25,6 +25,7 @@ export interface PlotChartConfig {
   id: string;
   selectedMessageName: string;
   selectedChannelKeys: string[];
+  xAxisChannelKey: string;
   height: number;
   paused: boolean;
   dragMode: DragMode;
@@ -73,12 +74,24 @@ interface TooltipWidths {
 const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa'];
 const LIVE_WINDOW_S = 5;
 const MIN_CHART_HEIGHT = 120;
-const MIN_X_SPAN_S = 0.05;
+const MIN_X_SPAN_S = 0.001;
+const MIN_VALUE_X_SPAN = 1e-9;
 const MIN_Y_SPAN = 1e-6;
 const Y_AXIS_SIZE = 56;
 const OVERLAY_GAP = 8;
 const DEFAULT_DECIMAL_PLACES = 3;
 const MAX_DECIMAL_PLACES = 9;
+const NUMERIC_AXIS_INCREMENTS = (() => {
+  const increments: number[] = [];
+  for (let exponent = -12; exponent <= 18; exponent += 1) {
+    const magnitude = 10 ** exponent;
+    increments.push(magnitude, 2 * magnitude, 5 * magnitude);
+  }
+  return increments;
+})();
+const TIME_AXIS_INCREMENTS_S = NUMERIC_AXIS_INCREMENTS.filter(
+  (increment) => increment >= 0.001,
+);
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -294,13 +307,73 @@ function emptyAlignedData(seriesCount: number): uPlot.AlignedData {
   ] as uPlot.AlignedData;
 }
 
+function interpolateSampleAtTimestamp(
+  samples: ChannelSample[],
+  timestampMs: number,
+): number | null {
+  let low = 0;
+  let high = samples.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (samples[mid].timestampMs < timestampMs) low = mid + 1;
+    else high = mid;
+  }
+
+  if (low < samples.length && samples[low].timestampMs === timestampMs) {
+    return samples[low].value;
+  }
+
+  const left = low - 1;
+  const right = low;
+  if (left < 0 || right >= samples.length) return null;
+
+  const leftSample = samples[left];
+  const rightSample = samples[right];
+  const span = rightSample.timestampMs - leftSample.timestampMs;
+  if (span <= 0) return leftSample.value;
+
+  const ratio = (timestampMs - leftSample.timestampMs) / span;
+  return leftSample.value + (rightSample.value - leftSample.value) * ratio;
+}
+
 function buildAlignedData(
   sampleMap: Record<string, ChannelSample[]>,
   selectedKeys: string[],
+  xAxisChannelKey: string,
   startedAtMs: number,
   mode: TimelineMode,
 ): uPlot.AlignedData | null {
   if (selectedKeys.length === 0) return null;
+
+  if (xAxisChannelKey) {
+    const xByTimestamp = new Map<number, number>();
+    for (const sample of sampleMap[xAxisChannelKey] ?? []) {
+      if (Number.isFinite(sample.value)) {
+        xByTimestamp.set(sample.timestampMs, sample.value);
+      }
+    }
+    if (xByTimestamp.size === 0) return null;
+
+    const rows = [...xByTimestamp]
+      .map(([timestampMs, x]) => ({ timestampMs, x }))
+      .sort((a, b) => a.x - b.x || a.timestampMs - b.timestampMs);
+    const ySamples = selectedKeys.map((key) =>
+      [...(sampleMap[key] ?? [])]
+        .filter((sample) => Number.isFinite(sample.value))
+        .sort((a, b) => a.timestampMs - b.timestampMs),
+    );
+
+    const xs = rows.map((row) => row.x);
+    const ys = ySamples.map((samples) =>
+      rows.map((row) => interpolateSampleAtTimestamp(samples, row.timestampMs)),
+    );
+    if (rows.length === 1) {
+      xs.push(rows[0].x + Math.max(Math.abs(rows[0].x) * 1e-6, 1e-6));
+      ys.forEach((values) => values.push(null));
+    }
+
+    return [xs, ...ys] as uPlot.AlignedData;
+  }
 
   const tsSet = new Set<number>();
   for (const key of selectedKeys) {
@@ -328,20 +401,27 @@ function buildAlignedData(
   return [xs, ...ys] as uPlot.AlignedData;
 }
 
-function computeFullWindow(xs: number[]): { min: number; max: number } {
+function computeFullWindow(
+  xs: number[],
+  minSpan = MIN_X_SPAN_S,
+): { min: number; max: number } {
   if (xs.length === 0) return { min: 0, max: LIVE_WINDOW_S };
 
   const first = xs[0];
   const last = xs[xs.length - 1];
-  if (last - first < MIN_X_SPAN_S) {
+  if (last - first < minSpan) {
     return { min: first, max: first + Math.max(1, LIVE_WINDOW_S / 5) };
   }
 
   return { min: first, max: last };
 }
 
-function computeFollowWindow(xs: number[], span = LIVE_WINDOW_S): { min: number; max: number } {
-  const safeSpan = Math.max(span, MIN_X_SPAN_S);
+function computeFollowWindow(
+  xs: number[],
+  span = LIVE_WINDOW_S,
+  minSpan = MIN_X_SPAN_S,
+): { min: number; max: number } {
+  const safeSpan = Math.max(span, minSpan);
   if (xs.length === 0) return { min: 0, max: safeSpan };
 
   const first = xs[0];
@@ -407,6 +487,8 @@ export default function PlotChartPanel({
   const dragModeRef = useRef(config.dragMode);
   const yModeRef = useRef(config.yMode);
   const fixedYRangeRef = useRef(config.fixedYRange);
+  const xAxisChannelKey = config.xAxisChannelKey ?? '';
+  const xAxisChannelKeyRef = useRef(xAxisChannelKey);
   const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
   const decimalPlacesRef = useRef(decimalPlaces);
   const selectedKeysRef = useRef<string[]>([]);
@@ -448,6 +530,7 @@ export default function PlotChartPanel({
   );
 
   const selectableFields = selectedMessage?.fields ?? [];
+  const xAxisField = xAxisChannelKey ? fieldByKey.get(xAxisChannelKey) ?? null : null;
 
   const selectedFieldOptions = useMemo(
     () =>
@@ -742,13 +825,14 @@ export default function PlotChartPanel({
         const xScale = plot.scales.x;
         const yScale = plot.scales.y;
         const factor = event.deltaY < 0 ? 0.85 : 1.15;
+        const minXSpan = xAxisChannelKeyRef.current ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
 
         let nextX: { min: number; max: number } | null = null;
         let nextY: { min: number; max: number } | null = null;
 
         if ((inPlotRegion || inXAxisRegion) && xScale.min != null && xScale.max != null) {
           const anchorX = plot.posToVal(plotX, 'x');
-          nextX = zoomRange(xScale.min, xScale.max, anchorX, factor, MIN_X_SPAN_S);
+          nextX = zoomRange(xScale.min, xScale.max, anchorX, factor, minXSpan);
         }
 
         if (
@@ -763,7 +847,7 @@ export default function PlotChartPanel({
 
         if (nextX && !pausedRef.current) {
           const xs = dataRef.current?.[0] as number[] | undefined;
-          nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min);
+          nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min, minXSpan);
         }
 
         if (inXAxisRegion && nextX) {
@@ -870,14 +954,22 @@ export default function PlotChartPanel({
   useEffect(() => {
     const validKeys = new Set(fieldByKey.keys());
     const nextKeys = config.selectedChannelKeys.filter((key) => validKeys.has(key));
+    const xAxisBelongsToSelectedMessage =
+      !xAxisChannelKey ||
+      selectedMessage?.fields.some((field) => field.channelKey === xAxisChannelKey);
+    const nextXAxisChannelKey = xAxisBelongsToSelectedMessage ? xAxisChannelKey : '';
 
-    if (nextKeys.length !== config.selectedChannelKeys.length) {
+    if (
+      nextKeys.length !== config.selectedChannelKeys.length ||
+      nextXAxisChannelKey !== xAxisChannelKey
+    ) {
       onConfigChangeRef.current({
         ...config,
         selectedChannelKeys: nextKeys,
+        xAxisChannelKey: nextXAxisChannelKey,
       });
     }
-  }, [config.selectedChannelKeys, fieldByKey, config]);
+  }, [config.selectedChannelKeys, fieldByKey, config, selectedMessage, xAxisChannelKey]);
 
   // Validate selectedMessageName — clear if the message no longer exists
   useEffect(() => {
@@ -901,6 +993,10 @@ export default function PlotChartPanel({
     });
   }, [config.selectedChannelKeys]);
 
+  useEffect(() => {
+    xAxisChannelKeyRef.current = xAxisChannelKey;
+  }, [xAxisChannelKey]);
+
   // Create / destroy uPlot
   useEffect(() => {
     const previousView = {
@@ -921,6 +1017,7 @@ export default function PlotChartPanel({
     const aligned = buildAlignedData(
       sampleMap,
       selectedFieldOptions.map((field) => field.channelKey),
+      xAxisChannelKey,
       sessionStartedAtMs,
       timelineMode,
     );
@@ -968,10 +1065,17 @@ export default function PlotChartPanel({
               const xMin = plot.posToVal(left, 'x');
               const xMax = plot.posToVal(left + selectWidth, 'x');
               let nextX = { min: Math.min(xMin, xMax), max: Math.max(xMin, xMax) };
-              if (nextX.max - nextX.min >= MIN_X_SPAN_S) {
+              const minXSpan = xAxisChannelKeyRef.current
+                ? MIN_VALUE_X_SPAN
+                : MIN_X_SPAN_S;
+              if (nextX.max - nextX.min >= minXSpan) {
                 if (!pausedRef.current) {
                   const xs = dataRef.current?.[0] as number[] | undefined;
-                  nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min);
+                  nextX = computeFollowWindow(
+                    xs ?? [],
+                    nextX.max - nextX.min,
+                    minXSpan,
+                  );
                 }
                 nextXRange = nextX;
               }
@@ -1027,8 +1131,20 @@ export default function PlotChartPanel({
           size: 28,
           gap: 4,
           space: 72,
+          incrs: () =>
+            xAxisChannelKeyRef.current
+              ? NUMERIC_AXIS_INCREMENTS
+              : TIME_AXIS_INCREMENTS_S,
           values: (_plot, ticks) =>
-            ticks.map((value) => formatAxisTick(value, decimalPlacesRef.current, 's')),
+            ticks.map((value) =>
+              formatAxisTick(
+                value,
+                xAxisChannelKeyRef.current
+                  ? decimalPlacesRef.current
+                  : Math.max(3, decimalPlacesRef.current),
+                xAxisChannelKeyRef.current ? '' : 's',
+              ),
+            ),
         },
         {
           stroke: '#475569',
@@ -1072,13 +1188,20 @@ export default function PlotChartPanel({
     applySeriesVisibility(plot);
 
     const initialXs = initialData[0] as number[];
+    const minXSpan = xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
+    const fullXSpan = Math.max(
+      (initialXs.at(-1) ?? 0) - (initialXs[0] ?? 0),
+      minXSpan,
+    );
     const currentSpan =
       previousView.x && Number.isFinite(previousView.x.max - previousView.x.min)
         ? previousView.x.max - previousView.x.min
-        : LIVE_WINDOW_S;
+        : xAxisChannelKey
+          ? fullXSpan
+          : LIVE_WINDOW_S;
     const initialWindow = pausedRef.current
-      ? previousView.x ?? computeFullWindow(initialXs)
-      : computeFollowWindow(initialXs, currentSpan);
+      ? previousView.x ?? computeFullWindow(initialXs, minXSpan)
+      : computeFollowWindow(initialXs, currentSpan, minXSpan);
 
     const initialYRange =
       previousView.y ??
@@ -1116,6 +1239,7 @@ export default function PlotChartPanel({
     syncCursorToLatest,
     timelineMode,
     updateCursorOverlay,
+    xAxisChannelKey,
   ]);
 
   // Sync drag mode to uPlot cursor
@@ -1147,6 +1271,7 @@ export default function PlotChartPanel({
     const aligned = buildAlignedData(
       sampleMap,
       selectedFieldOptions.map((field) => field.channelKey),
+      xAxisChannelKey,
       sessionStartedAtMs,
       timelineMode,
     );
@@ -1165,7 +1290,11 @@ export default function PlotChartPanel({
       viewRef.current.x && Number.isFinite(viewRef.current.x.max - viewRef.current.x.min)
         ? viewRef.current.x.max - viewRef.current.x.min
         : LIVE_WINDOW_S;
-    const nextWindow = computeFollowWindow(xs, currentSpan);
+    const nextWindow = computeFollowWindow(
+      xs,
+      currentSpan,
+      xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S,
+    );
     applyScaleRanges(plot, nextWindow);
     if (!mouseInsideRef.current) {
       syncCursorToLatest(plot);
@@ -1181,6 +1310,7 @@ export default function PlotChartPanel({
     syncCursorToLatest,
     timelineMode,
     updateCursorOverlay,
+    xAxisChannelKey,
   ]);
 
   // Y mode / fixed range
@@ -1277,6 +1407,7 @@ export default function PlotChartPanel({
     const aligned = buildAlignedData(
       sampleMap,
       selectedFieldOptions.map((field) => field.channelKey),
+      xAxisChannelKey,
       sessionStartedAtMs,
       timelineMode,
     );
@@ -1291,7 +1422,10 @@ export default function PlotChartPanel({
     plot.setData(nextData, false);
 
     const xs = nextData[0] as number[];
-    const nextWindow = pausedRef.current ? computeFullWindow(xs) : computeFollowWindow(xs);
+    const minXSpan = xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
+    const nextWindow = pausedRef.current || xAxisChannelKey
+      ? computeFullWindow(xs, minXSpan)
+      : computeFollowWindow(xs, LIVE_WINDOW_S, minXSpan);
     applyScaleRanges(plot, nextWindow);
     applySeriesVisibility(plot);
 
@@ -1308,6 +1442,7 @@ export default function PlotChartPanel({
     sessionStartedAtMs,
     syncCursorToLatest,
     timelineMode,
+    xAxisChannelKey,
   ]);
 
   const togglePause = () => {
@@ -1350,9 +1485,10 @@ export default function PlotChartPanel({
     if (!plot || !data) return;
 
     const xs = data[0] as number[];
-    const nextWindow = config.paused
-      ? computeFullWindow(xs)
-      : computeFollowWindow(xs);
+    const minXSpan = xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
+    const nextWindow = config.paused || xAxisChannelKey
+      ? computeFullWindow(xs, minXSpan)
+      : computeFollowWindow(xs, LIVE_WINDOW_S, minXSpan);
 
     const nextYRange = computeYRange(
       data,
@@ -1372,9 +1508,12 @@ export default function PlotChartPanel({
 
   const handleMessageChange = (messageName: string) => {
     setSelectionError(null);
+    viewRef.current.x = null;
+    setCursorInfo(null);
     onConfigChange({
       ...config,
       selectedMessageName: messageName,
+      xAxisChannelKey: '',
     });
   };
 
@@ -1382,6 +1521,15 @@ export default function PlotChartPanel({
     onConfigChange({
       ...config,
       decimalPlaces: normalizeDecimalPlaces(Number(value)),
+    });
+  };
+
+  const handleXAxisChange = (channelKey: string) => {
+    viewRef.current.x = null;
+    setCursorInfo(null);
+    onConfigChange({
+      ...config,
+      xAxisChannelKey: channelKey,
     });
   };
 
@@ -1504,8 +1652,37 @@ export default function PlotChartPanel({
           </div>
         </div>
 
+        <select
+          value={xAxisChannelKey}
+          onChange={(event) => handleXAxisChange(event.target.value)}
+          className="h-7 max-w-40 rounded border border-slate-700 bg-slate-800 px-1.5 font-mono text-[10px] text-slate-300 outline-none"
+          title="X axis channel"
+        >
+          <option value="">X: Time</option>
+          {selectableFields.map((field) => (
+            <option key={field.channelKey} value={field.channelKey}>
+              {field.displayName}{field.unit ? ` (${field.unit})` : ''}
+            </option>
+          ))}
+        </select>
+
         {selectionError && <span className="text-amber-300">{selectionError}</span>}
 
+        <label
+          className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
+          title="Displayed decimal places"
+        >
+          <span>Dec</span>
+          <input
+            type="number"
+            min={0}
+            max={MAX_DECIMAL_PLACES}
+            step={1}
+            value={decimalPlaces}
+            onChange={(event) => handleDecimalPlacesChange(event.target.value)}
+            className="h-5 w-9 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          />
+        </label>
         <button
           type="button"
           onClick={handleResetZoom}
@@ -1534,21 +1711,6 @@ export default function PlotChartPanel({
         >
           {config.yMode === 'auto' ? 'Auto' : 'Fix'}
         </button>
-        <label
-          className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
-          title="Displayed decimal places"
-        >
-          <span>Dec</span>
-          <input
-            type="number"
-            min={0}
-            max={MAX_DECIMAL_PLACES}
-            step={1}
-            value={decimalPlaces}
-            onChange={(event) => handleDecimalPlacesChange(event.target.value)}
-            className="h-5 w-9 rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none"
-          />
-        </label>
         <button
           type="button"
           onClick={togglePause}
@@ -1641,9 +1803,11 @@ export default function PlotChartPanel({
           >
             <span
               className="shrink-0 text-right text-slate-400 tabular-nums"
-              style={{ width: `${cursorInfo.timeWidthCh}ch` }}
+              style={{ minWidth: `${cursorInfo.timeWidthCh}ch` }}
             >
-              t={fmtNumber(cursorInfo.x, decimalPlaces)}s
+              {xAxisField ? 'x=' : 't='}
+              {fmtNumber(cursorInfo.x, decimalPlaces)}
+              {xAxisField?.unit ?? (xAxisField ? '' : 's')}
             </span>
             {cursorInfo.values.map((entry) => (
               <span
