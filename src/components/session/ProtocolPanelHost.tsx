@@ -1,7 +1,8 @@
 import { lazy, Suspense } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
+import { loadMavlinkFlightPanel } from './protocolPanelPreload';
 
-const MavlinkFlightPanel = lazy(() => import('./mavlink/MavlinkFlightPanel'));
+const MavlinkFlightPanel = lazy(loadMavlinkFlightPanel);
 
 // ---------------------------------------------------------------------------
 // Props

@@ -13,6 +13,7 @@ import type {
   SessionStatus,
   SessionStatusEvent,
 } from '../services/SessionBridge';
+import type { PlotChartConfig } from '../components/session/PlotChartPanel';
 import { appendAppLog } from './useAppLogStore';
 
 // ---------------------------------------------------------------------------
@@ -81,6 +82,26 @@ export const EMPTY_CHANNEL_SAMPLES: Record<string, ChannelSample[]> = {};
 export const EMPTY_LOGS: SessionLogEntry[] = [];
 export const EMPTY_REMOTE_LOG_CATALOG: RemoteLogEntry[] = [];
 
+export type PlotLayoutMode = 'list' | 'grid';
+
+export interface PlotPanelUiState {
+  charts: PlotChartConfig[];
+  clearEpoch: number;
+  layoutMode: PlotLayoutMode;
+  columnSplitPercent: number;
+}
+
+export const EMPTY_PLOT_PANEL_UI_STATE: PlotPanelUiState = {
+  charts: [],
+  clearEpoch: 0,
+  layoutMode: 'list',
+  columnSplitPercent: 50,
+};
+
+type PlotPanelUiUpdater = (
+  current: PlotPanelUiState,
+) => PlotPanelUiState;
+
 // ---------------------------------------------------------------------------
 // Decoded message group (for rate calculation and detail display)
 // ---------------------------------------------------------------------------
@@ -118,6 +139,7 @@ interface SessionState {
   channelSampleLimitBySession: Record<string, number>;
   rawFrameLimitBySession: Record<string, number>;
   logsBySession: Record<string, SessionLogEntry[]>;
+  plotUiBySession: Record<string, PlotPanelUiState>;
 
   // Session start timestamps (for X-axis offset)
   sessionStartedAtMsById: Record<string, number>;
@@ -161,6 +183,10 @@ interface SessionState {
   setChannelSampleLimit: (sessionId: string, maxSamples: number) => void;
   setRawFrameLimit: (sessionId: string, maxFrames: number) => void;
   clearLogs: (sessionId: string) => void;
+  updatePlotUi: (
+    sessionId: string,
+    updater: PlotPanelUiState | PlotPanelUiUpdater,
+  ) => void;
 
   // Remote log
   applyRemoteLogCatalog: (events: RemoteLogEntry[]) => void;
@@ -263,6 +289,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   channelSampleLimitBySession: {},
   rawFrameLimitBySession: {},
   logsBySession: {},
+  plotUiBySession: {},
   sessionStartedAtMsById: {},
   sessionStatusMessageById: {},
   remoteLogCatalogBySession: {},
@@ -309,6 +336,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         channelSampleLimitBySession: withoutKey(s.channelSampleLimitBySession, sessionId),
         rawFrameLimitBySession: withoutKey(s.rawFrameLimitBySession, sessionId),
         logsBySession: withoutKey(s.logsBySession, sessionId),
+        plotUiBySession: withoutKey(s.plotUiBySession, sessionId),
       };
     }),
 
@@ -604,6 +632,17 @@ export const useSessionStore = create<SessionState>((set) => ({
     set((s) => ({
       logsBySession: { ...s.logsBySession, [sessionId]: [] },
     })),
+
+  updatePlotUi: (sessionId, updater) =>
+    set((s) => {
+      const current = s.plotUiBySession[sessionId] ?? EMPTY_PLOT_PANEL_UI_STATE;
+      const next =
+        typeof updater === 'function' ? updater(current) : updater;
+      if (next === current) return {};
+      return {
+        plotUiBySession: { ...s.plotUiBySession, [sessionId]: next },
+      };
+    }),
 
   // --- Remote log ---
 

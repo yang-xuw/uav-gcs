@@ -12,7 +12,9 @@ import {
   DEFAULT_MAX_SAMPLES_PER_CHANNEL,
   EMPTY_CHANNEL_DESCRIPTORS,
   EMPTY_CHANNEL_SAMPLES,
+  EMPTY_PLOT_PANEL_UI_STATE,
   useSessionStore,
+  type PlotLayoutMode,
 } from '../../store/useSessionStore';
 import PlotChartPanel, {
   type PlotChartConfig,
@@ -23,8 +25,6 @@ import type { ChannelDescriptor, ChannelSample } from '../../services/SessionBri
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-type PlotLayoutMode = 'list' | 'grid';
 
 const MIN_TWO_COLUMN_WIDTH = 860;
 const COLUMN_GAP_PX = 8;
@@ -51,6 +51,12 @@ function defaultConfig(): PlotChartConfig {
     yMode: 'auto',
     fixedYRange: null,
     decimalPlaces: 3,
+    hiddenChannelKeys: [],
+    viewState: {
+      x: null,
+      y: null,
+      xManuallyAdjusted: false,
+    },
   };
 }
 
@@ -160,14 +166,15 @@ export default function PlotPanel({ sessionId }: Props) {
   );
   const setChannelSampleLimit = useSessionStore((s) => s.setChannelSampleLimit);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
+  const plotUi = useSessionStore(
+    (s) => s.plotUiBySession[sessionId] ?? EMPTY_PLOT_PANEL_UI_STATE,
+  );
+  const updatePlotUi = useSessionStore((s) => s.updatePlotUi);
 
   const timelineMode =
     config?.transport.kind === 'file' ? 'source-relative' : 'runtime-relative';
 
-  const [charts, setCharts] = useState<PlotChartConfig[]>([]);
-  const [clearEpoch, setClearEpoch] = useState(0);
-  const [layoutMode, setLayoutMode] = useState<PlotLayoutMode>('list');
-  const [columnSplitPercent, setColumnSplitPercent] = useState(50);
+  const { charts, clearEpoch, layoutMode, columnSplitPercent } = plotUi;
   const [contentWidth, setContentWidth] = useState(0);
   const [isResizingColumns, setIsResizingColumns] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -201,21 +208,54 @@ export default function PlotPanel({ sessionId }: Props) {
   }, [hasChartContent]);
 
   const handleAddChart = useCallback(() => {
-    setCharts((prev) => [...prev, defaultConfig()]);
-  }, []);
+    updatePlotUi(sessionId, (current) => ({
+      ...current,
+      charts: [...current.charts, defaultConfig()],
+    }));
+  }, [sessionId, updatePlotUi]);
 
   const handleConfigChange = useCallback((id: string, next: PlotChartConfig) => {
-    setCharts((prev) => prev.map((c) => (c.id === id ? next : c)));
-  }, []);
+    updatePlotUi(sessionId, (current) => ({
+      ...current,
+      charts: current.charts.map((chart) => (chart.id === id ? next : chart)),
+    }));
+  }, [sessionId, updatePlotUi]);
 
   const handleRemove = useCallback((id: string) => {
-    setCharts((prev) => prev.filter((c) => c.id !== id));
-  }, []);
+    updatePlotUi(sessionId, (current) => ({
+      ...current,
+      charts: current.charts.filter((chart) => chart.id !== id),
+    }));
+  }, [sessionId, updatePlotUi]);
 
   const handleClear = useCallback(() => {
     clearChannelSamples(sessionId);
-    setClearEpoch((e) => e + 1);
-  }, [sessionId, clearChannelSamples]);
+    updatePlotUi(sessionId, (current) => ({
+      ...current,
+      clearEpoch: current.clearEpoch + 1,
+    }));
+  }, [sessionId, clearChannelSamples, updatePlotUi]);
+
+  const setLayoutMode = useCallback((mode: PlotLayoutMode) => {
+    updatePlotUi(sessionId, (current) => {
+      if (mode === current.layoutMode) return current;
+      return {
+        ...current,
+        layoutMode: mode,
+      };
+    });
+  }, [sessionId, updatePlotUi]);
+
+  const setColumnSplitPercent = useCallback((percent: number) => {
+    updatePlotUi(sessionId, (current) => {
+      const nextPercent = clamp(percent, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT);
+      if (nextPercent === current.columnSplitPercent) return current;
+      return {
+        ...current,
+        columnSplitPercent: nextPercent,
+      };
+    });
+  }, [sessionId, updatePlotUi]);
 
   const updateColumnSplit = useCallback((clientX: number) => {
     const container = scrollContainerRef.current;
@@ -227,8 +267,8 @@ export default function PlotPanel({ sessionId }: Props) {
 
     const leftColumnWidth = clientX - rect.left - COLUMN_GAP_PX / 2;
     const percent = (leftColumnWidth / availableWidth) * 100;
-    setColumnSplitPercent(clamp(percent, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT));
-  }, []);
+    setColumnSplitPercent(percent);
+  }, [setColumnSplitPercent]);
 
   const handleDividerPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -262,10 +302,8 @@ export default function PlotPanel({ sessionId }: Props) {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     const direction = event.key === 'ArrowLeft' ? -2 : 2;
-    setColumnSplitPercent((current) =>
-      clamp(current + direction, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT),
-    );
-  }, []);
+    setColumnSplitPercent(columnSplitPercent + direction);
+  }, [columnSplitPercent, setColumnSplitPercent]);
 
   // --- Render ---
 

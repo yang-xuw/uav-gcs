@@ -13,6 +13,17 @@ export type DragMode = 'pan' | 'zoom';
 export type YMode = 'auto' | 'fixed';
 export type TimelineMode = 'runtime-relative' | 'source-relative';
 
+export interface PlotAxisRange {
+  min: number;
+  max: number;
+}
+
+export interface PlotViewState {
+  x: PlotAxisRange | null;
+  y: PlotAxisRange | null;
+  xManuallyAdjusted: boolean;
+}
+
 export interface PlotFieldOption {
   channelKey: string;
   fieldKey: string;
@@ -35,8 +46,10 @@ export interface PlotChartConfig {
   paused: boolean;
   dragMode: DragMode;
   yMode: YMode;
-  fixedYRange: { min: number; max: number } | null;
+  fixedYRange: PlotAxisRange | null;
   decimalPlaces: number;
+  hiddenChannelKeys: string[];
+  viewState: PlotViewState;
 }
 
 interface Props {
@@ -148,6 +161,12 @@ const Y_AXIS_SIZE = 56;
 const OVERLAY_GAP = 8;
 const DEFAULT_DECIMAL_PLACES = 3;
 const MAX_DECIMAL_PLACES = 9;
+const EMPTY_HIDDEN_CHANNEL_KEYS: string[] = [];
+const EMPTY_PLOT_VIEW_STATE: PlotViewState = {
+  x: null,
+  y: null,
+  xManuallyAdjusted: false,
+};
 const NUMERIC_AXIS_INCREMENTS = (() => {
   const increments: number[] = [];
   for (let exponent = -12; exponent <= 18; exponent += 1) {
@@ -162,6 +181,26 @@ const TIME_AXIS_INCREMENTS_S = NUMERIC_AXIS_INCREMENTS.filter(
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
+}
+
+function cloneRange(range: PlotAxisRange | null | undefined): PlotAxisRange | null {
+  return range ? { min: range.min, max: range.max } : null;
+}
+
+function rangesEqual(
+  left: PlotAxisRange | null | undefined,
+  right: PlotAxisRange | null | undefined,
+) {
+  if (!left || !right) return !left && !right;
+  return left.min === right.min && left.max === right.max;
+}
+
+function viewStatesEqual(left: PlotViewState, right: PlotViewState) {
+  return (
+    rangesEqual(left.x, right.x) &&
+    rangesEqual(left.y, right.y) &&
+    left.xManuallyAdjusted === right.xManuallyAdjusted
+  );
 }
 
 function toRelSec(tsMs: number, startedAtMs: number, mode: TimelineMode): number {
@@ -624,9 +663,11 @@ export default function PlotChartPanel({
   onMaxDataPointsChange,
   clearEpoch,
 }: Props) {
+  const initialViewState = config.viewState ?? EMPTY_PLOT_VIEW_STATE;
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const plotHostRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<uPlot | null>(null);
+  const configRef = useRef(config);
   const dataRef = useRef<uPlot.AlignedData | null>(null);
   const tooltipWidthsRef = useRef<TooltipWidths>({ time: 3, valuesByKey: new Map() });
   const tooltipRef = useRef<HTMLDivElement | null>(null);
@@ -634,7 +675,7 @@ export default function PlotChartPanel({
   const sampleMapRef = useRef(sampleMap);
   const liveUpdateFrameRef = useRef<number | null>(null);
   const lastPlotRefreshAtRef = useRef(0);
-  const xViewManuallyAdjustedRef = useRef(false);
+  const xViewManuallyAdjustedRef = useRef(initialViewState.xManuallyAdjusted);
 
   const pausedRef = useRef(config.paused);
   const dragModeRef = useRef(config.dragMode);
@@ -653,7 +694,10 @@ export default function PlotChartPanel({
   const viewRef = useRef<{
     x: { min: number; max: number } | null;
     y: { min: number; max: number } | null;
-  }>({ x: null, y: null });
+  }>({
+    x: cloneRange(initialViewState.x),
+    y: cloneRange(initialViewState.y),
+  });
   const clearEpochRef = useRef(clearEpoch);
   const handledClearEpochRef = useRef(clearEpoch);
 
@@ -662,7 +706,7 @@ export default function PlotChartPanel({
   const [cursorInfo, setCursorInfo] = useState<CursorInfo | null>(null);
   const [tooltipWidth, setTooltipWidth] = useState(0);
   const [selectionError, setSelectionError] = useState<string | null>(null);
-  const [hiddenChannelKeys, setHiddenChannelKeys] = useState<string[]>([]);
+  const hiddenChannelKeys = config.hiddenChannelKeys ?? EMPTY_HIDDEN_CHANNEL_KEYS;
 
   const fieldByKey = useMemo(() => {
     const map = new Map<string, PlotFieldOption>();
@@ -703,7 +747,11 @@ export default function PlotChartPanel({
   );
 
   useLayoutEffect(() => {
+    configRef.current = config;
     onConfigChangeRef.current = onConfigChange;
+  });
+
+  useLayoutEffect(() => {
     pausedRef.current = config.paused;
     dragModeRef.current = config.dragMode;
     yModeRef.current = config.yMode;
@@ -721,7 +769,6 @@ export default function PlotChartPanel({
     config.yMode,
     hiddenKeySet,
     maxDataPoints,
-    onConfigChange,
     sampleMap,
     selectedFieldOptions,
     selectedKeys,
@@ -777,6 +824,22 @@ export default function PlotChartPanel({
         .join('\n')
     : 'No fields selected';
 
+  const persistViewState = useCallback(() => {
+    const nextViewState: PlotViewState = {
+      x: cloneRange(viewRef.current.x),
+      y: cloneRange(viewRef.current.y),
+      xManuallyAdjusted: xViewManuallyAdjustedRef.current,
+    };
+    const currentConfig = configRef.current;
+    const currentViewState = currentConfig.viewState ?? EMPTY_PLOT_VIEW_STATE;
+    if (viewStatesEqual(currentViewState, nextViewState)) return;
+
+    onConfigChangeRef.current({
+      ...currentConfig,
+      viewState: nextViewState,
+    });
+  }, []);
+
   const destroyPlot = useCallback(() => {
     if (liveUpdateFrameRef.current != null) {
       cancelAnimationFrame(liveUpdateFrameRef.current);
@@ -786,10 +849,11 @@ export default function PlotChartPanel({
     interactionsCleanupRef.current = null;
 
     if (plotRef.current) {
+      persistViewState();
       plotRef.current.destroy();
       plotRef.current = null;
     }
-  }, []);
+  }, [persistViewState]);
 
   const applyYScaleForCurrentWindow = useCallback((plot: uPlot) => {
     const data = dataRef.current;
@@ -1228,6 +1292,7 @@ export default function PlotChartPanel({
   useEffect(() => {
     const validKeys = new Set(fieldByKey.keys());
     const nextKeys = config.selectedChannelKeys.filter((key) => validKeys.has(key));
+    const nextHiddenChannelKeys = hiddenChannelKeys.filter((key) => nextKeys.includes(key));
     const xAxisBelongsToSelectedMessage =
       !xAxisChannelKey ||
       selectedMessage?.fields.some((field) => field.channelKey === xAxisChannelKey);
@@ -1235,15 +1300,24 @@ export default function PlotChartPanel({
 
     if (
       nextKeys.length !== config.selectedChannelKeys.length ||
+      nextHiddenChannelKeys.length !== hiddenChannelKeys.length ||
       nextXAxisChannelKey !== xAxisChannelKey
     ) {
       onConfigChangeRef.current({
         ...config,
         selectedChannelKeys: nextKeys,
+        hiddenChannelKeys: nextHiddenChannelKeys,
         xAxisChannelKey: nextXAxisChannelKey,
       });
     }
-  }, [config.selectedChannelKeys, fieldByKey, config, selectedMessage, xAxisChannelKey]);
+  }, [
+    config.selectedChannelKeys,
+    fieldByKey,
+    config,
+    hiddenChannelKeys,
+    selectedMessage,
+    xAxisChannelKey,
+  ]);
 
   // Validate selectedMessageName — clear if the message no longer exists
   useEffect(() => {
@@ -1826,23 +1900,28 @@ export default function PlotChartPanel({
       selectedChannelKeys: exists
         ? config.selectedChannelKeys.filter((key) => key !== channelKey)
         : [...config.selectedChannelKeys, channelKey],
+      hiddenChannelKeys: exists
+        ? hiddenChannelKeys.filter((key) => key !== channelKey)
+        : hiddenChannelKeys,
     });
   };
 
   const removeField = (channelKey: string) => {
-    setHiddenChannelKeys((prev) => prev.filter((key) => key !== channelKey));
     onConfigChange({
       ...config,
       selectedChannelKeys: config.selectedChannelKeys.filter((key) => key !== channelKey),
+      hiddenChannelKeys: hiddenChannelKeys.filter((key) => key !== channelKey),
     });
   };
 
   const toggleSeriesHidden = (channelKey: string) => {
-    setHiddenChannelKeys((prev) =>
-      prev.includes(channelKey)
-        ? prev.filter((key) => key !== channelKey)
-        : [...prev, channelKey],
-    );
+    const isHidden = hiddenChannelKeys.includes(channelKey);
+    onConfigChange({
+      ...config,
+      hiddenChannelKeys: isHidden
+        ? hiddenChannelKeys.filter((key) => key !== channelKey)
+        : [...hiddenChannelKeys, channelKey],
+    });
   };
 
   const handleFieldStripWheel = (event: React.WheelEvent<HTMLDivElement>) => {

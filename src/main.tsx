@@ -1,8 +1,11 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
+import { preloadSessionPanels } from './components/session/sessionPanelPreload.ts'
 import 'leaflet/dist/leaflet.css'
 import './index.css'
+
+preloadSessionPanels()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

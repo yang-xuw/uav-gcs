@@ -3,12 +3,22 @@ import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore
 import PanelErrorBoundary from './PanelErrorBoundary';
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
+import {
+  SESSION_PANEL_TABS,
+  loadDecodedMessagesPanel,
+  loadIoPanel,
+  loadPlotPanel,
+  loadProtocolPanelHost,
+  loadSessionLogPanel,
+  preloadSessionPanel,
+  type SessionPanelTabId,
+} from './sessionPanelPreload';
 
-const IoPanel = lazy(() => import('./IoPanel'));
-const SessionLogPanel = lazy(() => import('./SessionLogPanel'));
-const DecodedMessagesPanel = lazy(() => import('./DecodedMessagesPanel'));
-const PlotPanel = lazy(() => import('./PlotPanel'));
-const ProtocolPanelHost = lazy(() => import('./ProtocolPanelHost'));
+const IoPanel = lazy(loadIoPanel);
+const SessionLogPanel = lazy(loadSessionLogPanel);
+const DecodedMessagesPanel = lazy(loadDecodedMessagesPanel);
+const PlotPanel = lazy(loadPlotPanel);
+const ProtocolPanelHost = lazy(loadProtocolPanelHost);
 
 // ---------------------------------------------------------------------------
 // Props
@@ -19,20 +29,6 @@ interface Props {
 }
 
 // ---------------------------------------------------------------------------
-// Tab definition
-// ---------------------------------------------------------------------------
-
-type TabId = 'io' | 'decoded' | 'plot' | 'protocol' | 'logs';
-
-const TABS: { id: TabId; label: string }[] = [
-  { id: 'io', label: 'I/O' },
-  { id: 'decoded', label: 'Decoded' },
-  { id: 'plot', label: 'Plot' },
-  { id: 'protocol', label: 'Protocol' },
-  { id: 'logs', label: 'Logs' },
-];
-
-// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
@@ -41,7 +37,7 @@ export default function SessionWorkspace({ onEditSession }: Props) {
   const config = useSessionStore(selectActiveConfig);
   const workspaceError = useSessionStore((s) => s.workspaceError);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
-  const [tabState, setTabState] = useState<{ sessionId: string | null; tab: TabId }>({
+  const [tabState, setTabState] = useState<{ sessionId: string | null; tab: SessionPanelTabId }>({
     sessionId: null,
     tab: 'io',
   });
@@ -56,12 +52,12 @@ export default function SessionWorkspace({ onEditSession }: Props) {
     </div>
   );
   const activeTab = tabState.sessionId === activeSessionId ? tabState.tab : 'io';
-  const setActiveTab = (tab: TabId) => {
+  const setActiveTab = (tab: SessionPanelTabId) => {
     setTabState({ sessionId: activeSessionId, tab });
   };
 
-  const renderTabContent = () => {
-    switch (activeTab) {
+  const renderTabContent = (tab: SessionPanelTabId) => {
+    switch (tab) {
       case 'io':
         return <IoPanel sessionId={activeSessionId} />;
       case 'logs':
@@ -97,10 +93,12 @@ export default function SessionWorkspace({ onEditSession }: Props) {
 
       {/* Tabs */}
       <div className="flex items-center gap-0 bg-slate-950 border-b border-slate-800 px-3">
-        {TABS.map((tab) => (
+        {SESSION_PANEL_TABS.map((tab) => (
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
+            onFocus={() => preloadSessionPanel(tab.id)}
+            onMouseEnter={() => preloadSessionPanel(tab.id)}
             className={`px-3 py-1.5 text-xs border-b-2 transition-colors ${
               activeTab === tab.id
                 ? 'border-emerald-400 text-slate-200'
@@ -113,15 +111,27 @@ export default function SessionWorkspace({ onEditSession }: Props) {
       </div>
 
       {/* Tab content */}
-      <div className="flex-1 overflow-hidden">
-        <PanelErrorBoundary
-          key={`${activeSessionId}:${activeTab}`}
-          fallbackLabel="This panel crashed. Switch tabs or reselect the session."
-        >
-          <Suspense fallback={tabFallback}>
-            {renderTabContent()}
-          </Suspense>
-        </PanelErrorBoundary>
+      <div className="grid flex-1 overflow-hidden">
+        {SESSION_PANEL_TABS.map((tab) => {
+          const selected = activeTab === tab.id;
+          return (
+            <div
+              key={`${activeSessionId}:${tab.id}`}
+              aria-hidden={!selected}
+              className={`col-start-1 row-start-1 h-full min-h-0 overflow-hidden ${
+                selected
+                  ? 'visible z-10 pointer-events-auto'
+                  : 'invisible z-0 pointer-events-none'
+              }`}
+            >
+              <PanelErrorBoundary fallbackLabel="This panel crashed. Switch tabs or reselect the session.">
+                <Suspense fallback={tabFallback}>
+                  {renderTabContent(tab.id)}
+                </Suspense>
+              </PanelErrorBoundary>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
