@@ -19,9 +19,9 @@ import { appendAppLog } from './useAppLogStore';
 // Buffer limits
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_MAX_RAW_FRAMES = 50000;
+export const DEFAULT_MAX_RAW_FRAMES = 10000;
 export const MIN_RAW_FRAMES = 100;
-export const MAX_RAW_FRAMES = 1000000;
+export const MAX_RAW_FRAMES = 100000;
 export const DEFAULT_MAX_SAMPLES_PER_CHANNEL = 60000;
 export const MIN_SAMPLES_PER_CHANNEL = 100;
 export const MAX_SAMPLES_PER_CHANNEL = 1000000;
@@ -420,8 +420,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       for (const [sid, frames] of Object.entries(bySession)) {
         const limit = s.rawFrameLimitBySession[sid] ?? DEFAULT_MAX_RAW_FRAMES;
         const cur = next[sid] ?? [];
-        const merged = [...cur, ...frames].slice(-limit);
-        next[sid] = merged;
+        next[sid] = appendBounded(cur, frames, limit);
       }
       return { rawFramesBySession: next };
     }),

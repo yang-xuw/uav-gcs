@@ -5,10 +5,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Pause, Play } from 'lucide-react';
+import { ListEnd, Pause, Play, Trash2 } from 'lucide-react';
 import {
   DEFAULT_MAX_RAW_FRAMES,
   EMPTY_RAW_FRAMES,
@@ -27,118 +28,324 @@ import SendComposer from './SendComposer';
 const COLUMN_GAP_PX = 8;
 const MIN_COLUMN_PERCENT = 30;
 const MAX_COLUMN_PERCENT = 70;
-const DEFAULT_LEFT_PERCENT = 60;
+const DEFAULT_LEFT_PERCENT = 55;
 const MIN_TWO_COLUMN_WIDTH = 860;
+const TOOLBAR_SCROLL_CLASS_NAME =
+  'plot-scrollbar-horizontal flex h-full items-start gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap px-3 pb-2.5 pt-1.5';
+const TOOLBAR_WHEEL_ANIMATION_MS = 150;
+const WHEEL_DELTA_LINE = 1;
+const WHEEL_DELTA_PAGE = 2;
+const WHEEL_LINE_DELTA_PX = 32;
+
+type DisplayMode = 'text' | 'hex';
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
 
+function hasHorizontalOverflow(el: HTMLElement): boolean {
+  return el.scrollWidth > el.clientWidth;
+}
+
+function easeOutCubic(progress: number): number {
+  return 1 - (1 - progress) ** 3;
+}
+
+function normalizeWheelDelta(event: WheelEvent, pageDeltaPx: number): number {
+  const rawDelta =
+    event.deltaX !== 0 && Math.abs(event.deltaX) >= Math.abs(event.deltaY)
+      ? event.deltaX
+      : event.deltaY;
+
+  if (event.deltaMode === WHEEL_DELTA_LINE) {
+    return rawDelta * WHEEL_LINE_DELTA_PX;
+  }
+
+  if (event.deltaMode === WHEEL_DELTA_PAGE) {
+    return rawDelta * pageDeltaPx;
+  }
+
+  return rawDelta;
+}
+
+function shouldIgnoreToolbarWheel(target: EventTarget | null): boolean {
+  return target instanceof Element
+    && Boolean(target.closest('input, textarea, select'));
+}
+
+function normalizeRawFrameLimit(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_MAX_RAW_FRAMES;
+  return clamp(Math.trunc(value), MIN_RAW_FRAMES, MAX_RAW_FRAMES);
+}
+
+function splitRawFrames(frames: RawFrameEvent[]) {
+  const rx: RawFrameEvent[] = [];
+  const tx: RawFrameEvent[] = [];
+
+  for (const frame of frames) {
+    if (frame.direction === 'rx') rx.push(frame);
+    else tx.push(frame);
+  }
+
+  return { rx, tx };
+}
+
 // ---------------------------------------------------------------------------
-// Toolbar section (RX or TX)
+// Shared controls
 // ---------------------------------------------------------------------------
 
-interface ToolbarSectionProps {
-  label: string;
-  labelColor: string;
-  count: number;
+interface FrameLimitControlProps {
+  label: 'RX' | 'TX';
+  totalCount: number;
   limit: number;
-  autoScroll: boolean;
-  onAutoScrollToggle: () => void;
-  paused?: boolean;
-  onPauseToggle?: () => void;
-  displayMode: 'text' | 'hex';
-  onDisplayModeChange: (m: 'text' | 'hex') => void;
-  onClear: () => void;
   onCommitLimit: (el: HTMLInputElement) => void;
 }
 
-function ToolbarSection({
+function FrameLimitControl({
   label,
-  labelColor,
-  count,
+  totalCount,
   limit,
+  onCommitLimit,
+}: FrameLimitControlProps) {
+  return (
+    <label
+      className="inline-flex h-6 items-center gap-1 rounded bg-slate-800 px-1.5 text-[10px] text-slate-500"
+      title={`${label} row count / shared frontend raw-frame buffer limit`}
+    >
+      <span>Frames</span>
+      <span className="font-mono tabular-nums text-slate-300">{totalCount}</span>
+      <span>/</span>
+      <input
+        key={limit}
+        type="number"
+        min={MIN_RAW_FRAMES}
+        max={MAX_RAW_FRAMES}
+        step={100}
+        defaultValue={limit}
+        onBlur={(event) => onCommitLimit(event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+        }}
+        className="h-4 w-14 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        aria-label={`${label} raw frame buffer limit`}
+      />
+    </label>
+  );
+}
+
+interface SegmentedDisplayModeProps {
+  value: DisplayMode;
+  onChange: (mode: DisplayMode) => void;
+}
+
+function SegmentedDisplayMode({ value, onChange }: SegmentedDisplayModeProps) {
+  return (
+    <div className="flex h-6 items-center overflow-hidden rounded border border-slate-700 bg-slate-950">
+      <button
+        type="button"
+        onClick={() => onChange('text')}
+        aria-pressed={value === 'text'}
+        className={`h-full w-9 text-[10px] transition-colors ${
+          value === 'text'
+            ? 'bg-slate-700 text-slate-200'
+            : 'text-slate-500 hover:text-slate-300'
+        }`}
+      >
+        Text
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange('hex')}
+        aria-pressed={value === 'hex'}
+        className={`h-full w-9 border-l border-slate-700 text-[10px] transition-colors ${
+          value === 'hex'
+            ? 'bg-slate-700 text-slate-200'
+            : 'text-slate-500 hover:text-slate-300'
+        }`}
+      >
+        Hex
+      </button>
+    </div>
+  );
+}
+
+interface PaneToolbarProps {
+  label: 'RX' | 'TX';
+  autoScroll: boolean;
+  onAutoScrollToggle: () => void;
+  paused: boolean;
+  onPauseToggle: () => void;
+  displayMode: DisplayMode;
+  onDisplayModeChange: (mode: DisplayMode) => void;
+  frameLimitControl: ReactNode;
+}
+
+function PaneToolbar({
+  label,
   autoScroll,
   onAutoScrollToggle,
   paused,
   onPauseToggle,
   displayMode,
   onDisplayModeChange,
-  onClear,
-  onCommitLimit,
-}: ToolbarSectionProps) {
+  frameLimitControl,
+}: PaneToolbarProps) {
   return (
-    <>
-      <span className={`text-[10px] font-semibold uppercase ${labelColor}`}>{label}</span>
+    <div className="inline-flex h-7 shrink-0 items-center gap-2 text-[10px]">
+      {frameLimitControl}
 
       <button
-        onClick={onClear}
-        className="px-2 py-0.5 text-[10px] text-slate-500 hover:text-red-400 transition-colors"
-      >
-        Clear Data
-      </button>
-
-      <label className="inline-flex h-6 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500 text-[10px]">
-        <span className="font-mono tabular-nums text-slate-300">{count}</span>
-        <span>/</span>
-        <input
-          key={limit}
-          type="number"
-          min={MIN_RAW_FRAMES}
-          max={MAX_RAW_FRAMES}
-          step={100}
-          defaultValue={limit}
-          onBlur={(e) => onCommitLimit(e.currentTarget)}
-          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-          className="h-4 w-14 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-        />
-      </label>
-
-      <div className="flex-1" />
-
-      <button
+        type="button"
         onClick={onAutoScrollToggle}
-        className={`rounded px-1.5 py-0.5 text-[10px] ${
-          autoScroll ? 'bg-cyan-900/40 text-cyan-300' : 'text-slate-500'
+        aria-label={`${label} auto-scroll`}
+        aria-pressed={autoScroll}
+        title={autoScroll ? `${label} auto-scroll on` : `${label} auto-scroll off`}
+        className={`rounded px-1 py-0.5 transition-colors ${
+          autoScroll
+            ? 'bg-cyan-900/40 text-cyan-300'
+            : 'text-slate-500 hover:text-slate-300'
         }`}
-        title={autoScroll ? 'Auto-scroll on' : 'Auto-scroll off'}
       >
-        Auto
+        <ListEnd size={12} />
       </button>
 
-      {onPauseToggle && (
-        <button
-          onClick={onPauseToggle}
-          className={`rounded px-1 ${
-            paused ? 'bg-amber-900/40 text-amber-300' : 'text-slate-500'
-          }`}
-          title={paused ? 'Resume' : 'Pause'}
-        >
-          {paused ? <Play size={12} /> : <Pause size={12} />}
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={onPauseToggle}
+        aria-label={paused ? `Resume ${label}` : `Pause ${label}`}
+        aria-pressed={Boolean(paused)}
+        title={paused ? `Resume ${label}` : `Pause ${label}`}
+        className={`rounded px-1 py-0.5 transition-colors ${
+          paused
+            ? 'bg-amber-900/40 text-amber-300'
+            : 'text-slate-500 hover:text-slate-300'
+        }`}
+      >
+        {paused ? <Play size={12} /> : <Pause size={12} />}
+      </button>
 
-      <div className="flex h-6 items-center overflow-hidden rounded border border-slate-700 bg-slate-950">
-        <button
-          type="button"
-          onClick={() => onDisplayModeChange('text')}
-          className={`w-9 h-full text-[10px] transition-colors ${
-            displayMode === 'text' ? 'bg-slate-700 text-slate-200' : 'text-slate-500 hover:text-slate-300'
-          }`}
-        >
-          Text
-        </button>
-        <button
-          type="button"
-          onClick={() => onDisplayModeChange('hex')}
-          className={`w-9 h-full text-[10px] border-l border-slate-700 transition-colors ${
-            displayMode === 'hex' ? 'bg-slate-700 text-slate-200' : 'text-slate-500 hover:text-slate-300'
-          }`}
-        >
-          Hex
-        </button>
-      </div>
-    </>
+      <SegmentedDisplayMode
+        value={displayMode}
+        onChange={onDisplayModeChange}
+      />
+    </div>
+  );
+}
+
+interface ClearPaneButtonProps {
+  label: 'RX' | 'TX';
+  labelClassName: string;
+  count: number;
+  onClear: () => void;
+}
+
+function ClearPaneButton({
+  label,
+  labelClassName,
+  count,
+  onClear,
+}: ClearPaneButtonProps) {
+  return (
+    <div className="inline-flex h-6 shrink-0 items-center gap-1.5 text-[10px] text-slate-500">
+      <button
+        type="button"
+        onClick={onClear}
+        className="flex h-6 items-center gap-1 rounded px-2 transition-colors hover:text-red-400 focus-visible:outline focus-visible:outline-1 focus-visible:outline-red-400"
+        title={`Clear ${label} frame history`}
+      >
+        <Trash2 size={12} />
+        <span>Clear</span>
+      </button>
+      <span className={`font-semibold ${labelClassName}`}>{label}</span>
+      <span className="font-mono tabular-nums text-slate-300">{count}</span>
+      <span>rows</span>
+    </div>
+  );
+}
+
+interface ToolbarScrollContainerProps {
+  children: ReactNode;
+}
+
+function ToolbarScrollContainer({ children }: ToolbarScrollContainerProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const scrollTargetRef = useRef(0);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return undefined;
+
+    const stopAnimation = () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+
+    const animateHorizontalScroll = (deltaPx: number) => {
+      const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+      const baseTarget =
+        scrollRafRef.current === null ? el.scrollLeft : scrollTargetRef.current;
+      const target = clamp(baseTarget + deltaPx, 0, maxScrollLeft);
+      scrollTargetRef.current = target;
+
+      stopAnimation();
+
+      const startScrollLeft = el.scrollLeft;
+      const startTime = performance.now();
+
+      if (startScrollLeft === target) return;
+
+      const step = (now: number) => {
+        const progress = clamp(
+          (now - startTime) / TOOLBAR_WHEEL_ANIMATION_MS,
+          0,
+          1,
+        );
+        el.scrollLeft = startScrollLeft + (target - startScrollLeft) * easeOutCubic(progress);
+
+        if (progress < 1) {
+          scrollRafRef.current = requestAnimationFrame(step);
+          return;
+        }
+
+        el.scrollLeft = target;
+        scrollRafRef.current = null;
+      };
+
+      scrollRafRef.current = requestAnimationFrame(step);
+    };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (
+        event.ctrlKey
+        || shouldIgnoreToolbarWheel(event.target)
+        || !hasHorizontalOverflow(el)
+      ) {
+        return;
+      }
+
+      const deltaPx = normalizeWheelDelta(event, el.clientWidth || 1);
+      if (deltaPx === 0) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      animateHorizontalScroll(deltaPx);
+    };
+
+    const options: AddEventListenerOptions = { capture: true, passive: false };
+    el.addEventListener('wheel', handleWheel, options);
+    return () => {
+      el.removeEventListener('wheel', handleWheel, options);
+      stopAnimation();
+    };
+  }, []);
+
+  return (
+    <div ref={containerRef} className={TOOLBAR_SCROLL_CLASS_NAME}>
+      {children}
+    </div>
   );
 }
 
@@ -164,39 +371,31 @@ export default function IoPanel({ sessionId }: Props) {
 
   const [rxPaused, setRxPaused] = useState(false);
   const [rxAutoScroll, setRxAutoScroll] = useState(true);
-  const [rxDisplayMode, setRxDisplayMode] = useState<'text' | 'hex'>('text');
+  const [rxDisplayMode, setRxDisplayMode] = useState<DisplayMode>('text');
   const [rxSnapshot, setRxSnapshot] = useState<RawFrameEvent[] | null>(null);
 
   const [txAutoScroll, setTxAutoScroll] = useState(true);
-  const [txDisplayMode, setTxDisplayMode] = useState<'text' | 'hex'>('text');
+  const [txDisplayMode, setTxDisplayMode] = useState<DisplayMode>('text');
+  const [txPaused, setTxPaused] = useState(false);
+  const [txSnapshot, setTxSnapshot] = useState<RawFrameEvent[] | null>(null);
 
   const contentRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setRxPaused(false);
-    setRxAutoScroll(true);
-    setRxDisplayMode('text');
-    setRxSnapshot(null);
-    setTxAutoScroll(true);
-    setTxDisplayMode('text');
-  }, [sessionId]);
-
-  const rxFrames = useMemo(() => rawFrames.filter((f) => f.direction === 'rx'), [rawFrames]);
-  const txFrames = useMemo(() => rawFrames.filter((f) => f.direction === 'tx'), [rawFrames]);
-
+  const { rx: rxFrames, tx: txFrames } = useMemo(
+    () => splitRawFrames(rawFrames),
+    [rawFrames],
+  );
+  const rxSource = rxSnapshot ?? rxFrames;
+  const txSource = txSnapshot ?? txFrames;
   const showTwoColumns = contentWidth >= MIN_TWO_COLUMN_WIDTH;
   const isLive = status === 'connected' || status === 'ready';
 
-  useEffect(() => {
-    if (rxPaused && rxSnapshot === null) setRxSnapshot(rxFrames);
-    if (!rxPaused && rxSnapshot !== null) setRxSnapshot(null);
-  }, [rxPaused]);
-
-  const rxSource = rxSnapshot ?? rxFrames;
-
   useLayoutEffect(() => {
     const el = contentRef.current;
-    if (!el) { setContentWidth(0); return; }
+    if (!el) {
+      setContentWidth(0);
+      return undefined;
+    }
     const update = () => setContentWidth(el.clientWidth);
     update();
     const observer = new ResizeObserver(update);
@@ -204,152 +403,236 @@ export default function IoPanel({ sessionId }: Props) {
     return () => observer.disconnect();
   }, []);
 
+  const toggleRxPause = useCallback(() => {
+    setRxPaused((paused) => {
+      if (paused) {
+        setRxSnapshot(null);
+        return false;
+      }
+
+      setRxSnapshot(rxFrames);
+      return true;
+    });
+  }, [rxFrames]);
+
+  const toggleTxPause = useCallback(() => {
+    setTxPaused((paused) => {
+      if (paused) {
+        setTxSnapshot(null);
+        return false;
+      }
+
+      setTxSnapshot(txFrames);
+      return true;
+    });
+  }, [txFrames]);
+
   // --- Column divider ---
 
   const updateColumnSplit = useCallback((clientX: number) => {
     const container = contentRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
-    const w = rect.width - COLUMN_GAP_PX;
-    if (w <= 0) return;
+    const width = rect.width - COLUMN_GAP_PX;
+    if (width <= 0) return;
     const leftWidth = clientX - rect.left - COLUMN_GAP_PX / 2;
-    setLeftPercent(clamp((leftWidth / w) * 100, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT));
+    setLeftPercent(clamp((leftWidth / width) * 100, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT));
   }, []);
 
-  const onColPointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    (e.target as HTMLDivElement).setPointerCapture(e.pointerId);
+  const onColPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
     setIsResizingCol(true);
-    updateColumnSplit(e.clientX);
+    updateColumnSplit(event.clientX);
   }, [updateColumnSplit]);
 
-  const onColPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!(e.target as HTMLDivElement).hasPointerCapture(e.pointerId)) return;
-    updateColumnSplit(e.clientX);
+  const onColPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    updateColumnSplit(event.clientX);
   }, [updateColumnSplit]);
 
-  const onColPointerUp = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLDivElement;
-    if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+  const onColPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     setIsResizingCol(false);
   }, []);
 
-  const onColKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    e.preventDefault();
-    setLeftPercent((cur) => clamp(cur + (e.key === 'ArrowLeft' ? -2 : 2), MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT));
+  const onColKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    setLeftPercent((cur) =>
+      clamp(cur + (event.key === 'ArrowLeft' ? -2 : 2), MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT),
+    );
   }, []);
 
-  // --- Clear ---
+  // --- Shared actions ---
 
   const handleClearRx = useCallback(() => {
-    const { rawFramesBySession } = useSessionStore.getState();
-    const all = rawFramesBySession[sessionId] ?? [];
-    const tx = all.filter((f) => f.direction === 'tx');
-    useSessionStore.setState((s) => ({
-      rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: tx },
-    }));
+    useSessionStore.setState((s) => {
+      const all = s.rawFramesBySession[sessionId] ?? [];
+      const tx = all.filter((frame) => frame.direction === 'tx');
+      return { rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: tx } };
+    });
     if (rxPaused) setRxSnapshot([]);
   }, [sessionId, rxPaused]);
 
   const handleClearTx = useCallback(() => {
     useSessionStore.setState((s) => {
       const all = s.rawFramesBySession[sessionId] ?? [];
-      const rx = all.filter((f) => f.direction === 'rx');
+      const rx = all.filter((frame) => frame.direction === 'rx');
       return { rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: rx } };
     });
-  }, [sessionId]);
+    if (txPaused) setTxSnapshot([]);
+  }, [sessionId, txPaused]);
 
   const commitRawFrameLimit = useCallback(
     (el: HTMLInputElement) => {
-      const v = parseInt(el.value, 10);
-      if (Number.isFinite(v)) setRawFrameLimit(sessionId, v);
-      else el.value = String(rawFrameLimit);
+      const rawValue = Number(el.value);
+      const nextLimit = normalizeRawFrameLimit(rawValue);
+      el.value = String(nextLimit);
+      if (nextLimit !== rawFrameLimit) setRawFrameLimit(sessionId, nextLimit);
     },
     [sessionId, setRawFrameLimit, rawFrameLimit],
   );
 
-  // --- Divider ---
+  // --- Pane render helpers ---
 
-  const Divider = (
-    <div className="flex items-center self-stretch px-2">
-      <div className="h-full w-px bg-slate-700" />
+  const rxPane = (
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <RawFrameList
+          key={`${sessionId}:rx`}
+          frames={rxSource}
+          displayMode={rxDisplayMode}
+          paused={rxPaused}
+          autoScroll={rxAutoScroll}
+          emptyLabel={isLive ? 'No RX data observed yet.' : 'Connect to observe traffic.'}
+        />
+      </div>
     </div>
   );
 
-  // --- TX panel ---
-
   const txPanel = (
-    <div className="flex flex-col h-full min-h-0 min-w-0">
-      <div className="flex-1 min-h-0 overflow-hidden">
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-hidden">
         <RawFrameList
-          sessionId={sessionId}
-          frames={txFrames}
-          direction="tx"
+          key={`${sessionId}:tx`}
+          frames={txSource}
           displayMode={txDisplayMode}
-          paused={false}
+          paused={txPaused}
           autoScroll={txAutoScroll}
           emptyLabel={isLive ? 'No TX data sent yet.' : 'Connect to send data.'}
         />
       </div>
       <div className="h-px shrink-0 bg-slate-800" />
       <div className="shrink-0">
-        <SendComposer sessionId={sessionId} />
+        <SendComposer key={`${sessionId}:composer`} sessionId={sessionId} />
       </div>
     </div>
   );
 
-  // --- Main render ---
+  const clearRxButton = (
+    <ClearPaneButton
+      label="RX"
+      labelClassName="text-cyan-400"
+      count={rxSource.length}
+      onClear={handleClearRx}
+    />
+  );
+
+  const clearTxButton = (
+    <ClearPaneButton
+      label="TX"
+      labelClassName="text-amber-400"
+      count={txSource.length}
+      onClear={handleClearTx}
+    />
+  );
+
+  const rxToolbar = (
+    <PaneToolbar
+      label="RX"
+      autoScroll={rxAutoScroll}
+      onAutoScrollToggle={() => setRxAutoScroll((v) => !v)}
+      paused={rxPaused}
+      onPauseToggle={toggleRxPause}
+      displayMode={rxDisplayMode}
+      onDisplayModeChange={setRxDisplayMode}
+      frameLimitControl={(
+        <FrameLimitControl
+          label="RX"
+          totalCount={rxSource.length}
+          limit={rawFrameLimit}
+          onCommitLimit={commitRawFrameLimit}
+        />
+      )}
+    />
+  );
+
+  const txToolbar = (
+    <PaneToolbar
+      label="TX"
+      autoScroll={txAutoScroll}
+      onAutoScrollToggle={() => setTxAutoScroll((v) => !v)}
+      paused={txPaused}
+      onPauseToggle={toggleTxPause}
+      displayMode={txDisplayMode}
+      onDisplayModeChange={setTxDisplayMode}
+      frameLimitControl={(
+        <FrameLimitControl
+          label="TX"
+          totalCount={txSource.length}
+          limit={rawFrameLimit}
+          onCommitLimit={commitRawFrameLimit}
+        />
+      )}
+    />
+  );
 
   return (
-    <div className="flex flex-col h-full bg-slate-950">
-      {/* Unified toolbar */}
-      <div className="flex items-center gap-3 px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs">
-        <ToolbarSection
-          label="RX"
-          labelColor="text-cyan-400"
-          count={rxSource.length}
-          limit={rawFrameLimit}
-          autoScroll={rxAutoScroll}
-          onAutoScrollToggle={() => setRxAutoScroll((v) => !v)}
-          paused={rxPaused}
-          onPauseToggle={() => setRxPaused((v) => !v)}
-          displayMode={rxDisplayMode}
-          onDisplayModeChange={setRxDisplayMode}
-          onClear={handleClearRx}
-          onCommitLimit={commitRawFrameLimit}
-        />
+    <div className="flex h-full flex-col bg-slate-950">
+      <div className="h-11 shrink-0 border-b border-slate-800 bg-slate-900 text-xs">
+        {showTwoColumns ? (
+          <div className="flex h-full items-stretch">
+            <div className="min-w-0 basis-0" style={{ flexGrow: leftPercent }}>
+              <ToolbarScrollContainer>
+                {clearRxButton}
+                <div className="min-w-6 flex-1" />
+                {rxToolbar}
+              </ToolbarScrollContainer>
+            </div>
 
-        {Divider}
+            <div className="flex w-2 shrink-0 items-center justify-center self-stretch">
+              <div className="h-full w-px bg-slate-700" />
+            </div>
 
-        <ToolbarSection
-          label="TX"
-          labelColor="text-amber-400"
-          count={txFrames.length}
-          limit={rawFrameLimit}
-          autoScroll={txAutoScroll}
-          onAutoScrollToggle={() => setTxAutoScroll((v) => !v)}
-          displayMode={txDisplayMode}
-          onDisplayModeChange={setTxDisplayMode}
-          onClear={handleClearTx}
-          onCommitLimit={commitRawFrameLimit}
-        />
+            <div className="min-w-0 basis-0" style={{ flexGrow: 100 - leftPercent }}>
+              <ToolbarScrollContainer>
+                {clearTxButton}
+                <div className="min-w-6 flex-1" />
+                {txToolbar}
+              </ToolbarScrollContainer>
+            </div>
+          </div>
+        ) : (
+          <ToolbarScrollContainer>
+            {clearRxButton}
+            <div className="min-w-6 flex-1" />
+            {rxToolbar}
+            <div className="h-6 w-px shrink-0 bg-slate-800" />
+            {clearTxButton}
+            <div className="min-w-6 flex-1" />
+            {txToolbar}
+          </ToolbarScrollContainer>
+        )}
       </div>
 
-      {/* Content */}
-      <div ref={contentRef} className="flex-1 overflow-hidden">
+      <div ref={contentRef} className="min-h-0 flex-1 overflow-hidden">
         {showTwoColumns ? (
-          <div className="flex items-stretch h-full">
+          <div className="flex h-full items-stretch">
             <div className="min-w-0 basis-0 overflow-hidden" style={{ flexGrow: leftPercent }}>
-              <RawFrameList
-                sessionId={sessionId}
-                frames={rxSource}
-                direction="rx"
-                displayMode={rxDisplayMode}
-                paused={rxPaused}
-                autoScroll={rxAutoScroll}
-                emptyLabel={isLive ? 'No RX data observed yet.' : 'Connect to observe traffic.'}
-              />
+              {rxPane}
             </div>
 
             <div
@@ -383,22 +666,10 @@ export default function IoPanel({ sessionId }: Props) {
             </div>
           </div>
         ) : (
-          <div className="flex flex-col h-full">
-            <div className="flex-1 min-h-0 overflow-hidden">
-              <RawFrameList
-                sessionId={sessionId}
-                frames={rxSource}
-                direction="rx"
-                displayMode={rxDisplayMode}
-                paused={rxPaused}
-                autoScroll={rxAutoScroll}
-                emptyLabel={isLive ? 'No RX data observed yet.' : 'Connect to observe traffic.'}
-              />
-            </div>
+          <div className="flex h-full flex-col">
+            <div className="min-h-0 flex-1 overflow-hidden">{rxPane}</div>
             <div className="h-px shrink-0 bg-slate-800" />
-            <div className="flex-1 min-h-0 overflow-hidden">
-              {txPanel}
-            </div>
+            <div className="min-h-0 flex-1 overflow-hidden">{txPanel}</div>
           </div>
         )}
       </div>

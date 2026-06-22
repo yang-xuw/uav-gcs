@@ -71,6 +71,15 @@ export interface SessionStatusEvent {
   message?: string;
 }
 
+export interface SessionRepeatSendEvent {
+  sessionId: string;
+  runId: number;
+  status: 'started' | 'progress' | 'complete' | 'stopped' | 'error';
+  sentCount: number;
+  totalCount?: number;
+  message?: string;
+}
+
 export interface RawFrameEvent {
   sessionId: string;
   frameId: string;
@@ -208,6 +217,26 @@ export function sendSessionBytes(sessionId: string, bytes: number[]): Promise<vo
   return invoke('send_session_bytes', { sessionId, bytes });
 }
 
+export function startSessionRepeatSend(
+  sessionId: string,
+  bytes: number[],
+  count: number,
+  intervalMs: number,
+  runId: number,
+): Promise<void> {
+  return invoke('start_session_repeat_send', {
+    sessionId,
+    bytes,
+    count,
+    intervalMs,
+    runId,
+  });
+}
+
+export function stopSessionRepeatSend(sessionId: string, runId: number): Promise<void> {
+  return invoke('stop_session_repeat_send', { sessionId, runId });
+}
+
 export function sendSessionProtocolCommand(request: ProtocolCommandRequest): Promise<void> {
   return invoke('send_session_protocol_command', { request });
 }
@@ -228,6 +257,12 @@ export function onSessionRawFrames(
   return listen<RawFrameEvent | RawFrameEvent[]>('session-raw-frames', (e) =>
     callback(Array.isArray(e.payload) ? e.payload : [e.payload]),
   );
+}
+
+export function onSessionRepeatSend(
+  callback: (event: SessionRepeatSendEvent) => void,
+): Promise<() => void> {
+  return listen<SessionRepeatSendEvent>('session-repeat-send', (e) => callback(e.payload));
 }
 
 export function onSessionDecodedMessages(

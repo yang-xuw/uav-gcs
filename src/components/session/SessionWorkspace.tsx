@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore';
 import PanelErrorBoundary from './PanelErrorBoundary';
 import SessionToolbar from './SessionToolbar';
@@ -41,11 +41,10 @@ export default function SessionWorkspace({ onEditSession }: Props) {
   const config = useSessionStore(selectActiveConfig);
   const workspaceError = useSessionStore((s) => s.workspaceError);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
-  const [activeTab, setActiveTab] = useState<TabId>('io');
-
-  useEffect(() => {
-    setActiveTab('io');
-  }, [activeSessionId]);
+  const [tabState, setTabState] = useState<{ sessionId: string | null; tab: TabId }>({
+    sessionId: null,
+    tab: 'io',
+  });
 
   if (!activeSessionId || !config) {
     return <SessionEmptyState />;
@@ -56,6 +55,10 @@ export default function SessionWorkspace({ onEditSession }: Props) {
       Loading panel...
     </div>
   );
+  const activeTab = tabState.sessionId === activeSessionId ? tabState.tab : 'io';
+  const setActiveTab = (tab: TabId) => {
+    setTabState({ sessionId: activeSessionId, tab });
+  };
 
   const renderTabContent = () => {
     switch (activeTab) {

@@ -351,3 +351,30 @@ pub struct SessionStatusEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
+
+// ---------------------------------------------------------------------------
+// Repeat send event
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepeatSendStatus {
+    Started,
+    Progress,
+    Complete,
+    Stopped,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRepeatSendEvent {
+    pub session_id: String,
+    pub run_id: u64,
+    pub status: RepeatSendStatus,
+    pub sent_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}

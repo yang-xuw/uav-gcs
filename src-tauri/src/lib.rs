@@ -146,6 +146,27 @@ fn send_session_bytes(
 }
 
 #[tauri::command]
+fn start_session_repeat_send(
+    session_mgr: State<'_, SessionManager>,
+    session_id: String,
+    bytes: Vec<u8>,
+    count: u64,
+    interval_ms: u64,
+    run_id: u64,
+) -> Result<(), String> {
+    session_mgr.start_session_repeat_send(&session_id, bytes, count, interval_ms, run_id)
+}
+
+#[tauri::command]
+fn stop_session_repeat_send(
+    session_mgr: State<'_, SessionManager>,
+    session_id: String,
+    run_id: u64,
+) -> Result<(), String> {
+    session_mgr.stop_session_repeat_send(&session_id, run_id)
+}
+
+#[tauri::command]
 fn send_session_protocol_command(
     session_mgr: State<'_, SessionManager>,
     request: ProtocolCommandRequest,
@@ -279,6 +300,8 @@ pub fn run() {
             send_session_text,
             send_session_hex,
             send_session_bytes,
+            start_session_repeat_send,
+            stop_session_repeat_send,
             send_session_protocol_command,
             // Bootloader
             start_bootloader_detection,

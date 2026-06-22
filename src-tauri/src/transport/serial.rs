@@ -10,7 +10,7 @@ pub struct SerialTransport {
 impl SerialTransport {
     pub fn open(path: &str, baud_rate: u32) -> Result<Self, String> {
         let port = serialport::new(path, baud_rate)
-            .timeout(Duration::from_millis(5))
+            .timeout(Duration::from_millis(1))
             .open()
             .map_err(|e| format!("Failed to open serial port {} at {} baud: {}", path, baud_rate, e))?;
 

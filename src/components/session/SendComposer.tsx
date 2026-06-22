@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
-import { sendSessionText, sendSessionHex, sendSessionBytes } from '../../services/SessionBridge';
+import {
+  onSessionRepeatSend,
+  sendSessionBytes,
+  startSessionRepeatSend,
+  stopSessionRepeatSend,
+} from '../../services/SessionBridge';
+
+const textEncoder = new TextEncoder();
 
 // ---------------------------------------------------------------------------
 // Props
@@ -28,28 +35,55 @@ export default function SendComposer({ sessionId }: Props) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const countRef = useRef(0);
+  const runIdRef = useRef(0);
+  const sendingRef = useRef(false);
 
-  // Reset on session change.
   useEffect(() => {
-    setMode('text');
-    setTextDraft('');
-    setHexDraft('');
-    setLineEnding('none');
-    setRepeatCount(1);
-    setIntervalMs(100);
-    setSentCount(0);
-    setSending(false);
-    setError(null);
+    let disposed = false;
+    let unsubscribe: (() => void) | null = null;
+
+    void onSessionRepeatSend((event) => {
+      if (
+        event.sessionId !== sessionId
+        || event.runId !== runIdRef.current
+      ) {
+        return;
+      }
+
+      setSentCount(event.sentCount);
+
+      if (event.status === 'complete' || event.status === 'stopped') {
+        sendingRef.current = false;
+        setSending(false);
+        return;
+      }
+
+      if (event.status === 'error') {
+        sendingRef.current = false;
+        setSending(false);
+        setError(event.message ?? 'Repeat send failed');
+      }
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unsubscribe = cleanup;
+    });
+
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
   }, [sessionId]);
 
-  // Cleanup timer on unmount.
   useEffect(() => {
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
+      const runId = runIdRef.current;
+      runIdRef.current += 1;
+      if (sendingRef.current) {
+        sendingRef.current = false;
+        void stopSessionRepeatSend(sessionId, runId).catch(() => {});
+      }
     };
-  }, []);
+  }, [sessionId]);
 
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
@@ -58,115 +92,102 @@ export default function SendComposer({ sessionId }: Props) {
   // Text validation
   const textValid = textDraft.length > 0 || lineEnding !== 'none';
 
-  // Hex validation: empty + line ending is ok, just send line ending bytes
+  const lineEndingBytes =
+    lineEnding === 'lf'
+      ? [0x0a]
+      : lineEnding === 'crlf'
+        ? [0x0d, 0x0a]
+        : [];
+
+  // Hex validation.
   const normalizedHex = hexDraft.replace(/[\s\r\n\t]/g, '');
   const hexEmpty = normalizedHex.length === 0;
   const hexOdd = normalizedHex.length % 2 !== 0;
   const hexInvalid = /[^0-9a-fA-F]/.test(normalizedHex);
-  const hexValid = (!hexEmpty || lineEnding !== 'none') && !hexOdd && !hexInvalid;
-
-  const lineEndingBytes =
-    lineEnding === 'lf' ? new Uint8Array([0x0a])
-    : lineEnding === 'crlf' ? new Uint8Array([0x0d, 0x0a])
-    : null;
+  const hexValid = (!hexEmpty || lineEndingBytes.length > 0) && !hexOdd && !hexInvalid;
 
   const canSubmit = (mode === 'text' && textValid) || (mode === 'hex' && hexValid);
 
   // --- Send one payload ---
 
-  const sendOnce = async () => {
+  const buildPayloadBytes = () => {
     if (mode === 'text') {
       let payload = textDraft;
       if (lineEnding === 'lf') payload += '\n';
       else if (lineEnding === 'crlf') payload += '\r\n';
-      await sendSessionText(sessionId, payload);
-    } else {
-      const hexPayload = normalizedHex;
-      if (hexPayload.length > 0) {
-        const hexBytes = new Uint8Array(hexPayload.length / 2);
-        for (let i = 0; i < hexPayload.length; i += 2) {
-          hexBytes[i / 2] = parseInt(hexPayload.substring(i, i + 2), 16);
-        }
-        if (lineEndingBytes) {
-          const combined = new Uint8Array(hexBytes.length + lineEndingBytes.length);
-          combined.set(hexBytes);
-          combined.set(lineEndingBytes, hexBytes.length);
-          await sendSessionBytes(sessionId, Array.from(combined));
-        } else {
-          await sendSessionHex(sessionId, hexPayload);
-        }
-      } else {
-        await sendSessionBytes(sessionId, Array.from(lineEndingBytes!));
-      }
+      return Array.from(textEncoder.encode(payload));
     }
+
+    const bytes: number[] = [];
+    for (let index = 0; index < normalizedHex.length; index += 2) {
+      bytes.push(parseInt(normalizedHex.slice(index, index + 2), 16));
+    }
+    bytes.push(...lineEndingBytes);
+    return bytes;
   };
 
   // --- Start repeat send ---
 
   const isInfinite = repeatCount === 0;
-  const isSingleShot = repeatCount === 1;
+  const isMulti = repeatCount > 1 || isInfinite;
 
   const startSend = async () => {
-    if (!canSend || !canSubmit) return;
+    if (!canSend || !canSubmit || sendingRef.current) return;
 
-    const total = isInfinite ? Infinity : Math.max(1, Math.min(repeatCount, 100000));
     const interval = Math.max(1, Math.min(intervalMs, 100000));
+    const runId = runIdRef.current + 1;
+    const payloadBytes = buildPayloadBytes();
 
-    // Single shot: fire and forget, no state change, no flicker
-    if (isSingleShot) {
+    runIdRef.current = runId;
+    setSentCount(0);
+    setError(null);
+
+    if (!isMulti) {
+      sendingRef.current = true;
+      setSending(true);
       try {
-        await sendOnce();
+        await sendSessionBytes(sessionId, payloadBytes);
+        if (runIdRef.current === runId) setSentCount(1);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        if (runIdRef.current === runId) {
+          setError(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (runIdRef.current === runId) {
+          sendingRef.current = false;
+          setSending(false);
+        }
       }
       return;
     }
 
+    sendingRef.current = true;
     setSending(true);
-    setSentCount(0);
-    setError(null);
-    countRef.current = 0;
-
     try {
-      await sendOnce();
-      countRef.current = 1;
-      setSentCount(1);
-
-      if (countRef.current >= total) {
-        setSending(false);
-        return;
-      }
-
-      timerRef.current = setInterval(async () => {
-        try {
-          await sendOnce();
-          countRef.current += 1;
-          setSentCount(countRef.current);
-
-          if (!isInfinite && countRef.current >= total) {
-            if (timerRef.current) clearInterval(timerRef.current);
-            timerRef.current = null;
-            setSending(false);
-          }
-        } catch (e) {
-          if (timerRef.current) clearInterval(timerRef.current);
-          timerRef.current = null;
-          setError(e instanceof Error ? e.message : String(e));
-          setSending(false);
-        }
-      }, interval);
+      await startSessionRepeatSend(
+        sessionId,
+        payloadBytes,
+        isInfinite ? 0 : Math.max(1, Math.min(repeatCount, 100000)),
+        interval,
+        runId,
+      );
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setSending(false);
+      if (runIdRef.current === runId) {
+        sendingRef.current = false;
+        setSending(false);
+        setError(e instanceof Error ? e.message : String(e));
+      }
     }
   };
 
   const stopSend = () => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
+    const runId = runIdRef.current;
+    runIdRef.current += 1;
+    sendingRef.current = false;
     setSending(false);
+    void stopSessionRepeatSend(sessionId, runId).catch((e) => {
+      setError(e instanceof Error ? e.message : String(e));
+    });
   };
 
   // --- Clamp helpers: 0 = infinite ---
@@ -175,19 +196,20 @@ export default function SendComposer({ sessionId }: Props) {
   const clampInterval = (v: number) => Math.max(1, Math.min(v, 100000));
 
   const wheelStep = (v: number) => {
-    const raw = Math.pow(10, Math.max(0, Math.floor(Math.log10(v))));
-    return (v === raw && v >= 100) ? raw / 10 : raw;
+    const value = Math.abs(Math.trunc(v));
+    if (value < 10) return 1;
+    return 10 ** Math.floor(Math.log10(value));
   };
 
   // --- Button label ---
 
   const btnLabel = sending
-    ? isInfinite ? `Stop (${sentCount})` : `Stop (${sentCount}/${repeatCount})`
+    ? isMulti
+      ? isInfinite ? `Stop (${sentCount})` : `Stop (${sentCount}/${repeatCount})`
+      : 'Sending...'
     : repeatCount === 0 ? 'Send ∞'
     : repeatCount > 1 ? `Send x${repeatCount}`
     : 'Send';
-
-  const isMulti = repeatCount > 1 || isInfinite;
 
   return (
     <div className="flex flex-col bg-slate-950">
@@ -197,6 +219,7 @@ export default function SendComposer({ sessionId }: Props) {
           <button
             type="button"
             onClick={() => { setMode('text'); setError(null); }}
+            aria-pressed={mode === 'text'}
             className={`w-9 h-full text-[10px] transition-colors ${
               mode === 'text' ? 'bg-emerald-900/40 text-emerald-300' : 'text-slate-500 hover:text-slate-300'
             }`}
@@ -206,6 +229,7 @@ export default function SendComposer({ sessionId }: Props) {
           <button
             type="button"
             onClick={() => { setMode('hex'); setError(null); }}
+            aria-pressed={mode === 'hex'}
             className={`w-9 h-full text-[10px] border-l border-slate-700 transition-colors ${
               mode === 'hex' ? 'bg-emerald-900/40 text-emerald-300' : 'text-slate-500 hover:text-slate-300'
             }`}
@@ -239,8 +263,7 @@ export default function SendComposer({ sessionId }: Props) {
             setError(null);
           }}
           placeholder={mode === 'text' ? 'Type payload to send...' : 'Hex payload (e.g. 0A 1B 2C)'}
-          className="h-20 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-slate-200 font-mono resize-none focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-          style={{ scrollbarColor: '#475569 #1e293b', scrollbarWidth: 'thin' }}
+          className="plot-scrollbar h-20 resize-none rounded border border-slate-700 bg-slate-800 px-3 py-2 font-mono text-sm text-slate-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
           disabled={!canSend}
         />
 
@@ -257,13 +280,13 @@ export default function SendComposer({ sessionId }: Props) {
         </div>
 
         {/* Bottom row */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-[10px] text-slate-500">Ending:</span>
           <select
             value={lineEnding}
             onChange={(e) => setLineEnding(e.target.value as 'none' | 'lf' | 'crlf')}
             disabled={sending}
-            className="h-6 bg-slate-800 border border-slate-700 rounded px-1 text-[10px] text-slate-200 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+            className="h-6 rounded border border-slate-700 bg-slate-800 px-1 text-[10px] text-slate-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
           >
             <option value="none">NONE</option>
             <option value="lf">LF</option>
@@ -312,8 +335,11 @@ export default function SendComposer({ sessionId }: Props) {
 
           {/* Send / Stop — fixed width prevents layout shift */}
           <button
-            onClick={sending ? stopSend : startSend}
-            disabled={!sending && (!canSend || !canSubmit)}
+            onClick={() => {
+              if (sending && isMulti) stopSend();
+              else void startSend();
+            }}
+            disabled={sending ? !isMulti : (!canSend || !canSubmit)}
             className={`w-28 py-1 text-xs rounded transition-colors ${
               sending && isMulti
                 ? 'bg-red-800 hover:bg-red-700 text-red-200'

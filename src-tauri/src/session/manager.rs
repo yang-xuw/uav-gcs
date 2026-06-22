@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -10,8 +10,15 @@ use crate::protocol::{ProtocolAdapter, ProtocolOutput};
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, ParserConfig, ParserDescriptor,
     ProtocolCommandRequest, RawDirection, RawFrameEvent, RemoteLogDownloadProgress, RemoteLogEntry,
-    SessionConfig, SessionLogEntry, SessionStatus, SessionStatusEvent, TransportConfig,
+    RepeatSendStatus, SessionConfig, SessionLogEntry, SessionRepeatSendEvent, SessionStatus,
+    SessionStatusEvent, TransportConfig,
 };
+
+const REPEAT_SEND_MAX_COUNT: u64 = 100_000;
+const REPEAT_SEND_MAX_INTERVAL_MS: u64 = 100_000;
+const REPEAT_SEND_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const WORKER_IDLE_SLEEP: Duration = Duration::from_millis(5);
+const MAX_REPEAT_SEND_CATCH_UP_PER_LOOP: usize = 32;
 
 // ---------------------------------------------------------------------------
 // Session manager
@@ -171,12 +178,19 @@ impl SessionManager {
             };
 
             if parser_id == "mavlink" {
-                let dl_dir = crate::session::manager::make_download_dir(&app_for_worker, &sid_clone);
+                let dl_dir =
+                    crate::session::manager::make_download_dir(&app_for_worker, &sid_clone);
                 parser.set_download_root(dl_dir);
             }
 
             if is_file {
-                SessionWorker::run_file_session(sid_clone.clone(), app_for_worker, transport, parser, rx);
+                SessionWorker::run_file_session(
+                    sid_clone.clone(),
+                    app_for_worker,
+                    transport,
+                    parser,
+                    rx,
+                );
             } else {
                 SessionWorker::run(sid_clone.clone(), app_for_worker, transport, parser, rx);
             }
@@ -213,6 +227,53 @@ impl SessionManager {
         handle
             .tx
             .send(WorkerCommand::SendBytes(bytes))
+            .map_err(|_| format!("Session {} worker is gone", session_id))
+    }
+
+    pub fn start_session_repeat_send(
+        &self,
+        session_id: &str,
+        bytes: Vec<u8>,
+        count: u64,
+        interval_ms: u64,
+        run_id: u64,
+    ) -> Result<(), String> {
+        self.ensure_tx_allowed(session_id)?;
+        if bytes.is_empty() {
+            return Err("Repeat send payload is empty".into());
+        }
+
+        let interval_ms = interval_ms.clamp(1, REPEAT_SEND_MAX_INTERVAL_MS);
+        let total = if count == 0 {
+            None
+        } else {
+            Some(count.clamp(1, REPEAT_SEND_MAX_COUNT))
+        };
+
+        let active = self.active_tx.lock().unwrap();
+        let handle = active
+            .get(session_id)
+            .ok_or_else(|| format!("Session {} is not connected", session_id))?;
+        handle
+            .tx
+            .send(WorkerCommand::StartRepeatSend {
+                data: bytes,
+                total,
+                interval: Duration::from_millis(interval_ms),
+                run_id,
+            })
+            .map_err(|_| format!("Session {} worker is gone", session_id))
+    }
+
+    pub fn stop_session_repeat_send(&self, session_id: &str, run_id: u64) -> Result<(), String> {
+        self.ensure_tx_allowed(session_id)?;
+        let active = self.active_tx.lock().unwrap();
+        let handle = active
+            .get(session_id)
+            .ok_or_else(|| format!("Session {} is not connected", session_id))?;
+        handle
+            .tx
+            .send(WorkerCommand::StopRepeatSend { run_id })
             .map_err(|_| format!("Session {} worker is gone", session_id))
     }
 
@@ -287,6 +348,15 @@ impl SessionManager {
 
 enum WorkerCommand {
     SendBytes(Vec<u8>),
+    StartRepeatSend {
+        data: Vec<u8>,
+        total: Option<u64>,
+        interval: Duration,
+        run_id: u64,
+    },
+    StopRepeatSend {
+        run_id: u64,
+    },
     SendProtocolCommand {
         request: ProtocolCommandRequest,
         reply_tx: mpsc::Sender<Result<(), String>>,
@@ -306,6 +376,17 @@ struct SessionWorker {
     cmd_rx: mpsc::Receiver<WorkerCommand>,
     running: bool,
     frame_id_counter: u64,
+    repeat_send: Option<RepeatSendState>,
+}
+
+struct RepeatSendState {
+    run_id: u64,
+    data: Vec<u8>,
+    total: Option<u64>,
+    interval: Duration,
+    sent: u64,
+    next_due: Instant,
+    last_progress_emit: Instant,
 }
 
 impl SessionWorker {
@@ -324,6 +405,7 @@ impl SessionWorker {
             cmd_rx,
             running: false,
             frame_id_counter: 0,
+            repeat_send: None,
         };
 
         // Notify parser of connection.
@@ -349,6 +431,17 @@ impl SessionWorker {
                             worker.emit_log(LogLevel::Error, format!("TX write error: {}", e));
                         }
                     }
+                    WorkerCommand::StartRepeatSend {
+                        data,
+                        total,
+                        interval,
+                        run_id,
+                    } => {
+                        worker.start_repeat_send(data, total, interval, run_id);
+                    }
+                    WorkerCommand::StopRepeatSend { run_id } => {
+                        worker.stop_repeat_send(run_id);
+                    }
                     WorkerCommand::SendProtocolCommand { request, reply_tx } => {
                         let result = worker.handle_tx_protocol_command(request);
                         let _ = reply_tx.send(result);
@@ -360,6 +453,8 @@ impl SessionWorker {
                 }
             }
 
+            worker.process_repeat_send_due(Instant::now());
+
             // Give the parser a regular idle tick for timeout-driven work.
             let idle_output = worker.parser.on_idle(now_millis());
             worker.emit_protocol_output(idle_output);
@@ -367,8 +462,7 @@ impl SessionWorker {
             // Read from transport.
             match worker.transport.read(&mut rx_buf) {
                 Ok(0) => {
-                    // No data available — sleep briefly.
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    worker.sleep_until_next_activity();
                 }
                 Ok(n) => {
                     let ts = now_millis();
@@ -386,7 +480,7 @@ impl SessionWorker {
                     if kind == std::io::ErrorKind::WouldBlock
                         || kind == std::io::ErrorKind::TimedOut
                     {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        worker.sleep_until_next_activity();
                     } else {
                         worker.emit_status(
                             SessionStatus::Error,
@@ -536,7 +630,10 @@ impl SessionWorker {
         Ok(())
     }
 
-    fn handle_tx_protocol_command(&mut self, request: ProtocolCommandRequest) -> Result<(), String> {
+    fn handle_tx_protocol_command(
+        &mut self,
+        request: ProtocolCommandRequest,
+    ) -> Result<(), String> {
         match self.parser.build_tx(request.into()) {
             Ok(frames) => {
                 for frame in &frames {
@@ -548,6 +645,113 @@ impl SessionWorker {
                 self.emit_log(LogLevel::Error, format!("Protocol command failed: {}", e));
                 Err(e)
             }
+        }
+    }
+
+    fn start_repeat_send(
+        &mut self,
+        data: Vec<u8>,
+        total: Option<u64>,
+        interval: Duration,
+        run_id: u64,
+    ) {
+        let now = Instant::now();
+        self.repeat_send = Some(RepeatSendState {
+            run_id,
+            data,
+            total,
+            interval,
+            sent: 0,
+            next_due: now,
+            last_progress_emit: now,
+        });
+        self.emit_repeat_send(RepeatSendStatus::Started, run_id, 0, total, None);
+    }
+
+    fn stop_repeat_send(&mut self, run_id: u64) {
+        let Some(state) = self.repeat_send.take() else {
+            return;
+        };
+
+        if state.run_id == run_id {
+            self.emit_repeat_send(
+                RepeatSendStatus::Stopped,
+                state.run_id,
+                state.sent,
+                state.total,
+                None,
+            );
+        } else {
+            self.repeat_send = Some(state);
+        }
+    }
+
+    fn process_repeat_send_due(&mut self, now: Instant) {
+        for _ in 0..MAX_REPEAT_SEND_CATCH_UP_PER_LOOP {
+            let Some(mut state) = self.repeat_send.take() else {
+                return;
+            };
+
+            if now < state.next_due {
+                self.repeat_send = Some(state);
+                return;
+            }
+
+            if let Err(error) = self.handle_tx_bytes(&state.data) {
+                self.emit_log(LogLevel::Error, format!("TX repeat write error: {}", error));
+                self.emit_repeat_send(
+                    RepeatSendStatus::Error,
+                    state.run_id,
+                    state.sent,
+                    state.total,
+                    Some(error),
+                );
+                return;
+            }
+
+            state.sent += 1;
+            state.next_due += state.interval;
+
+            if state.total.is_some_and(|total| state.sent >= total) {
+                self.emit_repeat_send(
+                    RepeatSendStatus::Complete,
+                    state.run_id,
+                    state.sent,
+                    state.total,
+                    None,
+                );
+                return;
+            }
+
+            if state.sent == 1
+                || now.duration_since(state.last_progress_emit) >= REPEAT_SEND_PROGRESS_INTERVAL
+            {
+                state.last_progress_emit = now;
+                self.emit_repeat_send(
+                    RepeatSendStatus::Progress,
+                    state.run_id,
+                    state.sent,
+                    state.total,
+                    None,
+                );
+            }
+
+            self.repeat_send = Some(state);
+        }
+    }
+
+    fn sleep_until_next_activity(&self) {
+        let sleep_for = self
+            .repeat_send
+            .as_ref()
+            .map(|state| state.next_due.saturating_duration_since(Instant::now()))
+            .unwrap_or(WORKER_IDLE_SLEEP)
+            .min(WORKER_IDLE_SLEEP);
+
+        if sleep_for.is_zero() {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(sleep_for);
         }
     }
 
@@ -573,6 +777,27 @@ impl SessionWorker {
                 level,
                 message,
             }],
+        );
+    }
+
+    fn emit_repeat_send(
+        &self,
+        status: RepeatSendStatus,
+        run_id: u64,
+        sent_count: u64,
+        total_count: Option<u64>,
+        message: Option<String>,
+    ) {
+        let _ = self.app_handle.emit(
+            "session-repeat-send",
+            SessionRepeatSendEvent {
+                session_id: self.session_id.clone(),
+                run_id,
+                status,
+                sent_count,
+                total_count,
+                message,
+            },
         );
     }
 
@@ -826,9 +1051,7 @@ pub(crate) fn make_download_dir(app_handle: &AppHandle, session_id: &str) -> std
         .path()
         .app_local_data_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    base
-        .join("remote-logs")
-        .join(session_id)
+    base.join("remote-logs").join(session_id)
 }
 
 fn validate_session_config(config: &SessionConfig) -> Result<(), String> {

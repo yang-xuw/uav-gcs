@@ -1,14 +1,34 @@
-import { useEffect, useRef } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { RawFrameEvent } from '../../services/SessionBridge';
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const ROW_HEIGHT_PX = 22;
+const OVERSCAN_ROWS = 12;
+const FALLBACK_VIEWPORT_HEIGHT = 420;
+const HORIZONTAL_SCROLLBAR_GUTTER_PX = 18;
+const HORIZONTAL_WHEEL_ANIMATION_MS = 150;
+const WHEEL_DELTA_LINE = 1;
+const WHEEL_DELTA_PAGE = 2;
+const WHEEL_LINE_DELTA_PX = 32;
+const HEX_ROW_FIXED_WIDTH_PX = 190;
+const HEX_CHAR_WIDTH_PX = 6.7;
 
 // ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------
 
 interface Props {
-  sessionId: string;
   frames: RawFrameEvent[];
-  direction: 'rx' | 'tx';
   displayMode: 'text' | 'hex';
   paused: boolean;
   autoScroll: boolean;
@@ -28,106 +48,332 @@ function fmtTs(ms: number): string {
   return `${hh}:${mm}:${ss}.${mmm}`;
 }
 
+function hasHorizontalOverflow(el: HTMLElement): boolean {
+  return el.scrollWidth > el.clientWidth;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function easeOutCubic(progress: number): number {
+  return 1 - (1 - progress) ** 3;
+}
+
+function normalizeWheelDelta(event: WheelEvent, pageDeltaPx: number): number {
+  const rawDelta =
+    event.deltaX !== 0 && Math.abs(event.deltaX) >= Math.abs(event.deltaY)
+      ? event.deltaX
+      : event.deltaY;
+
+  if (event.deltaMode === WHEEL_DELTA_LINE) {
+    return rawDelta * WHEEL_LINE_DELTA_PX;
+  }
+
+  if (event.deltaMode === WHEEL_DELTA_PAGE) {
+    return rawDelta * pageDeltaPx;
+  }
+
+  return rawDelta;
+}
+
+function isOverHorizontalScrollbar(el: HTMLElement, clientY: number): boolean {
+  const rect = el.getBoundingClientRect();
+  const scrollbarHeight = Math.max(
+    HORIZONTAL_SCROLLBAR_GUTTER_PX,
+    el.offsetHeight - el.clientHeight,
+  );
+  return clientY >= rect.bottom - scrollbarHeight;
+}
+
 // ---------------------------------------------------------------------------
 // Row component
 // ---------------------------------------------------------------------------
 
-function RawFrameRow({
+const RawFrameRow = memo(function RawFrameRow({
   frame,
   showHex,
+  top,
+  rowWidth,
 }: {
   frame: RawFrameEvent;
   showHex: boolean;
+  top: number;
+  rowWidth: number;
 }) {
-  const directionColor =
-    frame.direction === 'rx'
-      ? 'bg-cyan-900/40 text-cyan-400'
-      : 'bg-amber-900/40 text-amber-400';
-
   return (
-    <div className="flex items-start gap-2 py-0.5 border-b border-slate-800/50 font-mono text-[11px] leading-relaxed min-w-max">
-      <span className="text-slate-500 shrink-0 w-28">{fmtTs(frame.timestampMs)}</span>
-      <span
-        className={`shrink-0 w-8 text-center text-[10px] font-semibold rounded px-1 ${directionColor}`}
-      >
-        {frame.direction.toUpperCase()}
-      </span>
-      <span className="text-slate-500 shrink-0 w-12 text-right tabular-nums">
+    <div
+      className={`absolute left-0 flex items-center gap-2 border-b border-slate-800/50 font-mono text-[11px] leading-none ${
+        showHex ? 'w-max min-w-full' : 'right-0 min-w-0'
+      }`}
+      style={{ top, height: ROW_HEIGHT_PX, width: showHex ? rowWidth : undefined }}
+    >
+      <span className="w-28 shrink-0 text-slate-500">{fmtTs(frame.timestampMs)}</span>
+      <span className="w-12 shrink-0 text-right tabular-nums text-slate-500">
         {frame.sizeBytes} B
       </span>
       {showHex ? (
-        <span className="text-slate-300 break-all font-mono text-[11px]">
-          {frame.hexPreview}
-        </span>
+        <>
+          <span className="whitespace-pre font-mono text-[11px] text-slate-300">
+            {frame.hexPreview}
+          </span>
+          {frame.textPreview && (
+            <span className="max-w-[240px] truncate text-slate-600">
+              {frame.textPreview}
+            </span>
+          )}
+        </>
       ) : (
-        <span className="text-slate-300 truncate max-w-[340px]">
-          {frame.textPreview || <span className="text-slate-600 italic">—</span>}
-        </span>
+        <>
+          <span className="min-w-[120px] max-w-[45%] shrink truncate text-slate-300">
+            {frame.textPreview || <span className="italic text-slate-600">-</span>}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-slate-600">
+            {frame.hexPreview}
+          </span>
+        </>
       )}
       {frame.truncated && (
-        <span className="text-amber-500 text-[10px] shrink-0 italic">[truncated]</span>
+        <span className="shrink-0 text-[10px] italic text-amber-500">[truncated]</span>
       )}
     </div>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
 export default function RawFrameList({
-  sessionId,
   frames,
-  direction: _direction,
   displayMode,
   paused,
   autoScroll,
   emptyLabel,
 }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const horizontalScrollRafRef = useRef<number | null>(null);
+  const horizontalScrollTargetRef = useRef(0);
+  const horizontalWheelLockRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
 
-  // Reset scroll on session change.
   useEffect(() => {
-    if (listRef.current) listRef.current.scrollTop = 0;
-  }, [sessionId]);
+    const el = listRef.current;
+    if (!el) return undefined;
 
-  // Auto-scroll.
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        setViewportHeight(entry.contentRect.height);
+        setViewportWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
-    if (!autoScroll || paused) return;
-    if (listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight;
+    const el = listRef.current;
+    if (!el) return undefined;
+
+    const stopHorizontalAnimation = () => {
+      if (horizontalScrollRafRef.current !== null) {
+        cancelAnimationFrame(horizontalScrollRafRef.current);
+        horizontalScrollRafRef.current = null;
+      }
+    };
+
+    const animateHorizontalScroll = (deltaPx: number, lockedScrollTop: number) => {
+      const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+      const baseTarget =
+        horizontalScrollRafRef.current === null
+          ? el.scrollLeft
+          : horizontalScrollTargetRef.current;
+      const target = clamp(baseTarget + deltaPx, 0, maxScrollLeft);
+      horizontalScrollTargetRef.current = target;
+
+      stopHorizontalAnimation();
+
+      const startScrollLeft = el.scrollLeft;
+      const startTime = performance.now();
+
+      if (startScrollLeft === target) {
+        el.scrollTop = lockedScrollTop;
+        horizontalWheelLockRef.current = false;
+        return;
+      }
+
+      const step = (now: number) => {
+        const progress = clamp(
+          (now - startTime) / HORIZONTAL_WHEEL_ANIMATION_MS,
+          0,
+          1,
+        );
+        el.scrollLeft = startScrollLeft + (target - startScrollLeft) * easeOutCubic(progress);
+        el.scrollTop = lockedScrollTop;
+
+        if (progress < 1) {
+          horizontalScrollRafRef.current = requestAnimationFrame(step);
+          return;
+        }
+
+        el.scrollLeft = target;
+        el.scrollTop = lockedScrollTop;
+        horizontalScrollRafRef.current = null;
+        horizontalWheelLockRef.current = false;
+      };
+
+      horizontalScrollRafRef.current = requestAnimationFrame(step);
+    };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (!hasHorizontalOverflow(el)) return;
+
+      const overHorizontalScrollbar = isOverHorizontalScrollbar(el, event.clientY);
+      const wantsHorizontalScroll =
+        event.shiftKey
+        || overHorizontalScrollbar
+        || Math.abs(event.deltaX) > Math.abs(event.deltaY);
+
+      if (!wantsHorizontalScroll) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      const lockedScrollTop = lastScrollTopRef.current;
+      horizontalWheelLockRef.current = true;
+      animateHorizontalScroll(
+        normalizeWheelDelta(event, el.clientWidth || FALLBACK_VIEWPORT_HEIGHT),
+        lockedScrollTop,
+      );
+      setScrollTop(lockedScrollTop);
+    };
+
+    const options: AddEventListenerOptions = { capture: true, passive: false };
+    el.addEventListener('wheel', handleWheel, options);
+    return () => {
+      el.removeEventListener('wheel', handleWheel, options);
+      stopHorizontalAnimation();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      if (horizontalScrollRafRef.current !== null) {
+        cancelAnimationFrame(horizontalScrollRafRef.current);
+      }
+    };
+  }, []);
+
+  const lastFrame = frames.at(-1);
+  const lastFrameKey = lastFrame
+    ? `${lastFrame.frameId}:${lastFrame.timestampMs}`
+    : '';
+
+  useEffect(() => {
+    if (!autoScroll || paused) return undefined;
+
+    const frameId = requestAnimationFrame(() => {
+      const el = listRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      setScrollTop(el.scrollTop);
+    });
+
+    return () => cancelAnimationFrame(frameId);
+  }, [autoScroll, paused, frames.length, lastFrameKey]);
+
+  const handleScroll = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const nextScrollTop = horizontalWheelLockRef.current
+      ? lastScrollTopRef.current
+      : el.scrollTop;
+
+    if (horizontalWheelLockRef.current && el.scrollTop !== nextScrollTop) {
+      el.scrollTop = nextScrollTop;
+    } else {
+      lastScrollTopRef.current = nextScrollTop;
     }
-  });
+
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      setScrollTop(nextScrollTop);
+    });
+  }, []);
 
   const showHex = displayMode === 'hex';
+  const visibleRange = useMemo(() => {
+    const visibleHeight = viewportHeight || FALLBACK_VIEWPORT_HEIGHT;
+    const visibleCount =
+      Math.ceil(visibleHeight / ROW_HEIGHT_PX) + OVERSCAN_ROWS * 2;
+    const rawStartIndex =
+      Math.floor(scrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS;
+    const maxStartIndex = Math.max(0, frames.length - visibleCount);
+    const startIndex = Math.min(
+      maxStartIndex,
+      Math.max(0, rawStartIndex),
+    );
+    const endIndex = Math.min(frames.length, startIndex + visibleCount);
+
+    const visibleFrames = frames.slice(startIndex, endIndex);
+    let estimatedRowWidth = viewportWidth;
+
+    if (showHex) {
+      for (const frame of visibleFrames) {
+        estimatedRowWidth = Math.max(
+          estimatedRowWidth,
+          HEX_ROW_FIXED_WIDTH_PX + frame.hexPreview.length * HEX_CHAR_WIDTH_PX,
+        );
+      }
+    }
+
+    return {
+      endIndex,
+      rowWidth: Math.ceil(estimatedRowWidth),
+      startIndex,
+      totalHeight: frames.length * ROW_HEIGHT_PX,
+      visibleFrames,
+    };
+  }, [frames, scrollTop, showHex, viewportHeight, viewportWidth]);
 
   return (
     <div
       ref={listRef}
-      onWheel={(e) => {
-        if (!e.shiftKey) return;
-        const el = e.currentTarget;
-        if (el.scrollWidth <= el.clientWidth) return;
-        e.preventDefault();
-        el.scrollLeft += e.deltaY;
-      }}
-      className="h-full overflow-auto p-2 [scrollbar-gutter:stable]"
-      style={{
-        scrollbarColor: '#475569 #0f172a',
-        scrollbarWidth: 'thin',
-      }}
+      onScroll={handleScroll}
+      className="plot-scrollbar h-full overflow-auto overscroll-contain p-2 [scrollbar-gutter:stable]"
     >
       {frames.length === 0 ? (
         <div className="flex items-center justify-center h-full text-xs text-slate-600">
           {emptyLabel}
         </div>
       ) : (
-        <div className="inline-block min-w-full">
-          {frames.map((f) => (
+        <div
+          className="relative min-w-full"
+          style={{
+            height: visibleRange.totalHeight,
+            minWidth: showHex ? visibleRange.rowWidth : undefined,
+          }}
+        >
+          {visibleRange.visibleFrames.map((f, offset) => (
             <RawFrameRow
               key={`${f.frameId}-${f.timestampMs}`}
               frame={f}
               showHex={showHex}
+              rowWidth={visibleRange.rowWidth}
+              top={(visibleRange.startIndex + offset) * ROW_HEIGHT_PX}
             />
           ))}
         </div>
