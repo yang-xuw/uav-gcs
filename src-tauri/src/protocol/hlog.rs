@@ -53,6 +53,16 @@ const FLIGHT_SAMPLE_LAYOUT: &[(&str, &str)] = &[
     ("reserved", "uint8"),
 ];
 
+fn indexed_field_key(name: &str, index: usize) -> String {
+    format!("{}.{}", name, index + 1)
+}
+
+fn source_message_name(field_key: &str) -> &str {
+    field_key
+        .split_once('.')
+        .map_or(field_key, |(message, _)| message)
+}
+
 /// Validate that the layout sums to 312 bytes.
 #[cfg(test)]
 fn layout_total_bytes() -> usize {
@@ -267,7 +277,7 @@ impl HlogAdapter {
                     for i in 0..3 {
                         let val = read_f32_le(payload, pos)?;
                         fields.push(DecodedField::Number {
-                            key: format!("{}.{}", name, i),
+                            key: indexed_field_key(name, i),
                             value: val as f64,
                             unit: None,
                         });
@@ -278,7 +288,7 @@ impl HlogAdapter {
                     for i in 0..4 {
                         let val = read_f32_le(payload, pos)?;
                         fields.push(DecodedField::Number {
-                            key: format!("{}.{}", name, i),
+                            key: indexed_field_key(name, i),
                             value: val as f64,
                             unit: None,
                         });
@@ -289,7 +299,7 @@ impl HlogAdapter {
                     for i in 0..16 {
                         let val = read_f32_le(payload, pos)?;
                         fields.push(DecodedField::Number {
-                            key: format!("{}.{}", name, i),
+                            key: indexed_field_key(name, i),
                             value: val as f64,
                             unit: None,
                         });
@@ -329,7 +339,7 @@ impl HlogAdapter {
 
         for field in &decoded.fields {
             if let DecodedField::Number { key, value, .. } = field {
-                let channel_key = format!("hlog.flight_sample.{}", key);
+                let channel_key = key.clone();
                 channel_samples.push(ChannelSample {
                     session_id: String::new(),
                     timestamp_ms: time_ms as u64,
@@ -338,12 +348,13 @@ impl HlogAdapter {
                 });
 
                 if self.known_channels.insert(channel_key.clone()) {
+                    let message_name = source_message_name(key).to_string();
                     new_channels.push(ChannelDescriptor {
                         session_id: String::new(),
                         channel_key,
                         display_name: key.clone(),
                         unit: None,
-                        source_message_name: Some("hlog.flight_sample".into()),
+                        source_message_name: Some(message_name),
                         source_field_key: Some(key.clone()),
                         tags: None,
                     });
@@ -600,7 +611,7 @@ mod tests {
 
         // Build a minimal flight_sample payload (312 bytes).
         let mut payload = vec![0u8; 312];
-        // Set desired_pos.0 to 1.0
+        // Set desired_pos.1 to 1.0
         payload[0..4].copy_from_slice(&1.0f32.to_le_bytes());
         // Set arm (offset 304) to 1
         payload[304] = 1;
@@ -624,25 +635,34 @@ mod tests {
         let sample = &samples[0];
         assert_eq!(sample.timestamp_ms, 100);
 
-        // Check desired_pos.0
-        let dp0 = sample.fields.iter().find(|f| {
+        // Check desired_pos.1
+        let dp1 = sample.fields.iter().find(|f| {
             if let DecodedField::Number { key, .. } = f {
-                key == "desired_pos.0"
+                key == "desired_pos.1"
             } else {
                 false
             }
         });
-        assert!(dp0.is_some());
+        assert!(dp1.is_some());
 
         // Check channels emitted.
         assert!(output
             .channel_samples
             .iter()
-            .any(|s| s.channel_key == "hlog.flight_sample.desired_pos.0"));
-        assert!(output
+            .any(|s| s.channel_key == "desired_pos.1"));
+        let desired_pos_channel = output
             .new_channels
             .iter()
-            .any(|c| c.channel_key == "hlog.flight_sample.desired_pos.0"));
+            .find(|c| c.channel_key == "desired_pos.1")
+            .expect("desired_pos.1 channel descriptor should be emitted");
+        assert_eq!(
+            desired_pos_channel.source_message_name.as_deref(),
+            Some("desired_pos")
+        );
+        assert_eq!(
+            desired_pos_channel.source_field_key.as_deref(),
+            Some("desired_pos.1")
+        );
     }
 
     #[test]
@@ -702,7 +722,7 @@ mod tests {
         assert!(output3
             .channel_samples
             .iter()
-            .any(|s| s.channel_key == "hlog.flight_sample.desired_pos.0"));
+            .any(|s| s.channel_key == "desired_pos.1"));
     }
 
     #[test]

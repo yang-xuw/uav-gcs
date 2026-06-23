@@ -31,6 +31,17 @@ pub fn list_parsers() -> Vec<ParserDescriptor> {
             default_options: None,
         },
         ParserDescriptor {
+            id: "line-csv".into(),
+            display_name: "Line CSV".into(),
+            capabilities: ParserCapabilities {
+                decoded_view: true,
+                numeric_channels: true,
+                protocol_panel: None,
+                tx_templates: false,
+            },
+            default_options: None,
+        },
+        ParserDescriptor {
             id: "hlog".into(),
             display_name: "HLOG".into(),
             capabilities: ParserCapabilities {
@@ -49,6 +60,7 @@ pub fn create_parser(id: &str) -> Result<Box<dyn ProtocolAdapter>, String> {
     match id {
         "raw" => Ok(Box::new(super::raw::RawAdapter)),
         "mavlink" => Ok(Box::new(super::mavlink::MavlinkAdapter::new())),
+        "line-csv" => Ok(Box::new(super::line_csv::LineCsvAdapter::new())),
         "hlog" => Ok(Box::new(super::hlog::HlogAdapter::new())),
         other => Err(format!("Unknown parser id: {}", other)),
     }
@@ -67,6 +79,7 @@ mod tests {
         let parsers = list_parsers();
         assert!(parsers.iter().any(|p| p.id == "raw"));
         assert!(parsers.iter().any(|p| p.id == "mavlink"));
+        assert!(parsers.iter().any(|p| p.id == "line-csv"));
         assert!(parsers.iter().any(|p| p.id == "hlog"));
     }
 
@@ -85,6 +98,12 @@ mod tests {
     #[test]
     fn create_hlog_parser() {
         let adapter = create_parser("hlog");
+        assert!(adapter.is_ok());
+    }
+
+    #[test]
+    fn create_line_csv_parser() {
+        let adapter = create_parser("line-csv");
         assert!(adapter.is_ok());
     }
 

@@ -1,4 +1,5 @@
 pub mod hlog;
+pub mod line_csv;
 pub mod mavlink;
 pub mod raw;
 pub mod registry;

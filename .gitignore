@@ -12,6 +12,8 @@ dist
 dist-ssr
 *.local
 src-tauri/target
+__pycache__/
+*.py[cod]
 
 # Editor directories and files
 .vscode/*
