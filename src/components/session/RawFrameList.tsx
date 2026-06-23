@@ -13,6 +13,7 @@ import type { RawFrameEvent } from '../../services/SessionBridge';
 // ---------------------------------------------------------------------------
 
 const ROW_HEIGHT_PX = 22;
+const HEADER_HEIGHT_PX = 24;
 const OVERSCAN_ROWS = 12;
 const FALLBACK_VIEWPORT_HEIGHT = 420;
 const HORIZONTAL_SCROLLBAR_GUTTER_PX = 18;
@@ -86,9 +87,45 @@ function isOverHorizontalScrollbar(el: HTMLElement, clientY: number): boolean {
   return clientY >= rect.bottom - scrollbarHeight;
 }
 
+function sourceLabel(frame: RawFrameEvent): string {
+  return frame.peerId ?? '-';
+}
+
 // ---------------------------------------------------------------------------
-// Row component
+// Header / row components
 // ---------------------------------------------------------------------------
+
+function RawFrameHeader({
+  showHex,
+  rowWidth,
+}: {
+  showHex: boolean;
+  rowWidth: number;
+}) {
+  return (
+    <div
+      className={`sticky top-0 z-10 flex items-center gap-2 border-b border-slate-800 bg-slate-950/95 font-mono text-[10px] uppercase leading-none tracking-normal text-slate-500 backdrop-blur ${
+        showHex ? 'w-max min-w-full' : 'min-w-full'
+      }`}
+      style={{ height: HEADER_HEIGHT_PX, width: showHex ? rowWidth : undefined }}
+    >
+      <span className="w-28 shrink-0">Time</span>
+      <span className="w-12 shrink-0 text-right">Size</span>
+      <span className="w-20 shrink-0">Source</span>
+      {showHex ? (
+        <>
+          <span className="shrink-0">Hex</span>
+          <span className="ml-auto w-60 shrink-0 text-left">Text</span>
+        </>
+      ) : (
+        <>
+          <span className="min-w-[120px] max-w-[45%] shrink">Text</span>
+          <span className="min-w-0 flex-1">Hex</span>
+        </>
+      )}
+    </div>
+  );
+}
 
 const RawFrameRow = memo(function RawFrameRow({
   frame,
@@ -111,6 +148,12 @@ const RawFrameRow = memo(function RawFrameRow({
       <span className="w-28 shrink-0 text-slate-500">{fmtTs(frame.timestampMs)}</span>
       <span className="w-12 shrink-0 text-right tabular-nums text-slate-500">
         {frame.sizeBytes} B
+      </span>
+      <span
+        className="w-20 shrink-0 truncate text-slate-500"
+        title={frame.peerAddr ?? frame.peerId ?? undefined}
+      >
+        {sourceLabel(frame)}
       </span>
       {showHex ? (
         <>
@@ -319,8 +362,9 @@ export default function RawFrameList({
     const visibleHeight = viewportHeight || FALLBACK_VIEWPORT_HEIGHT;
     const visibleCount =
       Math.ceil(visibleHeight / ROW_HEIGHT_PX) + OVERSCAN_ROWS * 2;
+    const rowScrollTop = Math.max(0, scrollTop - HEADER_HEIGHT_PX);
     const rawStartIndex =
-      Math.floor(scrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS;
+      Math.floor(rowScrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS;
     const maxStartIndex = Math.max(0, frames.length - visibleCount);
     const startIndex = Math.min(
       maxStartIndex,
@@ -344,7 +388,7 @@ export default function RawFrameList({
       endIndex,
       rowWidth: Math.ceil(estimatedRowWidth),
       startIndex,
-      totalHeight: frames.length * ROW_HEIGHT_PX,
+      totalHeight: HEADER_HEIGHT_PX + frames.length * ROW_HEIGHT_PX,
       visibleFrames,
     };
   }, [frames, scrollTop, showHex, viewportHeight, viewportWidth]);
@@ -367,13 +411,14 @@ export default function RawFrameList({
             minWidth: showHex ? visibleRange.rowWidth : undefined,
           }}
         >
+          <RawFrameHeader showHex={showHex} rowWidth={visibleRange.rowWidth} />
           {visibleRange.visibleFrames.map((f, offset) => (
             <RawFrameRow
               key={`${f.frameId}-${f.timestampMs}`}
               frame={f}
               showHex={showHex}
               rowWidth={visibleRange.rowWidth}
-              top={(visibleRange.startIndex + offset) * ROW_HEIGHT_PX}
+              top={HEADER_HEIGHT_PX + (visibleRange.startIndex + offset) * ROW_HEIGHT_PX}
             />
           ))}
         </div>
