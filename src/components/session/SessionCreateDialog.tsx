@@ -15,6 +15,7 @@ import {
 const TRANSPORT_KINDS: Array<{ id: TransportConfig['kind']; label: string }> = [
   { id: 'serial', label: 'Serial' },
   { id: 'tcp-client', label: 'TCP Client' },
+  { id: 'tcp-server', label: 'TCP Server' },
   { id: 'udp', label: 'UDP' },
   { id: 'file', label: 'File' },
 ];
@@ -88,8 +89,12 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const [serialPortMenuOpen, setSerialPortMenuOpen] = useState(false);
   const [tcpHost, setTcpHost] = useState('127.0.0.1');
   const [tcpPort, setTcpPort] = useState('8080');
+  const [tcpServerHost, setTcpServerHost] = useState('0.0.0.0');
+  const [tcpServerPort, setTcpServerPort] = useState('8080');
   const [udpLocalHost, setUdpLocalHost] = useState('0.0.0.0');
   const [udpLocalPort, setUdpLocalPort] = useState('14550');
+  const [udpRemoteHost, setUdpRemoteHost] = useState('');
+  const [udpRemotePort, setUdpRemotePort] = useState('');
   const [filePath, setFilePath] = useState('');
   const [parserId, setParserId] = useState('mavlink');
   const [error, setError] = useState<string | null>(null);
@@ -136,8 +141,12 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       setSerialPorts([]);
       setTcpHost('127.0.0.1');
       setTcpPort('8080');
+      setTcpServerHost('0.0.0.0');
+      setTcpServerPort('8080');
       setUdpLocalHost('0.0.0.0');
       setUdpLocalPort('14550');
+      setUdpRemoteHost('');
+      setUdpRemotePort('');
       setFilePath('');
       setParserId('mavlink');
       setError(null);
@@ -160,9 +169,14 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     } else if (cfg.transport.kind === 'tcp-client') {
       setTcpHost(cfg.transport.host);
       setTcpPort(String(cfg.transport.port));
+    } else if (cfg.transport.kind === 'tcp-server') {
+      setTcpServerHost(cfg.transport.host);
+      setTcpServerPort(String(cfg.transport.port));
     } else if (cfg.transport.kind === 'udp') {
       setUdpLocalHost(cfg.transport.localHost);
       setUdpLocalPort(String(cfg.transport.localPort));
+      setUdpRemoteHost(cfg.transport.remoteHost ?? '');
+      setUdpRemotePort(cfg.transport.remotePort == null ? '' : String(cfg.transport.remotePort));
     } else if (cfg.transport.kind === 'file') {
       setFilePath(cfg.transport.path);
     }
@@ -216,12 +230,25 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           host: tcpHost || '127.0.0.1',
           port: parseInt(tcpPort, 10) || 8080,
         };
-      case 'udp':
+      case 'tcp-server':
+        return {
+          kind: 'tcp-server',
+          host: tcpServerHost || '0.0.0.0',
+          port: parseInt(tcpServerPort, 10) || 8080,
+        };
+      case 'udp': {
+        const remoteHost = udpRemoteHost.trim();
+        const remotePortText = udpRemotePort.trim();
+        const remotePort = Number(remotePortText);
         return {
           kind: 'udp',
-          localHost: udpLocalHost || '0.0.0.0',
+          localHost: udpLocalHost.trim() || '0.0.0.0',
           localPort: parseInt(udpLocalPort, 10) || 14550,
+          ...(remoteHost && remotePortText && Number.isInteger(remotePort)
+            ? { remoteHost, remotePort }
+            : {}),
         };
+      }
       case 'file':
         return { kind: 'file', path: filePath, readOnly: true };
       default:
@@ -263,6 +290,30 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     if (transport.kind === 'file' && !transport.path.trim()) {
       setError('File path is required for file sessions.');
       return;
+    }
+
+    if (transport.kind === 'udp') {
+      const remoteHost = udpRemoteHost.trim();
+      const remotePortText = udpRemotePort.trim();
+      const remotePort = Number(remotePortText);
+
+      if (!remoteHost && remotePortText) {
+        setError('UDP remote host is required when remote port is set.');
+        return;
+      }
+
+      if (remoteHost && !remotePortText) {
+        setError('UDP remote port is required when remote host is set.');
+        return;
+      }
+
+      if (
+        remoteHost
+        && (!Number.isInteger(remotePort) || remotePort <= 0 || remotePort > 65535)
+      ) {
+        setError('UDP remote port must be an integer from 1 to 65535.');
+        return;
+      }
     }
 
     const effectiveParserId = transport.kind === 'file' ? 'hlog' : parserId;
@@ -496,24 +547,50 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           <div className="grid grid-cols-2 gap-3 mb-4">
             <div>
               <label className="block text-xs text-slate-500 mb-1">Host</label>
-                <input
-                  type="text"
-                  value={tcpHost}
-                  onChange={(e) => setTcpHost(e.target.value)}
-                  placeholder="127.0.0.1"
-                  className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
+              <input
+                type="text"
+                value={tcpHost}
+                onChange={(e) => setTcpHost(e.target.value)}
+                placeholder="127.0.0.1"
+                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+              />
             </div>
 
             <div>
               <label className="block text-xs text-slate-500 mb-1">Port</label>
-                <input
-                  type="text"
-                  value={tcpPort}
-                  onChange={(e) => setTcpPort(e.target.value)}
-                  placeholder="8080"
-                  className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
+              <input
+                type="text"
+                value={tcpPort}
+                onChange={(e) => setTcpPort(e.target.value)}
+                placeholder="8080"
+                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+        )}
+
+        {transportKind === 'tcp-server' && (
+          <div className="grid grid-cols-2 gap-3 mb-4">
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Bind Host</label>
+              <input
+                type="text"
+                value={tcpServerHost}
+                onChange={(e) => setTcpServerHost(e.target.value)}
+                placeholder="0.0.0.0"
+                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Bind Port</label>
+              <input
+                type="text"
+                value={tcpServerPort}
+                onChange={(e) => setTcpServerPort(e.target.value)}
+                placeholder="8080"
+                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+              />
             </div>
           </div>
         )}
@@ -521,25 +598,43 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
         {transportKind === 'udp' && (
           <div className="grid grid-cols-2 gap-3 mb-4">
             <div>
-              <label className="block text-xs text-slate-500 mb-1">Local Host</label>
+              <label className="block text-xs text-slate-500 mb-1">Local</label>
+              <div className="flex gap-2">
                 <input
                   type="text"
                   value={udpLocalHost}
                   onChange={(e) => setUdpLocalHost(e.target.value)}
                   placeholder="0.0.0.0"
-                  className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                  className="h-9 min-w-0 flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
                 />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Local Port</label>
                 <input
                   type="text"
                   value={udpLocalPort}
                   onChange={(e) => setUdpLocalPort(e.target.value)}
                   placeholder="14550"
-                  className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                  className="h-9 w-20 bg-slate-800 border border-slate-700 rounded px-2 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
                 />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Remote</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={udpRemoteHost}
+                  onChange={(e) => setUdpRemoteHost(e.target.value)}
+                  placeholder="192.168.1.50"
+                  className="h-9 min-w-0 flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
+                <input
+                  type="text"
+                  value={udpRemotePort}
+                  onChange={(e) => setUdpRemotePort(e.target.value)}
+                  placeholder="14550"
+                  className="h-9 w-20 bg-slate-800 border border-slate-700 rounded px-2 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
             </div>
           </div>
         )}

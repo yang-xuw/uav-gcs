@@ -27,6 +27,8 @@ pub enum TransportConfig {
     },
     #[serde(rename = "tcp-client")]
     TcpClient { host: String, port: u16 },
+    #[serde(rename = "tcp-server")]
+    TcpServer { host: String, port: u16 },
     #[serde(rename = "udp")]
     Udp {
         #[serde(rename = "localHost", alias = "local_host")]

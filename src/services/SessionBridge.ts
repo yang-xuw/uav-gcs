@@ -17,6 +17,7 @@ export type SessionStatus =
 export type TransportConfig =
   | { kind: 'serial'; port: string; baudRate: number }
   | { kind: 'tcp-client'; host: string; port: number }
+  | { kind: 'tcp-server'; host: string; port: number }
   | {
       kind: 'udp';
       localHost: string;

@@ -1,6 +1,7 @@
 pub mod file;
 pub mod serial;
 pub mod tcp_client;
+pub mod tcp_server;
 pub mod udp;
 
 use crate::session::types::TransportConfig;
@@ -33,6 +34,10 @@ pub fn open_transport(config: &TransportConfig) -> Result<Box<dyn Transport>, St
         }
         TransportConfig::TcpClient { host, port } => {
             tcp_client::TcpClientTransport::open(host, *port)
+                .map(|t| Box::new(t) as Box<dyn Transport>)
+        }
+        TransportConfig::TcpServer { host, port } => {
+            tcp_server::TcpServerTransport::open(host, *port)
                 .map(|t| Box::new(t) as Box<dyn Transport>)
         }
         TransportConfig::Udp {

@@ -65,6 +65,8 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
         return `COM ${s.transport.port}`;
       case 'tcp-client':
         return `TCP ${s.transport.host}:${s.transport.port}`;
+      case 'tcp-server':
+        return `TCP Server ${s.transport.port}`;
       case 'udp':
         return `UDP ${s.transport.localPort}`;
       case 'file':
