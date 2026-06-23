@@ -1,9 +1,172 @@
-import { useSessionStore } from '../../store/useSessionStore';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Users } from 'lucide-react';
+import { EMPTY_SESSION_PEERS, useSessionStore } from '../../store/useSessionStore';
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
+import type { SessionPeerInfo, TransportConfig } from '../../services/SessionBridge';
 
 interface Props {
   sessionId: string;
   onEdit?: () => void;
+}
+
+function formatPeerTime(timestampMs: number | undefined): string {
+  if (!timestampMs) return 'never';
+  const date = new Date(timestampMs);
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function transportUsesPeers(transport: TransportConfig): boolean {
+  return transport.kind === 'tcp-server' || transport.kind === 'udp';
+}
+
+function sortPeers(peers: SessionPeerInfo[]): SessionPeerInfo[] {
+  return [...peers].sort((a, b) => {
+    if (a.connected !== b.connected) return a.connected ? -1 : 1;
+    return a.peerId.localeCompare(b.peerId, undefined, { numeric: true });
+  });
+}
+
+function PeerSelector({ sessionId, transport }: { sessionId: string; transport: TransportConfig }) {
+  const peers = useSessionStore((s) => s.peersBySession[sessionId] ?? EMPTY_SESSION_PEERS);
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
+  const setSelectedPeer = useSessionStore((s) => s.setSelectedPeer);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  const sortedPeers = useMemo(() => sortPeers(peers), [peers]);
+  const selectedPeer = selectedPeerId
+    ? sortedPeers.find((peer) => peer.peerId === selectedPeerId) ?? null
+    : null;
+  const connectedCount = sortedPeers.filter((peer) => peer.connected).length;
+  const totalCount = sortedPeers.length;
+  const peerNoun = transport.kind === 'tcp-server' ? 'clients' : 'peers';
+  const allLabel = transport.kind === 'tcp-server' ? 'All clients' : 'All peers';
+  const buttonLabel = selectedPeer ? selectedPeer.peerId : allLabel;
+  const buttonTitle = selectedPeer
+    ? `${selectedPeer.peerId} ${selectedPeer.peerAddr}`
+    : `Show all ${peerNoun}`;
+
+  useEffect(() => {
+    if (!open) return undefined;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => window.removeEventListener('pointerdown', handlePointerDown);
+  }, [open]);
+
+  const choosePeer = (peerId: string | null) => {
+    setSelectedPeer(sessionId, peerId);
+    setOpen(false);
+  };
+
+  return (
+    <div className="relative flex items-center gap-2" ref={rootRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        title={buttonTitle}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="inline-flex h-7 max-w-56 items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-300 transition-colors hover:border-slate-600 hover:text-slate-100"
+      >
+        <Users size={12} className="shrink-0 text-slate-500" />
+        <span className="truncate">{buttonLabel}</span>
+        <ChevronDown size={12} className="shrink-0 text-slate-500" />
+      </button>
+
+      <span
+        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[10px] tabular-nums ${
+          connectedCount > 0
+            ? 'border-emerald-800/70 text-emerald-300'
+            : 'border-slate-800 text-slate-500'
+        }`}
+        title={`${connectedCount} connected / ${totalCount} known ${peerNoun}`}
+      >
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${
+            connectedCount > 0 ? 'bg-emerald-400' : 'bg-slate-600'
+          }`}
+        />
+        {connectedCount}/{totalCount}
+      </span>
+
+      {open && (
+        <div
+          role="listbox"
+          className="absolute right-0 top-8 z-50 w-72 overflow-hidden rounded border border-slate-700 bg-slate-950 shadow-xl shadow-black/40"
+        >
+          <button
+            type="button"
+            role="option"
+            aria-selected={selectedPeerId === null}
+            onClick={() => choosePeer(null)}
+            className={`flex w-full items-center justify-between px-2.5 py-2 text-left text-[11px] transition-colors ${
+              selectedPeerId === null
+                ? 'bg-slate-800 text-slate-100'
+                : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+            }`}
+          >
+            <span>{allLabel}</span>
+            <span className="text-[10px] text-slate-500">{totalCount} known</span>
+          </button>
+
+          <div className="max-h-64 overflow-y-auto border-t border-slate-800">
+            {sortedPeers.length === 0 ? (
+              <div className="px-2.5 py-3 text-[11px] text-slate-600">
+                No {peerNoun} observed yet.
+              </div>
+            ) : (
+              sortedPeers.map((peer) => {
+                const selected = peer.peerId === selectedPeerId;
+                return (
+                  <button
+                    key={peer.peerId}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => choosePeer(peer.peerId)}
+                    className={`flex w-full items-start gap-2 px-2.5 py-2 text-left transition-colors ${
+                      selected
+                        ? 'bg-slate-800 text-slate-100'
+                        : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+                    }`}
+                  >
+                    <span
+                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
+                        peer.connected ? 'bg-emerald-400' : 'bg-slate-600'
+                      }`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-mono text-[11px]">{peer.peerId}</span>
+                        <span className="shrink-0 text-[10px] text-slate-600">
+                          {peer.connected ? 'connected' : 'offline'}
+                        </span>
+                      </span>
+                      <span className="block truncate text-[10px] text-slate-500">
+                        {peer.peerAddr}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[10px] text-slate-600">
+                      RX {formatPeerTime(peer.lastRxMs)}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function SessionToolbar({ sessionId, onEdit }: Props) {
@@ -106,6 +269,10 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       )}
 
       <div className="flex-1" />
+
+      {transportUsesPeers(config.transport) && (
+        <PeerSelector sessionId={sessionId} transport={config.transport} />
+      )}
 
       {/* Edit */}
       {onEdit && (

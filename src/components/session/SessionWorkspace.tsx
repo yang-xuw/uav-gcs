@@ -35,6 +35,9 @@ interface Props {
 export default function SessionWorkspace({ onEditSession }: Props) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const config = useSessionStore(selectActiveConfig);
+  const selectedPeerId = useSessionStore((s) =>
+    activeSessionId ? s.selectedPeerBySession[activeSessionId] ?? null : null,
+  );
   const workspaceError = useSessionStore((s) => s.workspaceError);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
   const [tabState, setTabState] = useState<{ sessionId: string | null; tab: SessionPanelTabId }>({
@@ -116,7 +119,7 @@ export default function SessionWorkspace({ onEditSession }: Props) {
           const selected = activeTab === tab.id;
           return (
             <div
-              key={`${activeSessionId}:${tab.id}`}
+              key={`${activeSessionId}:${tab.id}:${selectedPeerId ?? 'all'}`}
               aria-hidden={!selected}
               className={`col-start-1 row-start-1 h-full min-h-0 overflow-hidden ${
                 selected

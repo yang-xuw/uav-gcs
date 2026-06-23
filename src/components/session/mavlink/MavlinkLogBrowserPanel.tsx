@@ -1,4 +1,10 @@
-import { EMPTY_REMOTE_LOG_CATALOG, useSessionStore } from '../../../store/useSessionStore';
+import { useMemo } from 'react';
+import {
+  EMPTY_REMOTE_LOG_CATALOG,
+  filterRemoteLogCatalogByPeer,
+  filterRemoteLogDownloadByPeer,
+  useSessionStore,
+} from '../../../store/useSessionStore';
 import {
   refreshMavlinkRemoteLogs,
   downloadMavlinkRemoteLog,
@@ -21,13 +27,24 @@ function formatSize(bytes: number): string {
 
 export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
-  const catalog = useSessionStore(
+  const unfilteredCatalog = useSessionStore(
     (s) => s.remoteLogCatalogBySession[sessionId] ?? EMPTY_REMOTE_LOG_CATALOG,
   );
-  const downloadProgress = useSessionStore((s) => s.remoteLogDownloadBySession[sessionId] ?? null);
+  const unfilteredDownloadProgress = useSessionStore(
+    (s) => s.remoteLogDownloadBySession[sessionId] ?? null,
+  );
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const addSession = useSessionStore((s) => s.addSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+  const catalog = useMemo(
+    () => filterRemoteLogCatalogByPeer(unfilteredCatalog, selectedPeerId),
+    [unfilteredCatalog, selectedPeerId],
+  );
+  const downloadProgress = useMemo(
+    () => filterRemoteLogDownloadByPeer(unfilteredDownloadProgress, selectedPeerId),
+    [unfilteredDownloadProgress, selectedPeerId],
+  );
 
   const isLive = status === 'connected';
   const isListing = downloadProgress?.state === 'listing';

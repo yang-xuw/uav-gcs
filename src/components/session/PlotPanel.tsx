@@ -13,6 +13,8 @@ import {
   EMPTY_CHANNEL_DESCRIPTORS,
   EMPTY_CHANNEL_SAMPLES,
   EMPTY_PLOT_PANEL_UI_STATE,
+  filterChannelDescriptorsByPeer,
+  filterChannelSamplesByPeer,
   useSessionStore,
   type PlotLayoutMode,
 } from '../../store/useSessionStore';
@@ -156,9 +158,10 @@ export default function PlotPanel({ sessionId }: Props) {
   const descriptors = useSessionStore(
     (s) => s.channelDescriptorsBySession[sessionId] ?? EMPTY_CHANNEL_DESCRIPTORS,
   );
-  const sampleMap = useSessionStore(
+  const unfilteredSampleMap = useSessionStore(
     (s) => s.channelSamplesBySession[sessionId] ?? EMPTY_CHANNEL_SAMPLES,
   );
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const startedAt = useSessionStore((s) => s.sessionStartedAtMsById[sessionId] ?? 0);
   const clearChannelSamples = useSessionStore((s) => s.clearChannelSamples);
   const maxDataPoints = useSessionStore(
@@ -179,13 +182,21 @@ export default function PlotPanel({ sessionId }: Props) {
   const [isResizingColumns, setIsResizingColumns] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
+  const filteredDescriptors = useMemo(
+    () => filterChannelDescriptorsByPeer(descriptors, selectedPeerId),
+    [descriptors, selectedPeerId],
+  );
+  const sampleMap = useMemo(
+    () => filterChannelSamplesByPeer(unfilteredSampleMap, selectedPeerId),
+    [unfilteredSampleMap, selectedPeerId],
+  );
   const availableChannels = useMemo(
-    () => buildAvailableChannels(descriptors, sampleMap),
-    [descriptors, sampleMap],
+    () => buildAvailableChannels(filteredDescriptors, sampleMap),
+    [filteredDescriptors, sampleMap],
   );
   const messageOptions = useMemo(
-    () => buildMessageOptions(descriptors, sampleMap),
-    [descriptors, sampleMap],
+    () => buildMessageOptions(filteredDescriptors, sampleMap),
+    [filteredDescriptors, sampleMap],
   );
   const unsupported = caps === null || !caps.numericChannels;
   const isLive = status === 'connected' || status === 'ready';
@@ -229,12 +240,12 @@ export default function PlotPanel({ sessionId }: Props) {
   }, [sessionId, updatePlotUi]);
 
   const handleClear = useCallback(() => {
-    clearChannelSamples(sessionId);
+    clearChannelSamples(sessionId, selectedPeerId);
     updatePlotUi(sessionId, (current) => ({
       ...current,
       clearEpoch: current.clearEpoch + 1,
     }));
-  }, [sessionId, clearChannelSamples, updatePlotUi]);
+  }, [sessionId, selectedPeerId, clearChannelSamples, updatePlotUi]);
 
   const setLayoutMode = useCallback((mode: PlotLayoutMode) => {
     updatePlotUi(sessionId, (current) => {

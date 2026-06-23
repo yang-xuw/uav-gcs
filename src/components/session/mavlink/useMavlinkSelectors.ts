@@ -2,6 +2,8 @@ import { useMemo } from 'react';
 import {
   EMPTY_CHANNEL_SAMPLES,
   EMPTY_DECODED_GROUPS,
+  filterChannelSamplesByPeer,
+  filterDecodedGroupsByPeer,
   useSessionStore,
   type DecodedMessageGroup,
 } from '../../../store/useSessionStore';
@@ -84,11 +86,20 @@ const FALLBACK_LAT = 30.6586;
 const FALLBACK_LON = 104.0648;
 
 export function useMavlinkFlightState(sessionId: string): MavlinkFlightState {
-  const sampleMap = useSessionStore(
+  const unfilteredSampleMap = useSessionStore(
     (s) => s.channelSamplesBySession[sessionId] ?? EMPTY_CHANNEL_SAMPLES,
   );
-  const groups = useSessionStore(
+  const unfilteredGroups = useSessionStore(
     (s) => s.decodedGroupsBySession[sessionId] ?? EMPTY_DECODED_GROUPS,
+  );
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
+  const sampleMap = useMemo(
+    () => filterChannelSamplesByPeer(unfilteredSampleMap, selectedPeerId),
+    [unfilteredSampleMap, selectedPeerId],
+  );
+  const groups = useMemo(
+    () => filterDecodedGroupsByPeer(unfilteredGroups, selectedPeerId),
+    [unfilteredGroups, selectedPeerId],
   );
 
   return useMemo(() => {

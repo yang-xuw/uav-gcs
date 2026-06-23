@@ -142,6 +142,7 @@ interface SessionState {
   rawFrameLimitBySession: Record<string, number>;
   logsBySession: Record<string, SessionLogEntry[]>;
   peersBySession: Record<string, SessionPeerInfo[]>;
+  selectedPeerBySession: Record<string, string | null>;
   plotUiBySession: Record<string, PlotPanelUiState>;
 
   // Session start timestamps (for X-axis offset)
@@ -167,6 +168,7 @@ interface SessionState {
   removeSessionDef: (sessionId: string) => void;
   setActiveSession: (sessionId: string | null) => void;
   setSessionStatusLocally: (sessionId: string, status: SessionStatus) => void;
+  setSelectedPeer: (sessionId: string, peerId: string | null) => void;
 
   // Error handling
   setWorkspaceError: (msg: string | null) => void;
@@ -181,12 +183,12 @@ interface SessionState {
   applySessionPeers: (sessionId: string, peers: SessionPeerInfo[]) => void;
 
   // Buffer management
-  clearRawFrames: (sessionId: string) => void;
-  clearDecodedGroups: (sessionId: string) => void;
-  clearChannelSamples: (sessionId: string) => void;
+  clearRawFrames: (sessionId: string, peerId?: string | null) => void;
+  clearDecodedGroups: (sessionId: string, peerId?: string | null) => void;
+  clearChannelSamples: (sessionId: string, peerId?: string | null) => void;
   setChannelSampleLimit: (sessionId: string, maxSamples: number) => void;
   setRawFrameLimit: (sessionId: string, maxFrames: number) => void;
-  clearLogs: (sessionId: string) => void;
+  clearLogs: (sessionId: string, peerId?: string | null) => void;
   updatePlotUi: (
     sessionId: string,
     updater: PlotPanelUiState | PlotPanelUiUpdater,
@@ -254,6 +256,11 @@ export const selectActivePeers = (s: SessionState): SessionPeerInfo[] => {
   return s.peersBySession[s.activeSessionId] ?? EMPTY_SESSION_PEERS;
 };
 
+export const selectActivePeerId = (s: SessionState): string | null => {
+  if (!s.activeSessionId) return null;
+  return s.selectedPeerBySession[s.activeSessionId] ?? null;
+};
+
 export const selectSessionStartedAtMs = (s: SessionState): number => {
   if (!s.activeSessionId) return 0;
   return s.sessionStartedAtMsById[s.activeSessionId] ?? 0;
@@ -281,6 +288,83 @@ export const selectActiveRawFrameLimit = (s: SessionState): number => {
   return s.rawFrameLimitBySession[s.activeSessionId] ?? DEFAULT_MAX_RAW_FRAMES;
 };
 
+export function matchesPeerFilter(
+  itemPeerId: string | undefined,
+  selectedPeerId: string | null | undefined,
+): boolean {
+  return !selectedPeerId || itemPeerId === selectedPeerId;
+}
+
+export function filterRawFramesByPeer(
+  frames: RawFrameEvent[],
+  selectedPeerId: string | null | undefined,
+): RawFrameEvent[] {
+  if (!selectedPeerId) return frames;
+  return frames.filter((frame) => matchesPeerFilter(frame.peerId, selectedPeerId));
+}
+
+export function filterDecodedGroupsByPeer(
+  groups: Record<string, DecodedMessageGroup>,
+  selectedPeerId: string | null | undefined,
+): Record<string, DecodedMessageGroup> {
+  if (!selectedPeerId) return groups;
+  return Object.fromEntries(
+    Object.entries(groups).filter(([, group]) =>
+      matchesPeerFilter(group.lastMessage.peerId, selectedPeerId),
+    ),
+  );
+}
+
+export function filterChannelDescriptorsByPeer(
+  descriptors: ChannelDescriptor[],
+  selectedPeerId: string | null | undefined,
+): ChannelDescriptor[] {
+  if (!selectedPeerId) return descriptors;
+  return descriptors.filter((descriptor) =>
+    matchesPeerFilter(descriptor.peerId, selectedPeerId),
+  );
+}
+
+export function filterChannelSamplesByPeer(
+  sampleMap: Record<string, ChannelSample[]>,
+  selectedPeerId: string | null | undefined,
+): Record<string, ChannelSample[]> {
+  if (!selectedPeerId) return sampleMap;
+
+  const next: Record<string, ChannelSample[]> = {};
+  for (const [channelKey, samples] of Object.entries(sampleMap)) {
+    const filtered = samples.filter((sample) =>
+      matchesPeerFilter(sample.peerId, selectedPeerId),
+    );
+    if (filtered.length > 0) next[channelKey] = filtered;
+  }
+  return next;
+}
+
+export function filterLogsByPeer(
+  logs: SessionLogEntry[],
+  selectedPeerId: string | null | undefined,
+): SessionLogEntry[] {
+  if (!selectedPeerId) return logs;
+  return logs.filter((entry) => matchesPeerFilter(entry.peerId, selectedPeerId));
+}
+
+export function filterRemoteLogCatalogByPeer(
+  entries: RemoteLogEntry[],
+  selectedPeerId: string | null | undefined,
+): RemoteLogEntry[] {
+  if (!selectedPeerId) return entries;
+  return entries.filter((entry) => matchesPeerFilter(entry.peerId, selectedPeerId));
+}
+
+export function filterRemoteLogDownloadByPeer(
+  progress: RemoteLogDownloadProgress | null,
+  selectedPeerId: string | null | undefined,
+): RemoteLogDownloadProgress | null {
+  if (!progress || !selectedPeerId) return progress;
+  return matchesPeerFilter(progress.peerId, selectedPeerId) ? progress : null;
+}
+
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
@@ -299,6 +383,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   rawFrameLimitBySession: {},
   logsBySession: {},
   peersBySession: {},
+  selectedPeerBySession: {},
   plotUiBySession: {},
   sessionStartedAtMsById: {},
   sessionStatusMessageById: {},
@@ -347,6 +432,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         rawFrameLimitBySession: withoutKey(s.rawFrameLimitBySession, sessionId),
         logsBySession: withoutKey(s.logsBySession, sessionId),
         peersBySession: withoutKey(s.peersBySession, sessionId),
+        selectedPeerBySession: withoutKey(s.selectedPeerBySession, sessionId),
         plotUiBySession: withoutKey(s.plotUiBySession, sessionId),
       };
     }),
@@ -356,6 +442,14 @@ export const useSessionStore = create<SessionState>((set) => ({
   setSessionStatusLocally: (sessionId, status) =>
     set((s) => ({
       sessionStatusById: { ...s.sessionStatusById, [sessionId]: status },
+    })),
+
+  setSelectedPeer: (sessionId, peerId) =>
+    set((s) => ({
+      selectedPeerBySession: {
+        ...s.selectedPeerBySession,
+        [sessionId]: peerId,
+      },
     })),
 
   setWorkspaceError: (msg) => {
@@ -412,6 +506,11 @@ export const useSessionStore = create<SessionState>((set) => ({
           ? { ...s.peersBySession, [sid]: [] }
           : s.peersBySession;
 
+      const clearSelectedPeer =
+        event.status === 'connecting' || event.status === 'loading'
+          ? { ...s.selectedPeerBySession, [sid]: null }
+          : s.selectedPeerBySession;
+
       const nextMessage =
         event.message != null
           ? { ...s.sessionStatusMessageById, [sid]: event.message }
@@ -444,6 +543,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         channelSamplesBySession: clearSamples,
         logsBySession: clearLogs,
         peersBySession: clearPeers,
+        selectedPeerBySession: clearSelectedPeer,
         remoteLogCatalogBySession: nextRemoteLogCatalog,
         remoteLogDownloadBySession: nextRemoteLogDownload,
         workspaceError:
@@ -574,26 +674,70 @@ export const useSessionStore = create<SessionState>((set) => ({
     }),
 
   applySessionPeers: (sessionId, peers) =>
-    set((s) => ({
-      peersBySession: { ...s.peersBySession, [sessionId]: peers },
-    })),
+    set((s) => {
+      const selectedPeerId = s.selectedPeerBySession[sessionId] ?? null;
+      const keepSelection =
+        !selectedPeerId || peers.some((peer) => peer.peerId === selectedPeerId);
+      return {
+        peersBySession: { ...s.peersBySession, [sessionId]: peers },
+        selectedPeerBySession: keepSelection
+          ? s.selectedPeerBySession
+          : { ...s.selectedPeerBySession, [sessionId]: null },
+      };
+    }),
 
   // --- Buffer management ---
 
-  clearRawFrames: (sessionId) =>
-    set((s) => ({
-      rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: [] },
-    })),
+  clearRawFrames: (sessionId, peerId = null) =>
+    set((s) => {
+      const current = s.rawFramesBySession[sessionId] ?? [];
+      const nextFrames = peerId
+        ? current.filter((frame) => !matchesPeerFilter(frame.peerId, peerId))
+        : [];
+      return {
+        rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: nextFrames },
+      };
+    }),
 
-  clearDecodedGroups: (sessionId) =>
-    set((s) => ({
-      decodedGroupsBySession: { ...s.decodedGroupsBySession, [sessionId]: {} },
-    })),
+  clearDecodedGroups: (sessionId, peerId = null) =>
+    set((s) => {
+      const current = s.decodedGroupsBySession[sessionId] ?? {};
+      const nextGroups = peerId
+        ? Object.fromEntries(
+            Object.entries(current).filter(([, group]) =>
+              !matchesPeerFilter(group.lastMessage.peerId, peerId),
+            ),
+          )
+        : {};
+      return {
+        decodedGroupsBySession: { ...s.decodedGroupsBySession, [sessionId]: nextGroups },
+      };
+    }),
 
-  clearChannelSamples: (sessionId) =>
-    set((s) => ({
-      channelSamplesBySession: { ...s.channelSamplesBySession, [sessionId]: {} },
-    })),
+  clearChannelSamples: (sessionId, peerId = null) =>
+    set((s) => {
+      const current = s.channelSamplesBySession[sessionId] ?? {};
+      if (!peerId) {
+        return {
+          channelSamplesBySession: { ...s.channelSamplesBySession, [sessionId]: {} },
+        };
+      }
+
+      const nextSamples: Record<string, ChannelSample[]> = {};
+      for (const [channelKey, samples] of Object.entries(current)) {
+        const retained = samples.filter((sample) =>
+          !matchesPeerFilter(sample.peerId, peerId),
+        );
+        if (retained.length > 0) nextSamples[channelKey] = retained;
+      }
+
+      return {
+        channelSamplesBySession: {
+          ...s.channelSamplesBySession,
+          [sessionId]: nextSamples,
+        },
+      };
+    }),
 
   setChannelSampleLimit: (sessionId, maxSamples) =>
     set((s) => {
@@ -650,10 +794,16 @@ export const useSessionStore = create<SessionState>((set) => ({
       };
     }),
 
-  clearLogs: (sessionId) =>
-    set((s) => ({
-      logsBySession: { ...s.logsBySession, [sessionId]: [] },
-    })),
+  clearLogs: (sessionId, peerId = null) =>
+    set((s) => {
+      const current = s.logsBySession[sessionId] ?? [];
+      const nextLogs = peerId
+        ? current.filter((entry) => !matchesPeerFilter(entry.peerId, peerId))
+        : [];
+      return {
+        logsBySession: { ...s.logsBySession, [sessionId]: nextLogs },
+      };
+    }),
 
   updatePlotUi: (sessionId, updater) =>
     set((s) => {

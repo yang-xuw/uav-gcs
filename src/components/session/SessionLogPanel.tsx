@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EMPTY_LOGS,
+  filterLogsByPeer,
   useSessionStore,
 } from '../../store/useSessionStore';
 import type { SessionLogEntry } from '../../services/SessionBridge';
@@ -31,7 +32,8 @@ function fmtTs(ms: number): string {
 // ---------------------------------------------------------------------------
 
 export default function SessionLogPanel({ sessionId }: Props) {
-  const logs = useSessionStore((s) => s.logsBySession[sessionId] ?? EMPTY_LOGS);
+  const allLogs = useSessionStore((s) => s.logsBySession[sessionId] ?? EMPTY_LOGS);
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const clearLogs = useSessionStore((s) => s.clearLogs);
 
@@ -40,6 +42,10 @@ export default function SessionLogPanel({ sessionId }: Props) {
   const [snapshot, setSnapshot] = useState<SessionLogEntry[] | null>(null);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const logs = useMemo(
+    () => filterLogsByPeer(allLogs, selectedPeerId),
+    [allLogs, selectedPeerId],
+  );
 
   // Reset on session change.
   useEffect(() => {
@@ -72,7 +78,7 @@ export default function SessionLogPanel({ sessionId }: Props) {
   const handlePause = () => setPaused((v) => !v);
 
   const handleClear = () => {
-    clearLogs(sessionId);
+    clearLogs(sessionId, selectedPeerId);
     if (paused) {
       setSnapshot([]);
     }

@@ -15,6 +15,8 @@ import {
   EMPTY_RAW_FRAMES,
   MAX_RAW_FRAMES,
   MIN_RAW_FRAMES,
+  filterRawFramesByPeer,
+  matchesPeerFilter,
   useSessionStore,
 } from '../../store/useSessionStore';
 import type { RawFrameEvent } from '../../services/SessionBridge';
@@ -358,8 +360,9 @@ interface Props {
 }
 
 export default function IoPanel({ sessionId }: Props) {
-  const rawFrames =
+  const allRawFrames =
     useSessionStore((s) => s.rawFramesBySession[sessionId] ?? EMPTY_RAW_FRAMES);
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const rawFrameLimit =
     useSessionStore((s) => s.rawFrameLimitBySession[sessionId] ?? DEFAULT_MAX_RAW_FRAMES);
@@ -381,6 +384,10 @@ export default function IoPanel({ sessionId }: Props) {
 
   const contentRef = useRef<HTMLDivElement>(null);
 
+  const rawFrames = useMemo(
+    () => filterRawFramesByPeer(allRawFrames, selectedPeerId),
+    [allRawFrames, selectedPeerId],
+  );
   const { rx: rxFrames, tx: txFrames } = useMemo(
     () => splitRawFrames(rawFrames),
     [rawFrames],
@@ -471,20 +478,24 @@ export default function IoPanel({ sessionId }: Props) {
   const handleClearRx = useCallback(() => {
     useSessionStore.setState((s) => {
       const all = s.rawFramesBySession[sessionId] ?? [];
-      const tx = all.filter((frame) => frame.direction === 'tx');
-      return { rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: tx } };
+      const retained = all.filter((frame) =>
+        frame.direction !== 'rx' || !matchesPeerFilter(frame.peerId, selectedPeerId),
+      );
+      return { rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: retained } };
     });
     if (rxPaused) setRxSnapshot([]);
-  }, [sessionId, rxPaused]);
+  }, [sessionId, selectedPeerId, rxPaused]);
 
   const handleClearTx = useCallback(() => {
     useSessionStore.setState((s) => {
       const all = s.rawFramesBySession[sessionId] ?? [];
-      const rx = all.filter((frame) => frame.direction === 'rx');
-      return { rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: rx } };
+      const retained = all.filter((frame) =>
+        frame.direction !== 'tx' || !matchesPeerFilter(frame.peerId, selectedPeerId),
+      );
+      return { rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: retained } };
     });
     if (txPaused) setTxSnapshot([]);
-  }, [sessionId, txPaused]);
+  }, [sessionId, selectedPeerId, txPaused]);
 
   const commitRawFrameLimit = useCallback(
     (el: HTMLInputElement) => {
@@ -502,7 +513,7 @@ export default function IoPanel({ sessionId }: Props) {
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <div className="min-h-0 flex-1 overflow-hidden">
         <RawFrameList
-          key={`${sessionId}:rx`}
+          key={`${sessionId}:rx:${selectedPeerId ?? 'all'}`}
           frames={rxSource}
           displayMode={rxDisplayMode}
           paused={rxPaused}
@@ -517,7 +528,7 @@ export default function IoPanel({ sessionId }: Props) {
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <div className="min-h-0 flex-1 overflow-hidden">
         <RawFrameList
-          key={`${sessionId}:tx`}
+          key={`${sessionId}:tx:${selectedPeerId ?? 'all'}`}
           frames={txSource}
           displayMode={txDisplayMode}
           paused={txPaused}

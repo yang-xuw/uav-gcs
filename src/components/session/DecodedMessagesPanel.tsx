@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EMPTY_DECODED_GROUPS,
-  useSessionStore,
+  filterDecodedGroupsByPeer,
   RATE_WINDOW_MS,
   RATE_DECAY_REFRESH_MS,
+  useSessionStore,
   type DecodedMessageGroup,
 } from '../../store/useSessionStore';
 import DecodedMessageDetail from './DecodedMessageDetail';
@@ -40,9 +41,10 @@ function computeRate(timestamps: number[], now: number): number {
 // ---------------------------------------------------------------------------
 
 export default function DecodedMessagesPanel({ sessionId }: Props) {
-  const rawGroups = useSessionStore(
+  const unfilteredGroups = useSessionStore(
     (s) => s.decodedGroupsBySession[sessionId] ?? EMPTY_DECODED_GROUPS,
   );
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const caps = useSessionStore((s) => {
     const parserId = s.sessionsById[sessionId]?.parser.id;
@@ -60,6 +62,10 @@ export default function DecodedMessagesPanel({ sessionId }: Props) {
   // Local refresh tick for rate decay.
   const [tick, setTick] = useState(0);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const rawGroups = useMemo(
+    () => filterDecodedGroupsByPeer(unfilteredGroups, selectedPeerId),
+    [unfilteredGroups, selectedPeerId],
+  );
 
   // Reset on session change.
   useEffect(() => {
@@ -146,7 +152,7 @@ export default function DecodedMessagesPanel({ sessionId }: Props) {
   const handlePause = () => setPaused((v) => !v);
 
   const handleClear = () => {
-    clearDecodedGroups(sessionId);
+    clearDecodedGroups(sessionId, selectedPeerId);
     setSelectedKey(null);
     if (paused) {
       setSnapshot({});

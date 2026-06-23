@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EMPTY_RAW_FRAMES,
+  filterRawFramesByPeer,
   useSessionStore,
 } from '../../store/useSessionStore';
 import type { RawFrameEvent } from '../../services/SessionBridge';
@@ -64,7 +65,8 @@ function RawFrameRow({ frame }: { frame: RawFrameEvent }) {
 // ---------------------------------------------------------------------------
 
 export default function RawConsolePanel({ sessionId }: Props) {
-  const rawFrames = useSessionStore((s) => s.rawFramesBySession[sessionId] ?? EMPTY_RAW_FRAMES);
+  const allRawFrames = useSessionStore((s) => s.rawFramesBySession[sessionId] ?? EMPTY_RAW_FRAMES);
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const clearRawFrames = useSessionStore((s) => s.clearRawFrames);
 
@@ -75,6 +77,10 @@ export default function RawConsolePanel({ sessionId }: Props) {
   const [snapshot, setSnapshot] = useState<RawFrameEvent[] | null>(null);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const rawFrames = useMemo(
+    () => filterRawFramesByPeer(allRawFrames, selectedPeerId),
+    [allRawFrames, selectedPeerId],
+  );
 
   // Reset local state when session changes.
   useEffect(() => {
@@ -118,7 +124,7 @@ export default function RawConsolePanel({ sessionId }: Props) {
   };
 
   const handleClear = () => {
-    clearRawFrames(sessionId);
+    clearRawFrames(sessionId, selectedPeerId);
     if (paused) {
       setSnapshot([]);
     }
