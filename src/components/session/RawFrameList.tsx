@@ -397,7 +397,7 @@ export default function RawFrameList({
     <div
       ref={listRef}
       onScroll={handleScroll}
-      className="plot-scrollbar h-full overflow-auto overscroll-contain p-2 [scrollbar-gutter:stable]"
+      className="plot-scrollbar h-full overflow-auto overscroll-contain px-2 pb-2 pt-0 [scrollbar-gutter:stable]"
     >
       {frames.length === 0 ? (
         <div className="flex items-center justify-center h-full text-xs text-slate-600">
