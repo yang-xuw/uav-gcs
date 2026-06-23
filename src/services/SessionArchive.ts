@@ -1,5 +1,8 @@
-import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { join as joinPath } from '@tauri-apps/api/path';
 import {
+  ensureSessionArchiveDirectory,
+  loadSessionArchive,
   saveSessionArchive,
   type ChannelDescriptor,
   type ChannelSample,
@@ -80,10 +83,95 @@ function defaultArchivePath(sessionName: string): string {
   return `${sanitizeFilenamePart(sessionName)}_${stamp}${ARCHIVE_EXTENSION}`;
 }
 
+async function defaultArchiveDocumentPath(sessionName: string): Promise<string> {
+  const filename = defaultArchivePath(sessionName);
+  try {
+    const archiveDir = await ensureSessionArchiveDirectory();
+    return await joinPath(archiveDir.path, filename);
+  } catch {
+    return filename;
+  }
+}
+
 function ensureArchiveExtension(path: string): string {
   return path.toLowerCase().endsWith(ARCHIVE_EXTENSION)
     ? path
     : `${path}${ARCHIVE_EXTENSION}`;
+}
+
+function basename(path: string): string {
+  return path.split(/[/\\]/).pop() ?? path;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function parseSessionArchive(archiveJson: string): SessionArchiveV1 {
+  const value: unknown = JSON.parse(archiveJson);
+  if (!isObject(value)) {
+    throw new Error('Archive root is not an object');
+  }
+  if (value.format !== ARCHIVE_FORMAT) {
+    throw new Error('Unsupported archive format');
+  }
+  if (value.version !== ARCHIVE_VERSION) {
+    throw new Error(`Unsupported archive version: ${String(value.version)}`);
+  }
+  if (!isObject(value.session) || !isObject(value.data)) {
+    throw new Error('Archive is missing session data');
+  }
+  const session = value.session;
+  if (!isObject(session.config)) {
+    throw new Error('Archive is missing session config');
+  }
+  return value as unknown as SessionArchiveV1;
+}
+
+function withSessionId<T extends { sessionId: string }>(item: T, sessionId: string): T {
+  return { ...item, sessionId };
+}
+
+function rewriteDecodedGroups(
+  groups: Record<string, DecodedMessageGroup> | undefined,
+  sessionId: string,
+): Record<string, DecodedMessageGroup> {
+  const next: Record<string, DecodedMessageGroup> = {};
+  for (const [key, group] of Object.entries(groups ?? {})) {
+    next[key] = {
+      ...group,
+      lastMessage: {
+        ...group.lastMessage,
+        sessionId,
+      },
+    };
+  }
+  return next;
+}
+
+function rewriteChannelSamples(
+  sampleMap: Record<string, ChannelSample[]> | undefined,
+  sessionId: string,
+): Record<string, ChannelSample[]> {
+  const next: Record<string, ChannelSample[]> = {};
+  for (const [channelKey, samples] of Object.entries(sampleMap ?? {})) {
+    next[channelKey] = samples.map((sample) => withSessionId(sample, sessionId));
+  }
+  return next;
+}
+
+function archiveSessionName(archive: SessionArchiveV1, path: string): string {
+  const originalName = archive.session.config.name?.trim();
+  if (originalName) return `${originalName} Archive`;
+  return basename(path).replace(/\.ugcssession$/i, '') || 'Session Archive';
+}
+
+export function isSessionArchivePath(path: string): boolean {
+  return path.toLowerCase().endsWith(ARCHIVE_EXTENSION);
+}
+
+export function isSessionArchiveConfig(config: SessionConfig): boolean {
+  return config.transport.kind === 'file' && isSessionArchivePath(config.transport.path);
 }
 
 export function buildSessionArchive(sessionId: string): SessionArchiveV1 {
@@ -142,7 +230,7 @@ export async function saveSessionArchiveForSession(
 
   const selected = await saveFileDialog({
     title: 'Save Session Archive',
-    defaultPath: defaultArchivePath(config.name),
+    defaultPath: await defaultArchiveDocumentPath(config.name),
     filters: [
       {
         name: 'UAV GCS Session Archive',
@@ -156,4 +244,139 @@ export async function saveSessionArchiveForSession(
   const archive = buildSessionArchive(sessionId);
   const archiveJson = JSON.stringify(archive);
   return saveSessionArchive(ensureArchiveExtension(selected), archiveJson);
+}
+
+export interface OpenSessionArchiveResult {
+  sessionId: string;
+  path: string;
+  name: string;
+  rawFrameCount: number;
+  logCount: number;
+}
+
+export async function openSessionArchiveFromFile(): Promise<OpenSessionArchiveResult | null> {
+  const selected = await openFileDialog({
+    title: 'Open Session Archive',
+    filters: [
+      {
+        name: 'UAV GCS Session Archive',
+        extensions: ['ugcssession'],
+      },
+    ],
+    multiple: false,
+  });
+
+  if (!selected) return null;
+
+  const path = selected as string;
+  const loaded = await loadSessionArchive(path);
+  const archive = parseSessionArchive(loaded.archiveJson);
+  const sessionId = crypto.randomUUID();
+  const config: SessionConfig = {
+    ...archive.session.config,
+    id: sessionId,
+    name: archiveSessionName(archive, loaded.path),
+    transport: {
+      kind: 'file',
+      path: loaded.path,
+      readOnly: true,
+    },
+  };
+
+  const rawFrames = (archive.data.rawFrames ?? []).map((frame) =>
+    withSessionId(frame, sessionId),
+  );
+  const decodedGroups = rewriteDecodedGroups(archive.data.decodedGroups, sessionId);
+  const channelDescriptors = (archive.data.channelDescriptors ?? []).map((descriptor) =>
+    withSessionId(descriptor, sessionId),
+  );
+  const channelSamples = rewriteChannelSamples(archive.data.channelSamples, sessionId);
+  const logs = (archive.data.logs ?? []).map((entry) => withSessionId(entry, sessionId));
+  const remoteCatalog = (archive.data.remoteLogs?.catalog ?? []).map((entry) =>
+    withSessionId(entry, sessionId),
+  );
+  const remoteDownload = archive.data.remoteLogs?.download
+    ? withSessionId(archive.data.remoteLogs.download, sessionId)
+    : null;
+
+  useSessionStore.setState((state) => ({
+    sessionsById: {
+      ...state.sessionsById,
+      [sessionId]: config,
+    },
+    sessionOrder: state.sessionOrder.includes(sessionId)
+      ? state.sessionOrder
+      : [...state.sessionOrder, sessionId],
+    activeSessionId: sessionId,
+    sessionStatusById: {
+      ...state.sessionStatusById,
+      [sessionId]: 'ready',
+    },
+    sessionStartedAtMsById: {
+      ...state.sessionStartedAtMsById,
+      [sessionId]: archive.session.startedAtMs ?? 0,
+    },
+    sessionStatusMessageById: {
+      ...state.sessionStatusMessageById,
+      [sessionId]: 'archive',
+    },
+    rawFramesBySession: {
+      ...state.rawFramesBySession,
+      [sessionId]: rawFrames,
+    },
+    decodedGroupsBySession: {
+      ...state.decodedGroupsBySession,
+      [sessionId]: decodedGroups,
+    },
+    channelDescriptorsBySession: {
+      ...state.channelDescriptorsBySession,
+      [sessionId]: channelDescriptors,
+    },
+    channelSamplesBySession: {
+      ...state.channelSamplesBySession,
+      [sessionId]: channelSamples,
+    },
+    rawFrameLimitBySession: {
+      ...state.rawFrameLimitBySession,
+      [sessionId]: archive.limits?.rawFrames ?? Math.max(rawFrames.length, DEFAULT_MAX_RAW_FRAMES),
+    },
+    channelSampleLimitBySession: {
+      ...state.channelSampleLimitBySession,
+      [sessionId]:
+        archive.limits?.numericSamplesPerChannel ?? DEFAULT_MAX_SAMPLES_PER_CHANNEL,
+    },
+    logsBySession: {
+      ...state.logsBySession,
+      [sessionId]: logs,
+    },
+    peersBySession: {
+      ...state.peersBySession,
+      [sessionId]: archive.session.peers ?? [],
+    },
+    selectedPeerBySession: {
+      ...state.selectedPeerBySession,
+      [sessionId]: archive.session.selectedPeerId ?? null,
+    },
+    plotUiBySession: {
+      ...state.plotUiBySession,
+      [sessionId]: archive.data.plotUi ?? EMPTY_PLOT_PANEL_UI_STATE,
+    },
+    remoteLogCatalogBySession: {
+      ...state.remoteLogCatalogBySession,
+      [sessionId]: remoteCatalog,
+    },
+    remoteLogDownloadBySession: {
+      ...state.remoteLogDownloadBySession,
+      [sessionId]: remoteDownload,
+    },
+    workspaceError: null,
+  }));
+
+  return {
+    sessionId,
+    path: loaded.path,
+    name: config.name,
+    rawFrameCount: rawFrames.length,
+    logCount: logs.length,
+  };
 }

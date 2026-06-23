@@ -5,8 +5,10 @@ import {
   removeSession,
   type SessionConfig,
 } from '../../services/SessionBridge';
+import { isSessionArchiveConfig } from '../../services/SessionArchive';
 import { useSessionStore } from '../../store/useSessionStore';
 import OpenHlogButton from './OpenHlogButton';
+import OpenSessionArchiveButton from './OpenSessionArchiveButton';
 
 interface Props {
   onCreate: () => void;
@@ -34,8 +36,10 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
 
   const handleRemove = async (id: string) => {
     setError(null);
+    const config = sessionsById[id];
+    const isArchive = config ? isSessionArchiveConfig(config) : false;
     const status = sessionStatusById[id];
-    if (status && status !== 'idle' && status !== 'error') {
+    if (!isArchive && status && status !== 'idle' && status !== 'error') {
       try {
         await disconnectSession(id);
       } catch {
@@ -43,7 +47,9 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
       }
     }
     try {
-      await removeSession(id);
+      if (!isArchive) {
+        await removeSession(id);
+      }
       removeSessionDef(id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -60,6 +66,7 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
   };
 
   const transportKindName = (s: SessionConfig): string => {
+    if (isSessionArchiveConfig(s)) return 'ARCHIVE';
     switch (s.transport.kind) {
       case 'serial':
         return `COM ${s.transport.port}`;
@@ -107,6 +114,7 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
           sessions.map((s) => {
             const isActive = s.id === activeSessionId;
             const status = sessionStatusById[s.id];
+            const isArchive = isSessionArchiveConfig(s);
             const isBusy =
               status === 'connected' ||
               status === 'ready' ||
@@ -138,8 +146,14 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
                       e.stopPropagation();
                       onEdit(s.id);
                     }}
-                    disabled={isBusy}
-                    title={isBusy ? 'Disconnect before editing' : 'Edit session'}
+                    disabled={isBusy || isArchive}
+                    title={
+                      isArchive
+                        ? 'Archive sessions are read-only'
+                        : isBusy
+                          ? 'Disconnect before editing'
+                          : 'Edit session'
+                    }
                     className="text-[10px] text-slate-500 hover:text-emerald-400 disabled:text-slate-700 transition-colors"
                   >
                     Edit
@@ -174,6 +188,7 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
           </button>
 
           <OpenHlogButton />
+          <OpenSessionArchiveButton />
         </div>
       </div>
     </div>

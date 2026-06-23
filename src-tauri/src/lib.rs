@@ -12,7 +12,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const MAX_SESSION_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const SESSION_ARCHIVE_DIR_NAME: &str = "uav-gcs";
 
 #[derive(Debug, Clone, Serialize)]
 struct SerialPortInfo {
@@ -25,6 +28,19 @@ struct SerialPortInfo {
 struct SaveSessionArchiveResult {
     path: String,
     bytes_written: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoadSessionArchiveResult {
+    path: String,
+    archive_json: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionArchiveDirectoryResult {
+    path: String,
 }
 
 #[tauri::command]
@@ -181,6 +197,29 @@ fn send_session_protocol_command(
 }
 
 #[tauri::command]
+fn ensure_session_archive_directory(
+    app_handle: AppHandle,
+) -> Result<SessionArchiveDirectoryResult, String> {
+    let documents = app_handle
+        .path()
+        .document_dir()
+        .map_err(|e| format!("Failed to resolve documents directory: {}", e))?;
+    let archive_dir = documents.join(SESSION_ARCHIVE_DIR_NAME);
+
+    std::fs::create_dir_all(&archive_dir).map_err(|e| {
+        format!(
+            "Failed to create archive directory {}: {}",
+            archive_dir.display(),
+            e
+        )
+    })?;
+
+    Ok(SessionArchiveDirectoryResult {
+        path: archive_dir.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
 fn save_session_archive(
     path: String,
     archive_json: String,
@@ -218,6 +257,37 @@ fn save_session_archive(
         path,
         bytes_written: (archive_json.len() + 1) as u64,
     })
+}
+
+#[tauri::command]
+fn load_session_archive(path: String) -> Result<LoadSessionArchiveResult, String> {
+    if path.trim().is_empty() {
+        return Err("Archive path is empty".into());
+    }
+
+    let path_buf = PathBuf::from(&path);
+    if !path_buf.exists() {
+        return Err(format!("Archive file not found: {}", path_buf.display()));
+    }
+    if !path_buf.is_file() {
+        return Err(format!("Archive path is not a file: {}", path_buf.display()));
+    }
+    let metadata = std::fs::metadata(&path_buf)
+        .map_err(|e| format!("Failed to inspect archive {}: {}", path_buf.display(), e))?;
+    if metadata.len() > MAX_SESSION_ARCHIVE_BYTES {
+        return Err(format!(
+            "Archive file is too large: {} bytes (limit {} bytes)",
+            metadata.len(),
+            MAX_SESSION_ARCHIVE_BYTES
+        ));
+    }
+
+    let archive_json = std::fs::read_to_string(&path_buf)
+        .map_err(|e| format!("Failed to read archive {}: {}", path_buf.display(), e))?;
+    serde_json::from_str::<serde_json::Value>(&archive_json)
+        .map_err(|e| format!("Archive file is not valid JSON: {}", e))?;
+
+    Ok(LoadSessionArchiveResult { path, archive_json })
 }
 
 // --- Bootloader state and commands ---
@@ -344,7 +414,9 @@ pub fn run() {
             start_session_repeat_send,
             stop_session_repeat_send,
             send_session_protocol_command,
+            ensure_session_archive_directory,
             save_session_archive,
+            load_session_archive,
             // Bootloader
             start_bootloader_detection,
             stop_bootloader_detection,

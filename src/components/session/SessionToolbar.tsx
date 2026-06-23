@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Save, Users } from 'lucide-react';
 import { EMPTY_SESSION_PEERS, useSessionStore } from '../../store/useSessionStore';
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
-import { saveSessionArchiveForSession } from '../../services/SessionArchive';
+import { isSessionArchiveConfig, saveSessionArchiveForSession } from '../../services/SessionArchive';
 import { appendAppLog } from '../../store/useAppLogStore';
 import type { SessionPeerInfo, TransportConfig } from '../../services/SessionBridge';
 
@@ -175,10 +175,12 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const statusMessage = useSessionStore((s) => s.sessionStatusMessageById[sessionId] ?? null);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
+  const hasArchivePeers = useSessionStore((s) => (s.peersBySession[sessionId]?.length ?? 0) > 0);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
   const [savingArchive, setSavingArchive] = useState(false);
 
+  const isArchive = config ? isSessionArchiveConfig(config) : false;
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
   const isConnecting = status === 'connecting' || status === 'loading';
@@ -274,14 +276,20 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       </span>
 
       {/* Read-only badge for file sessions */}
-      {isFile && (
+      {isArchive && (
+        <span className="text-[10px] text-cyan-300 bg-cyan-900/30 px-1.5 py-0.5 rounded">
+          ARCHIVE
+        </span>
+      )}
+
+      {isFile && !isArchive && (
         <span className="text-[10px] text-amber-500 bg-amber-900/30 px-1.5 py-0.5 rounded">
           READ-ONLY
         </span>
       )}
 
       {/* Completeness badge for file sessions */}
-      {isFile && completenessLabel && (
+      {isFile && !isArchive && completenessLabel && (
         <span
           className={`text-[10px] px-1.5 py-0.5 rounded ${
             completenessLabel === 'COMPLETE'
@@ -295,7 +303,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
 
       <div className="flex-1" />
 
-      {transportUsesPeers(config.transport) && (
+      {(transportUsesPeers(config.transport) || (isArchive && hasArchivePeers)) && (
         <PeerSelector sessionId={sessionId} transport={config.transport} />
       )}
 
@@ -314,8 +322,14 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       {onEdit && (
         <button
           onClick={onEdit}
-          disabled={isBusy}
-          title={isBusy ? 'Disconnect before editing' : 'Edit session'}
+          disabled={isBusy || isArchive}
+          title={
+            isArchive
+              ? 'Archive sessions are read-only'
+              : isBusy
+                ? 'Disconnect before editing'
+                : 'Edit session'
+          }
           className="px-2 py-1 text-[10px] text-slate-500 hover:text-emerald-400 disabled:text-slate-700 transition-colors"
         >
           Edit
@@ -323,7 +337,11 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       )}
 
       {/* Connect / Disconnect — file sessions use Open/Close labels */}
-      {isFile ? (
+      {isArchive ? (
+        <span className="px-3 py-1 text-xs rounded bg-slate-800 text-slate-500">
+          Read-only
+        </span>
+      ) : isFile ? (
         isConnected ? (
           <button
             onClick={handleDisconnect}

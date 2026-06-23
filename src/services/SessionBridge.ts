@@ -202,6 +202,15 @@ export interface SaveSessionArchiveResult {
   bytesWritten: number;
 }
 
+export interface LoadSessionArchiveResult {
+  path: string;
+  archiveJson: string;
+}
+
+export interface SessionArchiveDirectoryResult {
+  path: string;
+}
+
 // ---------------------------------------------------------------------------
 // Serial port discovery
 // ---------------------------------------------------------------------------
@@ -279,11 +288,19 @@ export function sendSessionProtocolCommand(request: ProtocolCommandRequest): Pro
   return invoke('send_session_protocol_command', { request });
 }
 
+export function ensureSessionArchiveDirectory(): Promise<SessionArchiveDirectoryResult> {
+  return invoke('ensure_session_archive_directory');
+}
+
 export function saveSessionArchive(
   path: string,
   archiveJson: string,
 ): Promise<SaveSessionArchiveResult> {
   return invoke('save_session_archive', { path, archiveJson });
+}
+
+export function loadSessionArchive(path: string): Promise<LoadSessionArchiveResult> {
+  return invoke('load_session_archive', { path });
 }
 
 // ---------------------------------------------------------------------------
