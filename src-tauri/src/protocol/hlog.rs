@@ -184,6 +184,8 @@ impl HlogAdapter {
                     .to_string();
                 let msg = DecodedMessage {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     message_key: "hlog.schema".into(),
                     message_name: "hlog.schema".into(),
                     timestamp_ms: time_ms as u64,
@@ -208,6 +210,8 @@ impl HlogAdapter {
                     self.completeness = InputCompleteness::Partial;
                     let log = SessionLogEntry {
                         session_id: String::new(),
+                        peer_id: None,
+                        peer_addr: None,
                         timestamp_ms: time_ms as u64,
                         level: LogLevel::Warn,
                         message: format!(
@@ -234,6 +238,8 @@ impl HlogAdapter {
                         self.completeness = InputCompleteness::Partial;
                         let log = SessionLogEntry {
                             session_id: String::new(),
+                            peer_id: None,
+                            peer_addr: None,
                             timestamp_ms: time_ms as u64,
                             level: LogLevel::Warn,
                             message: format!("Failed to parse flight sample: {}", e),
@@ -326,6 +332,8 @@ impl HlogAdapter {
         // Build decoded message.
         let decoded = DecodedMessage {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             message_key: "hlog.flight_sample".into(),
             message_name: "hlog.flight_sample".into(),
             timestamp_ms: time_ms as u64,
@@ -342,6 +350,8 @@ impl HlogAdapter {
                 let channel_key = key.clone();
                 channel_samples.push(ChannelSample {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     timestamp_ms: time_ms as u64,
                     channel_key: channel_key.clone(),
                     value: *value,
@@ -351,6 +361,8 @@ impl HlogAdapter {
                     let message_name = source_message_name(key).to_string();
                     new_channels.push(ChannelDescriptor {
                         session_id: String::new(),
+                        peer_id: None,
+                        peer_addr: None,
                         channel_key,
                         display_name: key.clone(),
                         unit: None,
@@ -404,6 +416,8 @@ impl ProtocolAdapter for HlogAdapter {
                         return ProtocolOutput {
                             logs: vec![SessionLogEntry {
                                 session_id: String::new(),
+                                peer_id: None,
+                                peer_addr: None,
                                 timestamp_ms: 0,
                                 level: LogLevel::Error,
                                 message: format!("HLOG header rejected: {}", e),
@@ -459,6 +473,8 @@ impl ProtocolAdapter for HlogAdapter {
             self.completeness = InputCompleteness::Partial;
             output.logs.push(SessionLogEntry {
                 session_id: String::new(),
+                peer_id: None,
+                peer_addr: None,
                 timestamp_ms: 0,
                 level: LogLevel::Warn,
                 message: "HLOG parser buffer overflow — discarding excess data".into(),
@@ -493,6 +509,8 @@ impl ProtocolAdapter for HlogAdapter {
                         output: ProtocolOutput {
                             logs: vec![SessionLogEntry {
                                 session_id: String::new(),
+                                peer_id: None,
+                                peer_addr: None,
                                 timestamp_ms: 0,
                                 level: LogLevel::Warn,
                                 message: format!(
@@ -510,6 +528,8 @@ impl ProtocolAdapter for HlogAdapter {
                         output: ProtocolOutput {
                             logs: vec![SessionLogEntry {
                                 session_id: String::new(),
+                                peer_id: None,
+                                peer_addr: None,
                                 timestamp_ms: 0,
                                 level: LogLevel::Warn,
                                 message: format!(

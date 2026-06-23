@@ -10,6 +10,7 @@ import type {
   RemoteLogEntry,
   SessionConfig,
   SessionLogEntry,
+  SessionPeerInfo,
   SessionStatus,
   SessionStatusEvent,
 } from '../services/SessionBridge';
@@ -81,6 +82,7 @@ export const EMPTY_CHANNEL_DESCRIPTORS: ChannelDescriptor[] = [];
 export const EMPTY_CHANNEL_SAMPLES: Record<string, ChannelSample[]> = {};
 export const EMPTY_LOGS: SessionLogEntry[] = [];
 export const EMPTY_REMOTE_LOG_CATALOG: RemoteLogEntry[] = [];
+export const EMPTY_SESSION_PEERS: SessionPeerInfo[] = [];
 
 export type PlotLayoutMode = 'list' | 'grid';
 
@@ -139,6 +141,7 @@ interface SessionState {
   channelSampleLimitBySession: Record<string, number>;
   rawFrameLimitBySession: Record<string, number>;
   logsBySession: Record<string, SessionLogEntry[]>;
+  peersBySession: Record<string, SessionPeerInfo[]>;
   plotUiBySession: Record<string, PlotPanelUiState>;
 
   // Session start timestamps (for X-axis offset)
@@ -175,6 +178,7 @@ interface SessionState {
   applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
   applyChannelSamples: (events: ChannelSample[]) => void;
   applyLogs: (events: SessionLogEntry[]) => void;
+  applySessionPeers: (sessionId: string, peers: SessionPeerInfo[]) => void;
 
   // Buffer management
   clearRawFrames: (sessionId: string) => void;
@@ -245,6 +249,11 @@ export const selectActiveLogs = (s: SessionState): SessionLogEntry[] => {
   return s.logsBySession[s.activeSessionId] ?? EMPTY_LOGS;
 };
 
+export const selectActivePeers = (s: SessionState): SessionPeerInfo[] => {
+  if (!s.activeSessionId) return EMPTY_SESSION_PEERS;
+  return s.peersBySession[s.activeSessionId] ?? EMPTY_SESSION_PEERS;
+};
+
 export const selectSessionStartedAtMs = (s: SessionState): number => {
   if (!s.activeSessionId) return 0;
   return s.sessionStartedAtMsById[s.activeSessionId] ?? 0;
@@ -289,6 +298,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   channelSampleLimitBySession: {},
   rawFrameLimitBySession: {},
   logsBySession: {},
+  peersBySession: {},
   plotUiBySession: {},
   sessionStartedAtMsById: {},
   sessionStatusMessageById: {},
@@ -336,6 +346,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         channelSampleLimitBySession: withoutKey(s.channelSampleLimitBySession, sessionId),
         rawFrameLimitBySession: withoutKey(s.rawFrameLimitBySession, sessionId),
         logsBySession: withoutKey(s.logsBySession, sessionId),
+        peersBySession: withoutKey(s.peersBySession, sessionId),
         plotUiBySession: withoutKey(s.plotUiBySession, sessionId),
       };
     }),
@@ -396,6 +407,11 @@ export const useSessionStore = create<SessionState>((set) => ({
         ? { ...s.logsBySession, [sid]: [] }
         : s.logsBySession;
 
+      const clearPeers =
+        event.status === 'connecting' || event.status === 'loading'
+          ? { ...s.peersBySession, [sid]: [] }
+          : s.peersBySession;
+
       const nextMessage =
         event.message != null
           ? { ...s.sessionStatusMessageById, [sid]: event.message }
@@ -427,6 +443,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         channelDescriptorsBySession: clearChannelDescriptors,
         channelSamplesBySession: clearSamples,
         logsBySession: clearLogs,
+        peersBySession: clearPeers,
         remoteLogCatalogBySession: nextRemoteLogCatalog,
         remoteLogDownloadBySession: nextRemoteLogDownload,
         workspaceError:
@@ -555,6 +572,11 @@ export const useSessionStore = create<SessionState>((set) => ({
       }
       return { logsBySession: next };
     }),
+
+  applySessionPeers: (sessionId, peers) =>
+    set((s) => ({
+      peersBySession: { ...s.peersBySession, [sessionId]: peers },
+    })),
 
   // --- Buffer management ---
 

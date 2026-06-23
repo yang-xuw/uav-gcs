@@ -84,6 +84,8 @@ export interface SessionRepeatSendEvent {
 
 export interface RawFrameEvent {
   sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
   frameId: string;
   timestampMs: number;
   direction: 'rx' | 'tx';
@@ -101,6 +103,8 @@ export type DecodedField =
 
 export interface DecodedMessage {
   sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
   messageKey: string;
   messageName: string;
   timestampMs: number;
@@ -110,6 +114,8 @@ export interface DecodedMessage {
 
 export interface ChannelDescriptor {
   sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
   channelKey: string;
   displayName: string;
   unit?: string;
@@ -120,6 +126,8 @@ export interface ChannelDescriptor {
 
 export interface ChannelSample {
   sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
   timestampMs: number;
   channelKey: string;
   value: number;
@@ -127,6 +135,8 @@ export interface ChannelSample {
 
 export interface SessionLogEntry {
   sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
   timestampMs: number;
   level: 'info' | 'warn' | 'error';
   message: string;
@@ -140,6 +150,8 @@ export interface ProtocolCommandRequest {
 
 export interface RemoteLogEntry {
   sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
   logId: number;
   fileName: string;
   sizeBytes: number;
@@ -149,6 +161,8 @@ export interface RemoteLogEntry {
 
 export interface RemoteLogDownloadProgress {
   sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
   logId: number;
   state:
     | 'idle'
@@ -164,6 +178,23 @@ export interface RemoteLogDownloadProgress {
   missingRanges: Array<{ start: number; end: number }>;
   localPath?: string;
   message?: string;
+}
+
+export interface SessionPeerInfo {
+  peerId: string;
+  peerAddr: string;
+  connected: boolean;
+  connectedAtMs: number;
+  disconnectedAtMs?: number;
+  rxBytes: number;
+  txBytes: number;
+  lastRxMs?: number;
+  lastTxMs?: number;
+}
+
+export interface SessionPeerSnapshotEvent {
+  sessionId: string;
+  peers: SessionPeerInfo[];
 }
 
 // ---------------------------------------------------------------------------
@@ -265,6 +296,12 @@ export function onSessionRepeatSend(
   callback: (event: SessionRepeatSendEvent) => void,
 ): Promise<() => void> {
   return listen<SessionRepeatSendEvent>('session-repeat-send', (e) => callback(e.payload));
+}
+
+export function onSessionPeers(
+  callback: (event: SessionPeerSnapshotEvent) => void,
+): Promise<() => void> {
+  return listen<SessionPeerSnapshotEvent>('session-peers', (e) => callback(e.payload));
 }
 
 export function onSessionDecodedMessages(

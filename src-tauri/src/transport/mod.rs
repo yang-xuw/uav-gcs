@@ -11,15 +11,61 @@ use std::io;
 // Transport trait
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransportPeer {
+    pub id: String,
+    pub addr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportReadEvent {
+    NoData,
+    Data {
+        len: usize,
+        peer: Option<TransportPeer>,
+    },
+    PeerConnected(TransportPeer),
+    PeerDisconnected(TransportPeer),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportWriteTarget {
+    Default,
+    Peer(String),
+    Broadcast,
+}
+
 pub trait Transport: Send {
     /// Read bytes from the transport into `buf`. Returns the number of bytes read.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
 
+    /// Read the next transport event. Single-stream transports use the default
+    /// implementation and return data without peer metadata.
+    fn read_event(&mut self, buf: &mut [u8]) -> io::Result<TransportReadEvent> {
+        match self.read(buf)? {
+            0 => Ok(TransportReadEvent::NoData),
+            len => Ok(TransportReadEvent::Data { len, peer: None }),
+        }
+    }
+
     /// Write all of `data` to the transport.
     fn write_all(&mut self, data: &[u8]) -> io::Result<()>;
 
+    /// Write to a peer-aware target. Single-stream transports ignore the target.
+    fn write_all_to(&mut self, _target: &TransportWriteTarget, data: &[u8]) -> io::Result<()> {
+        self.write_all(data)
+    }
+
     /// Flush any buffered output.
     fn flush(&mut self) -> io::Result<()>;
+
+    fn flush_to(&mut self, _target: &TransportWriteTarget) -> io::Result<()> {
+        self.flush()
+    }
+
+    fn peers(&self) -> Vec<TransportPeer> {
+        Vec::new()
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import {
   onSessionChannelDescriptors,
   onSessionChannelSamples,
   onSessionLogs,
+  onSessionPeers,
   onSessionRemoteLogCatalog,
   onSessionRemoteLogDownloadProgress,
   listParsers,
@@ -71,6 +72,10 @@ export function useSessionEvents() {
 
     register(onSessionLogs((events) => {
       useSessionStore.getState().applyLogs(events);
+    }));
+
+    register(onSessionPeers((event) => {
+      useSessionStore.getState().applySessionPeers(event.sessionId, event.peers);
     }));
 
     register(onSessionRemoteLogCatalog((events) => {

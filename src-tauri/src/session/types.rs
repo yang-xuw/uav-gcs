@@ -174,6 +174,10 @@ pub struct BufferLimits {
 #[serde(rename_all = "camelCase")]
 pub struct RawFrameEvent {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
     pub frame_id: String,
     pub timestamp_ms: u64,
     pub direction: RawDirection,
@@ -198,6 +202,10 @@ pub enum RawDirection {
 #[serde(rename_all = "camelCase")]
 pub struct DecodedMessage {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
     pub message_key: String,
     pub message_name: String,
     pub timestamp_ms: u64,
@@ -235,6 +243,10 @@ pub enum DecodedField {
 #[serde(rename_all = "camelCase")]
 pub struct ChannelDescriptor {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
     pub channel_key: String,
     #[serde(rename = "displayName")]
     pub display_name: String,
@@ -252,6 +264,10 @@ pub struct ChannelDescriptor {
 #[serde(rename_all = "camelCase")]
 pub struct ChannelSample {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
     pub timestamp_ms: u64,
     pub channel_key: String,
     pub value: f64,
@@ -265,6 +281,10 @@ pub struct ChannelSample {
 #[serde(rename_all = "camelCase")]
 pub struct SessionLogEntry {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
     pub timestamp_ms: u64,
     pub level: LogLevel,
     pub message: String,
@@ -299,6 +319,10 @@ pub struct ProtocolCommandRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteLogEntry {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
     pub log_id: u32,
     pub file_name: String,
     pub size_bytes: u64,
@@ -310,6 +334,10 @@ pub struct RemoteLogEntry {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteLogDownloadProgress {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
     pub log_id: u32,
     pub state: RemoteLogDownloadState,
     pub expected_size_bytes: u64,
@@ -352,6 +380,34 @@ pub struct SessionStatusEvent {
     pub status: SessionStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Peer status event
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPeerSnapshotEvent {
+    pub session_id: String,
+    pub peers: Vec<SessionPeerInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPeerInfo {
+    pub peer_id: String,
+    pub peer_addr: String,
+    pub connected: bool,
+    pub connected_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disconnected_at_ms: Option<u64>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_rx_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_tx_ms: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------

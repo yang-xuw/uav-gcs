@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -10,15 +11,17 @@ use crate::protocol::{ProtocolAdapter, ProtocolOutput};
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, ParserConfig, ParserDescriptor,
     ProtocolCommandRequest, RawDirection, RawFrameEvent, RemoteLogDownloadProgress, RemoteLogEntry,
-    RepeatSendStatus, SessionConfig, SessionLogEntry, SessionRepeatSendEvent, SessionStatus,
-    SessionStatusEvent, TransportConfig,
+    RepeatSendStatus, SessionConfig, SessionLogEntry, SessionPeerInfo, SessionPeerSnapshotEvent,
+    SessionRepeatSendEvent, SessionStatus, SessionStatusEvent, TransportConfig,
 };
+use crate::transport::{TransportPeer, TransportReadEvent, TransportWriteTarget};
 
 const REPEAT_SEND_MAX_COUNT: u64 = 100_000;
 const REPEAT_SEND_MAX_INTERVAL_MS: u64 = 100_000;
 const REPEAT_SEND_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const WORKER_IDLE_SLEEP: Duration = Duration::from_millis(5);
 const MAX_REPEAT_SEND_CATCH_UP_PER_LOOP: usize = 32;
+const PEER_SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
 // ---------------------------------------------------------------------------
 // Session manager
@@ -159,9 +162,10 @@ impl SessionManager {
                 crate::session::types::ParserConfig::Mavlink { .. } => "mavlink",
                 crate::session::types::ParserConfig::Hlog { .. } => "hlog",
                 crate::session::types::ParserConfig::Custom { id, .. } => id.as_str(),
-            };
+            }
+            .to_string();
 
-            let mut parser = match registry::create_parser(parser_id) {
+            let mut parser = match registry::create_parser(&parser_id) {
                 Ok(parser) => parser,
                 Err(error) => {
                     let _ = app_for_worker.emit(
@@ -177,10 +181,17 @@ impl SessionManager {
                 }
             };
 
-            if parser_id == "mavlink" {
-                let dl_dir =
-                    crate::session::manager::make_download_dir(&app_for_worker, &sid_clone);
-                parser.set_download_root(dl_dir);
+            let download_root = if parser_id == "mavlink" {
+                Some(crate::session::manager::make_download_dir(
+                    &app_for_worker,
+                    &sid_clone,
+                ))
+            } else {
+                None
+            };
+
+            if let Some(dl_dir) = &download_root {
+                parser.set_download_root(dl_dir.clone());
             }
 
             if is_file {
@@ -192,7 +203,15 @@ impl SessionManager {
                     rx,
                 );
             } else {
-                SessionWorker::run(sid_clone.clone(), app_for_worker, transport, parser, rx);
+                SessionWorker::run(
+                    sid_clone.clone(),
+                    app_for_worker,
+                    transport,
+                    parser,
+                    parser_id,
+                    download_root,
+                    rx,
+                );
             }
 
             cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
@@ -373,10 +392,56 @@ struct SessionWorker {
     app_handle: AppHandle,
     transport: Box<dyn crate::transport::Transport>,
     parser: Box<dyn ProtocolAdapter>,
+    parser_id: String,
+    download_root: Option<PathBuf>,
+    peer_parsers: HashMap<String, Box<dyn ProtocolAdapter>>,
+    peers: HashMap<String, WorkerPeerState>,
     cmd_rx: mpsc::Receiver<WorkerCommand>,
     running: bool,
     frame_id_counter: u64,
     repeat_send: Option<RepeatSendState>,
+    last_peer_snapshot_emit: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct WorkerPeerState {
+    info: TransportPeer,
+    connected: bool,
+    connected_at_ms: u64,
+    disconnected_at_ms: Option<u64>,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    last_rx_ms: Option<u64>,
+    last_tx_ms: Option<u64>,
+}
+
+impl WorkerPeerState {
+    fn connected(info: TransportPeer, timestamp_ms: u64) -> Self {
+        Self {
+            info,
+            connected: true,
+            connected_at_ms: timestamp_ms,
+            disconnected_at_ms: None,
+            rx_bytes: 0,
+            tx_bytes: 0,
+            last_rx_ms: None,
+            last_tx_ms: None,
+        }
+    }
+
+    fn to_event(&self) -> SessionPeerInfo {
+        SessionPeerInfo {
+            peer_id: self.info.id.clone(),
+            peer_addr: self.info.addr.clone(),
+            connected: self.connected,
+            connected_at_ms: self.connected_at_ms,
+            disconnected_at_ms: self.disconnected_at_ms,
+            rx_bytes: self.rx_bytes,
+            tx_bytes: self.tx_bytes,
+            last_rx_ms: self.last_rx_ms,
+            last_tx_ms: self.last_tx_ms,
+        }
+    }
 }
 
 struct RepeatSendState {
@@ -395,6 +460,8 @@ impl SessionWorker {
         app_handle: AppHandle,
         transport: Box<dyn crate::transport::Transport>,
         parser: Box<dyn ProtocolAdapter>,
+        parser_id: String,
+        download_root: Option<PathBuf>,
         cmd_rx: mpsc::Receiver<WorkerCommand>,
     ) {
         let mut worker = SessionWorker {
@@ -402,10 +469,15 @@ impl SessionWorker {
             app_handle,
             transport,
             parser,
+            parser_id,
+            download_root,
+            peer_parsers: HashMap::new(),
+            peers: HashMap::new(),
             cmd_rx,
             running: false,
             frame_id_counter: 0,
             repeat_send: None,
+            last_peer_snapshot_emit: Instant::now() - PEER_SNAPSHOT_MIN_INTERVAL,
         };
 
         // Notify parser of connection.
@@ -455,25 +527,29 @@ impl SessionWorker {
 
             worker.process_repeat_send_due(Instant::now());
 
-            // Give the parser a regular idle tick for timeout-driven work.
-            let idle_output = worker.parser.on_idle(now_millis());
-            worker.emit_protocol_output(idle_output);
+            // Give parsers a regular idle tick for timeout-driven work.
+            worker.process_parser_idle(now_millis());
 
             // Read from transport.
-            match worker.transport.read(&mut rx_buf) {
-                Ok(0) => {
+            match worker.transport.read_event(&mut rx_buf) {
+                Ok(TransportReadEvent::NoData) => {
                     worker.sleep_until_next_activity();
                 }
-                Ok(n) => {
+                Ok(TransportReadEvent::PeerConnected(peer)) => {
+                    worker.handle_peer_connected(peer);
+                }
+                Ok(TransportReadEvent::PeerDisconnected(peer)) => {
+                    worker.handle_peer_disconnected(&peer);
+                }
+                Ok(TransportReadEvent::Data { len, peer }) => {
                     let ts = now_millis();
-                    let data = &rx_buf[..n];
+                    let data = &rx_buf[..len];
 
                     // Emit raw RX frame preview.
-                    worker.emit_raw_frame(RawDirection::Rx, data, ts);
+                    worker.emit_raw_frame(RawDirection::Rx, data, ts, peer.as_ref());
 
                     // Feed to protocol adapter.
-                    let output = worker.parser.on_rx(data, ts);
-                    worker.emit_protocol_output(output);
+                    worker.process_rx_for_peer(data, ts, peer.as_ref());
                 }
                 Err(e) => {
                     let kind = e.kind();
@@ -495,6 +571,10 @@ impl SessionWorker {
 
         // Cleanup.
         worker.parser.on_disconnect();
+        for parser in worker.peer_parsers.values_mut() {
+            parser.on_disconnect();
+        }
+        worker.mark_all_peers_disconnected(now_millis());
         worker.emit_status(SessionStatus::Disconnecting, None);
         let _ = worker.app_handle.emit(
             "session-status",
@@ -612,25 +692,222 @@ impl SessionWorker {
         );
     }
 
+    fn create_peer_parser(&self, peer_id: &str) -> Result<Box<dyn ProtocolAdapter>, String> {
+        let mut parser = registry::create_parser(&self.parser_id)?;
+        if let Some(root) = &self.download_root {
+            parser.set_download_root(root.join(peer_id));
+        }
+        parser.on_connect()?;
+        Ok(parser)
+    }
+
+    fn handle_peer_connected(&mut self, peer: TransportPeer) {
+        let ts = now_millis();
+        self.peers.insert(
+            peer.id.clone(),
+            WorkerPeerState::connected(peer.clone(), ts),
+        );
+
+        match self.create_peer_parser(&peer.id) {
+            Ok(parser) => {
+                self.peer_parsers.insert(peer.id.clone(), parser);
+            }
+            Err(error) => {
+                self.emit_log_for_peer(
+                    LogLevel::Error,
+                    format!("Parser creation failed for {}: {}", peer.id, error),
+                    Some(&peer),
+                );
+            }
+        }
+
+        self.emit_log_for_peer(
+            LogLevel::Info,
+            format!("TCP client connected: {} ({})", peer.id, peer.addr),
+            Some(&peer),
+        );
+        self.emit_peer_snapshot(true);
+    }
+
+    fn handle_peer_disconnected(&mut self, peer: &TransportPeer) {
+        let ts = now_millis();
+        if let Some(parser) = self.peer_parsers.get_mut(&peer.id) {
+            parser.on_disconnect();
+        }
+        self.peer_parsers.remove(&peer.id);
+
+        if let Some(state) = self.peers.get_mut(&peer.id) {
+            state.connected = false;
+            state.disconnected_at_ms = Some(ts);
+        } else {
+            let mut state = WorkerPeerState::connected(peer.clone(), ts);
+            state.connected = false;
+            state.disconnected_at_ms = Some(ts);
+            self.peers.insert(peer.id.clone(), state);
+        }
+
+        self.emit_log_for_peer(
+            LogLevel::Info,
+            format!("TCP client disconnected: {} ({})", peer.id, peer.addr),
+            Some(peer),
+        );
+        self.emit_peer_snapshot(true);
+    }
+
+    fn mark_all_peers_disconnected(&mut self, timestamp_ms: u64) {
+        let mut changed = false;
+        for state in self.peers.values_mut() {
+            if state.connected {
+                state.connected = false;
+                state.disconnected_at_ms = Some(timestamp_ms);
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_peer_snapshot(true);
+        }
+    }
+
+    fn process_parser_idle(&mut self, timestamp_ms: u64) {
+        let output = self.parser.on_idle(timestamp_ms);
+        self.emit_protocol_output(output);
+
+        let peer_ids = self.peer_parsers.keys().cloned().collect::<Vec<String>>();
+        for peer_id in peer_ids {
+            let Some(peer) = self.peers.get(&peer_id).map(|state| state.info.clone()) else {
+                continue;
+            };
+            let Some(parser) = self.peer_parsers.get_mut(&peer_id) else {
+                continue;
+            };
+            let output = parser.on_idle(timestamp_ms);
+            self.emit_protocol_output_for_peer(output, Some(&peer));
+        }
+    }
+
+    fn process_rx_for_peer(
+        &mut self,
+        data: &[u8],
+        timestamp_ms: u64,
+        peer: Option<&TransportPeer>,
+    ) {
+        match peer {
+            Some(peer) => {
+                self.note_peer_rx(peer, data.len(), timestamp_ms);
+                if !self.peer_parsers.contains_key(&peer.id) {
+                    match self.create_peer_parser(&peer.id) {
+                        Ok(parser) => {
+                            self.peer_parsers.insert(peer.id.clone(), parser);
+                        }
+                        Err(error) => {
+                            self.emit_log_for_peer(
+                                LogLevel::Error,
+                                format!("Parser creation failed for {}: {}", peer.id, error),
+                                Some(peer),
+                            );
+                            return;
+                        }
+                    }
+                }
+
+                let Some(parser) = self.peer_parsers.get_mut(&peer.id) else {
+                    return;
+                };
+                let output = parser.on_rx(data, timestamp_ms);
+                self.emit_protocol_output_for_peer(output, Some(peer));
+                self.emit_peer_snapshot(false);
+            }
+            None => {
+                let output = self.parser.on_rx(data, timestamp_ms);
+                self.emit_protocol_output(output);
+            }
+        }
+    }
+
+    fn note_peer_rx(&mut self, peer: &TransportPeer, byte_count: usize, timestamp_ms: u64) {
+        let state = self
+            .peers
+            .entry(peer.id.clone())
+            .or_insert_with(|| WorkerPeerState::connected(peer.clone(), timestamp_ms));
+        state.connected = true;
+        state.rx_bytes = state.rx_bytes.saturating_add(byte_count as u64);
+        state.last_rx_ms = Some(timestamp_ms);
+    }
+
+    fn note_peer_tx(&mut self, peer: &TransportPeer, byte_count: usize, timestamp_ms: u64) {
+        let state = self
+            .peers
+            .entry(peer.id.clone())
+            .or_insert_with(|| WorkerPeerState::connected(peer.clone(), timestamp_ms));
+        state.connected = true;
+        state.tx_bytes = state.tx_bytes.saturating_add(byte_count as u64);
+        state.last_tx_ms = Some(timestamp_ms);
+    }
+
     fn handle_tx_bytes(&mut self, data: &[u8]) -> Result<(), String> {
         let ts = now_millis();
+        let has_peers = !self.transport.peers().is_empty();
+        let target = if has_peers {
+            TransportWriteTarget::Broadcast
+        } else {
+            TransportWriteTarget::Default
+        };
         self.transport
-            .write_all(data)
+            .write_all_to(&target, data)
             .map_err(|e| format!("Transport write failed: {}", e))?;
         self.transport
-            .flush()
+            .flush_to(&target)
             .map_err(|e| format!("Transport flush failed: {}", e))?;
 
-        // Emit raw TX frame preview.
-        self.emit_raw_frame(RawDirection::Tx, data, ts);
+        let peers = self.transport.peers();
+        if peers.is_empty() {
+            // Emit raw TX frame preview.
+            self.emit_raw_frame(RawDirection::Tx, data, ts, None);
 
-        // Also feed TX bytes to the parser (some parsers may track their own TX).
-        let output = self.parser.on_rx(data, ts);
-        self.emit_protocol_output(output);
+            // Also feed TX bytes to the parser (some parsers may track their own TX).
+            let output = self.parser.on_rx(data, ts);
+            self.emit_protocol_output(output);
+        } else {
+            for peer in peers {
+                self.note_peer_tx(&peer, data.len(), ts);
+                self.emit_raw_frame(RawDirection::Tx, data, ts, Some(&peer));
+                if let Some(parser) = self.peer_parsers.get_mut(&peer.id) {
+                    let output = parser.on_rx(data, ts);
+                    self.emit_protocol_output_for_peer(output, Some(&peer));
+                }
+            }
+            self.emit_peer_snapshot(false);
+        }
         Ok(())
     }
 
     fn handle_tx_protocol_command(
+        &mut self,
+        request: ProtocolCommandRequest,
+    ) -> Result<(), String> {
+        let peers = self.transport.peers();
+        if peers.is_empty() {
+            return self.handle_tx_protocol_command_for_default(request);
+        }
+
+        for peer in peers {
+            if !self.peer_parsers.contains_key(&peer.id) {
+                let parser = self.create_peer_parser(&peer.id)?;
+                self.peer_parsers.insert(peer.id.clone(), parser);
+            }
+
+            let Some(parser) = self.peer_parsers.get_mut(&peer.id) else {
+                continue;
+            };
+            let frames = parser.build_tx(request.clone().into())?;
+            for frame in &frames {
+                self.handle_tx_bytes_to_peer(&peer, frame)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_tx_protocol_command_for_default(
         &mut self,
         request: ProtocolCommandRequest,
     ) -> Result<(), String> {
@@ -646,6 +923,22 @@ impl SessionWorker {
                 Err(e)
             }
         }
+    }
+
+    fn handle_tx_bytes_to_peer(&mut self, peer: &TransportPeer, data: &[u8]) -> Result<(), String> {
+        let ts = now_millis();
+        let target = TransportWriteTarget::Peer(peer.id.clone());
+        self.transport
+            .write_all_to(&target, data)
+            .map_err(|e| format!("Transport write failed for {}: {}", peer.id, e))?;
+        self.transport
+            .flush_to(&target)
+            .map_err(|e| format!("Transport flush failed for {}: {}", peer.id, e))?;
+
+        self.note_peer_tx(peer, data.len(), ts);
+        self.emit_raw_frame(RawDirection::Tx, data, ts, Some(peer));
+        self.emit_peer_snapshot(false);
+        Ok(())
     }
 
     fn start_repeat_send(
@@ -769,10 +1062,16 @@ impl SessionWorker {
     }
 
     fn emit_log(&self, level: LogLevel, message: String) {
+        self.emit_log_for_peer(level, message, None);
+    }
+
+    fn emit_log_for_peer(&self, level: LogLevel, message: String, peer: Option<&TransportPeer>) {
         let _ = self.app_handle.emit(
             "session-logs",
             vec![SessionLogEntry {
                 session_id: self.session_id.clone(),
+                peer_id: peer.map(|p| p.id.clone()),
+                peer_addr: peer.map(|p| p.addr.clone()),
                 timestamp_ms: now_millis(),
                 level,
                 message,
@@ -801,7 +1100,35 @@ impl SessionWorker {
         );
     }
 
-    fn emit_raw_frame(&mut self, direction: RawDirection, data: &[u8], ts: u64) {
+    fn emit_peer_snapshot(&mut self, force: bool) {
+        if !force && self.last_peer_snapshot_emit.elapsed() < PEER_SNAPSHOT_MIN_INTERVAL {
+            return;
+        }
+
+        self.last_peer_snapshot_emit = Instant::now();
+        let mut peers = self
+            .peers
+            .values()
+            .map(WorkerPeerState::to_event)
+            .collect::<Vec<_>>();
+        peers.sort_by(|a, b| a.peer_id.cmp(&b.peer_id));
+
+        let _ = self.app_handle.emit(
+            "session-peers",
+            SessionPeerSnapshotEvent {
+                session_id: self.session_id.clone(),
+                peers,
+            },
+        );
+    }
+
+    fn emit_raw_frame(
+        &mut self,
+        direction: RawDirection,
+        data: &[u8],
+        ts: u64,
+        peer: Option<&TransportPeer>,
+    ) {
         self.frame_id_counter += 1;
 
         let text_preview = String::from_utf8_lossy(&data[..data.len().min(256)]).to_string();
@@ -818,6 +1145,8 @@ impl SessionWorker {
             "session-raw-frames",
             vec![RawFrameEvent {
                 session_id: self.session_id.clone(),
+                peer_id: peer.map(|p| p.id.clone()),
+                peer_addr: peer.map(|p| p.addr.clone()),
                 frame_id: self.frame_id_counter.to_string(),
                 timestamp_ms: ts,
                 direction,
@@ -830,6 +1159,14 @@ impl SessionWorker {
     }
 
     fn emit_protocol_output(&mut self, output: ProtocolOutput) {
+        self.emit_protocol_output_for_peer(output, None);
+    }
+
+    fn emit_protocol_output_for_peer(
+        &mut self,
+        output: ProtocolOutput,
+        peer: Option<&TransportPeer>,
+    ) {
         // Fix up session_id on all items.
         let sid = &self.session_id;
 
@@ -841,6 +1178,9 @@ impl SessionWorker {
                     .iter()
                     .map(|m| DecodedMessage {
                         session_id: sid.clone(),
+                        peer_id: peer.map(|p| p.id.clone()),
+                        peer_addr: peer.map(|p| p.addr.clone()),
+                        message_key: scoped_peer_key(peer, &m.message_key),
                         ..m.clone()
                     })
                     .collect::<Vec<_>>(),
@@ -855,6 +1195,10 @@ impl SessionWorker {
                     .iter()
                     .map(|c| ChannelDescriptor {
                         session_id: sid.clone(),
+                        peer_id: peer.map(|p| p.id.clone()),
+                        peer_addr: peer.map(|p| p.addr.clone()),
+                        channel_key: scoped_peer_key(peer, &c.channel_key),
+                        display_name: scoped_peer_display(peer, &c.display_name),
                         ..c.clone()
                     })
                     .collect::<Vec<_>>(),
@@ -869,6 +1213,9 @@ impl SessionWorker {
                     .iter()
                     .map(|s| ChannelSample {
                         session_id: sid.clone(),
+                        peer_id: peer.map(|p| p.id.clone()),
+                        peer_addr: peer.map(|p| p.addr.clone()),
+                        channel_key: scoped_peer_key(peer, &s.channel_key),
                         ..s.clone()
                     })
                     .collect::<Vec<_>>(),
@@ -883,6 +1230,8 @@ impl SessionWorker {
                     .iter()
                     .map(|log_entry| SessionLogEntry {
                         session_id: sid.clone(),
+                        peer_id: peer.map(|p| p.id.clone()),
+                        peer_addr: peer.map(|p| p.addr.clone()),
                         ..log_entry.clone()
                     })
                     .collect::<Vec<_>>(),
@@ -897,6 +1246,8 @@ impl SessionWorker {
                     .iter()
                     .map(|e| RemoteLogEntry {
                         session_id: sid.clone(),
+                        peer_id: peer.map(|p| p.id.clone()),
+                        peer_addr: peer.map(|p| p.addr.clone()),
                         ..e.clone()
                     })
                     .collect::<Vec<_>>(),
@@ -911,6 +1262,8 @@ impl SessionWorker {
                     .iter()
                     .map(|p| RemoteLogDownloadProgress {
                         session_id: sid.clone(),
+                        peer_id: peer.map(|peer| peer.id.clone()),
+                        peer_addr: peer.map(|peer| peer.addr.clone()),
                         ..p.clone()
                     })
                     .collect::<Vec<_>>(),
@@ -918,9 +1271,20 @@ impl SessionWorker {
         }
 
         // Send any pending TX frames (retry requests, LOG_REQUEST_END, etc.).
+        let mut emitted_pending_tx = false;
         for frame in &output.pending_tx {
-            let _ = self.transport.write_all(frame);
-            let _ = self.transport.flush();
+            let target = peer
+                .map(|p| TransportWriteTarget::Peer(p.id.clone()))
+                .unwrap_or(TransportWriteTarget::Default);
+            let _ = self.transport.write_all_to(&target, frame);
+            let _ = self.transport.flush_to(&target);
+            if let Some(peer) = peer {
+                self.note_peer_tx(peer, frame.len(), now_millis());
+                emitted_pending_tx = true;
+            }
+        }
+        if emitted_pending_tx {
+            self.emit_peer_snapshot(false);
         }
     }
 }
@@ -942,6 +1306,8 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                 .iter()
                 .map(|m| DecodedMessage {
                     session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
                     ..m.clone()
                 })
                 .collect::<Vec<_>>(),
@@ -956,6 +1322,8 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                 .iter()
                 .map(|c| ChannelDescriptor {
                     session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
                     ..c.clone()
                 })
                 .collect::<Vec<_>>(),
@@ -970,6 +1338,8 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                 .iter()
                 .map(|s| ChannelSample {
                     session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
                     ..s.clone()
                 })
                 .collect::<Vec<_>>(),
@@ -984,6 +1354,8 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                 .iter()
                 .map(|log_entry| SessionLogEntry {
                     session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
                     ..log_entry.clone()
                 })
                 .collect::<Vec<_>>(),
@@ -998,6 +1370,8 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                 .iter()
                 .map(|e| RemoteLogEntry {
                     session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
                     ..e.clone()
                 })
                 .collect::<Vec<_>>(),
@@ -1012,10 +1386,26 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                 .iter()
                 .map(|p| RemoteLogDownloadProgress {
                     session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
                     ..p.clone()
                 })
                 .collect::<Vec<_>>(),
         );
+    }
+}
+
+fn scoped_peer_key(peer: Option<&TransportPeer>, key: &str) -> String {
+    match peer {
+        Some(peer) => format!("peer:{}:{}", peer.id, key),
+        None => key.to_string(),
+    }
+}
+
+fn scoped_peer_display(peer: Option<&TransportPeer>, display_name: &str) -> String {
+    match peer {
+        Some(peer) => format!("{} {}", peer.id, display_name),
+        None => display_name.to_string(),
     }
 }
 

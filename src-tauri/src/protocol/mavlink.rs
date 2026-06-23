@@ -201,6 +201,8 @@ impl MavlinkAdapter {
         // Emit "downloading" progress.
         self.pending_download_progress = Some(RemoteLogDownloadProgress {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             log_id,
             state: RemoteLogDownloadState::Downloading,
             expected_size_bytes: size,
@@ -364,6 +366,8 @@ impl MavlinkAdapter {
     ) -> RemoteLogDownloadProgress {
         RemoteLogDownloadProgress {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             log_id: 0,
             state,
             expected_size_bytes: 0,
@@ -377,6 +381,8 @@ impl MavlinkAdapter {
     fn build_progress(&self, state: RemoteLogDownloadState) -> RemoteLogDownloadProgress {
         RemoteLogDownloadProgress {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             log_id: self.download_log_id,
             state,
             expected_size_bytes: self.download_expected_size,
@@ -416,6 +422,8 @@ impl MavlinkAdapter {
                 output.remote_log_catalog_changed = true;
                 output.logs.push(SessionLogEntry {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     timestamp_ms: now_millis(),
                     level: LogLevel::Error,
                     message: "Catalog refresh timed out with no response".into(),
@@ -436,6 +444,8 @@ impl MavlinkAdapter {
                 .values()
                 .map(|e| RemoteLogEntry {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     log_id: e.log_id,
                     file_name: format!("LOG{:05}.hlog", e.log_id),
                     size_bytes: e.size_bytes,
@@ -488,6 +498,8 @@ impl MavlinkAdapter {
 
                         output.logs.push(SessionLogEntry {
                             session_id: String::new(),
+                            peer_id: None,
+                            peer_addr: None,
                             timestamp_ms: now_millis(),
                             level: LogLevel::Info,
                             message: format!(
@@ -522,6 +534,8 @@ impl MavlinkAdapter {
                 self.cleanup_download();
                 self.pending_download_progress = Some(RemoteLogDownloadProgress {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     log_id,
                     state: RemoteLogDownloadState::Cancelled,
                     expected_size_bytes: expected_size,
@@ -549,6 +563,8 @@ impl MavlinkAdapter {
             Ok(local_path) => {
                 self.pending_download_progress = Some(RemoteLogDownloadProgress {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     log_id,
                     state: RemoteLogDownloadState::Complete,
                     expected_size_bytes: self.download_expected_size,
@@ -560,6 +576,8 @@ impl MavlinkAdapter {
 
                 output.logs.push(SessionLogEntry {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     timestamp_ms: now_millis(),
                     level: LogLevel::Info,
                     message: format!(
@@ -571,6 +589,8 @@ impl MavlinkAdapter {
             Err(err) => {
                 self.pending_download_progress = Some(RemoteLogDownloadProgress {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     log_id,
                     state: RemoteLogDownloadState::Error,
                     expected_size_bytes: self.download_expected_size,
@@ -582,6 +602,8 @@ impl MavlinkAdapter {
 
                 output.logs.push(SessionLogEntry {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     timestamp_ms: now_millis(),
                     level: LogLevel::Error,
                     message: format!(
@@ -640,6 +662,8 @@ impl MavlinkAdapter {
 
         self.pending_download_progress = Some(RemoteLogDownloadProgress {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             log_id,
             state: final_state.clone(),
             expected_size_bytes: self.download_expected_size,
@@ -651,6 +675,8 @@ impl MavlinkAdapter {
 
         output.logs.push(SessionLogEntry {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             timestamp_ms: now_millis(),
             level: log_level,
             message: match final_state {
@@ -778,6 +804,8 @@ impl ProtocolAdapter for MavlinkAdapter {
 
                 output.decoded_messages.push(DecodedMessage {
                     session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
                     message_key: msg_key,
                     message_name: msg_name.clone(),
                     timestamp_ms: ts,
@@ -799,6 +827,8 @@ impl ProtocolAdapter for MavlinkAdapter {
 
                             output.channel_samples.push(ChannelSample {
                                 session_id: String::new(),
+                                peer_id: None,
+                                peer_addr: None,
                                 timestamp_ms: ts,
                                 channel_key: channel_key.clone(),
                                 value: *value,
@@ -807,6 +837,8 @@ impl ProtocolAdapter for MavlinkAdapter {
                             if self.known_channels.insert(channel_key.clone()) {
                                 output.new_channels.push(ChannelDescriptor {
                                     session_id: String::new(),
+                                    peer_id: None,
+                                    peer_addr: None,
                                     channel_key,
                                     display_name: format!("{}.{}", msg_name, key),
                                     unit: unit.clone(),
@@ -827,6 +859,8 @@ impl ProtocolAdapter for MavlinkAdapter {
         if self.rx_buf.len() > 8192 {
             output.logs.push(SessionLogEntry {
                 session_id: String::new(),
+                peer_id: None,
+                peer_addr: None,
                 timestamp_ms: now_millis(),
                 level: LogLevel::Warn,
                 message: format!(

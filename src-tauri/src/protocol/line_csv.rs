@@ -6,6 +6,7 @@ use crate::session::types::{
 };
 
 const MAX_BUFFERED_BYTES: usize = 65536;
+const RETAINED_OVERFLOW_BYTES: usize = 4096;
 
 /// Parses newline-delimited frames like `pos: 10, 1.012, -1.013\n`.
 ///
@@ -28,6 +29,8 @@ impl LineCsvAdapter {
     fn push_warning(output: &mut ProtocolOutput, timestamp_ms: u64, message: String) {
         output.logs.push(SessionLogEntry {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             timestamp_ms,
             level: LogLevel::Warn,
             message,
@@ -45,6 +48,8 @@ impl LineCsvAdapter {
     ) {
         output.channel_samples.push(ChannelSample {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             timestamp_ms,
             channel_key: channel_key.clone(),
             value,
@@ -53,6 +58,8 @@ impl LineCsvAdapter {
         if self.known_channels.insert(channel_key.clone()) {
             output.new_channels.push(ChannelDescriptor {
                 session_id: String::new(),
+                peer_id: None,
+                peer_addr: None,
                 channel_key: channel_key.clone(),
                 display_name: channel_key.clone(),
                 unit: unit.map(str::to_string),
@@ -157,6 +164,8 @@ impl LineCsvAdapter {
 
         output.decoded_messages.push(DecodedMessage {
             session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
             message_key: message_name.to_string(),
             message_name: message_name.to_string(),
             timestamp_ms,
@@ -185,12 +194,17 @@ impl ProtocolAdapter for LineCsvAdapter {
         }
 
         if self.buf.len() > MAX_BUFFERED_BYTES {
-            self.buf.clear();
+            let dropped = self.buf.len().saturating_sub(RETAINED_OVERFLOW_BYTES);
+            self.buf.drain(..dropped);
             Self::push_warning(
                 &mut output,
                 timestamp_ms,
-                "Line CSV parser buffer exceeded 65536 bytes without a newline; discarding buffered data"
-                    .into(),
+                format!(
+                    "Line CSV parser buffer exceeded {} bytes without a newline; discarded oldest {} bytes and retained latest {} bytes",
+                    MAX_BUFFERED_BYTES,
+                    dropped,
+                    self.buf.len()
+                ),
             );
         }
 
@@ -239,6 +253,65 @@ mod tests {
             .channel_samples
             .iter()
             .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
+    }
+
+    #[test]
+    fn keeps_frame_across_many_incomplete_chunks() {
+        let mut adapter = LineCsvAdapter::new();
+
+        let output1 = adapter.on_rx(b"pos", 100);
+        let output2 = adapter.on_rx(b": 10", 101);
+        let output3 = adapter.on_rx(b", 1.", 102);
+        let output4 = adapter.on_rx(b"5\n", 103);
+
+        assert!(output1.decoded_messages.is_empty());
+        assert!(output2.decoded_messages.is_empty());
+        assert!(output3.decoded_messages.is_empty());
+        assert_eq!(output4.decoded_messages.len(), 1);
+        assert!(output4
+            .channel_samples
+            .iter()
+            .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
+    }
+
+    #[test]
+    fn continues_after_malformed_complete_line() {
+        let mut adapter = LineCsvAdapter::new();
+
+        let output = adapter.on_rx(b"broken\npos: 10, 1.5\n", 100);
+
+        assert_eq!(output.decoded_messages.len(), 1);
+        assert!(output
+            .logs
+            .iter()
+            .any(|log| log.message.contains("missing ':'")));
+        assert!(output
+            .channel_samples
+            .iter()
+            .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
+    }
+
+    #[test]
+    fn retains_recent_bytes_after_unbounded_partial_frame() {
+        let mut adapter = LineCsvAdapter::new();
+
+        let long_prefix = vec![b'x'; MAX_BUFFERED_BYTES + 128];
+        let output1 = adapter.on_rx(&long_prefix, 100);
+        let output2 = adapter.on_rx(b"\npos: 10, 1\n", 101);
+
+        assert!(output1
+            .logs
+            .iter()
+            .any(|log| log.message.contains("retained latest")));
+        assert_eq!(output2.decoded_messages.len(), 1);
+        assert!(output2
+            .logs
+            .iter()
+            .any(|log| log.message.contains("missing ':'")));
+        assert!(output2
+            .channel_samples
+            .iter()
+            .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.0));
     }
 
     #[test]
