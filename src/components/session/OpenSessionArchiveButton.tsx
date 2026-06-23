@@ -16,12 +16,12 @@ export default function OpenSessionArchiveButton() {
       appendAppLog({
         level: 'info',
         scope: `session:${result.sessionId}`,
-        message: `Opened session archive: ${result.name}`,
+        message: `Opened UGS: ${result.name}`,
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      console.error('Failed to open session archive:', e);
-      setWorkspaceError(`Failed to open session archive: ${msg}`);
+      console.error('Failed to open UGS:', e);
+      setWorkspaceError(`Failed to open UGS: ${msg}`);
     }
   };
 
@@ -30,10 +30,10 @@ export default function OpenSessionArchiveButton() {
       type="button"
       onClick={handleOpen}
       className="flex h-9 w-full items-center gap-2 rounded-md border border-slate-800 px-3 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-900 hover:text-cyan-300"
-      title="Open saved .ugcssession archive"
+      title="Open saved .ugs session"
     >
       <Archive size={14} />
-      Open Archive
+      Open UGS
     </button>
   );
 }

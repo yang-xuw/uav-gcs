@@ -26,7 +26,7 @@ import {
 
 const ARCHIVE_FORMAT = 'uav-gcs.session-archive';
 const ARCHIVE_VERSION = 1;
-const ARCHIVE_EXTENSION = '.ugcssession';
+const ARCHIVE_EXTENSION = '.ugs';
 
 export interface SessionArchiveV1 {
   format: typeof ARCHIVE_FORMAT;
@@ -94,7 +94,7 @@ async function defaultArchiveDocumentPath(sessionName: string): Promise<string> 
 }
 
 function ensureArchiveExtension(path: string): string {
-  return path.toLowerCase().endsWith(ARCHIVE_EXTENSION)
+  return isSessionArchivePath(path)
     ? path
     : `${path}${ARCHIVE_EXTENSION}`;
 }
@@ -163,7 +163,7 @@ function rewriteChannelSamples(
 function archiveSessionName(archive: SessionArchiveV1, path: string): string {
   const originalName = archive.session.config.name?.trim();
   if (originalName) return `${originalName} Archive`;
-  return basename(path).replace(/\.ugcssession$/i, '') || 'Session Archive';
+  return basename(path).replace(/\.ugs$/i, '') || 'Session Archive';
 }
 
 export function isSessionArchivePath(path: string): boolean {
@@ -229,12 +229,12 @@ export async function saveSessionArchiveForSession(
   }
 
   const selected = await saveFileDialog({
-    title: 'Save Session Archive',
+    title: 'Save UGS',
     defaultPath: await defaultArchiveDocumentPath(config.name),
     filters: [
       {
-        name: 'UAV GCS Session Archive',
-        extensions: ['ugcssession'],
+        name: 'UAV GCS Session',
+        extensions: ['ugs'],
       },
     ],
   });
@@ -256,11 +256,11 @@ export interface OpenSessionArchiveResult {
 
 export async function openSessionArchiveFromFile(): Promise<OpenSessionArchiveResult | null> {
   const selected = await openFileDialog({
-    title: 'Open Session Archive',
+    title: 'Open UGS',
     filters: [
       {
-        name: 'UAV GCS Session Archive',
-        extensions: ['ugcssession'],
+        name: 'UAV GCS Session',
+        extensions: ['ugs'],
       },
     ],
     multiple: false,

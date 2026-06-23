@@ -39,7 +39,7 @@ function GroundStationApp() {
         <div className="flex items-center gap-3 text-violet-400 font-bold text-xl tracking-widest">
           <Layers size={28} />
           <span>
-            WEB GCS{' '}
+            UAV GCS{' '}
             <button
               type="button"
               onClick={() => setShowAppLogPanel((open) => !open)}

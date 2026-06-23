@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "UAV Web GCS",
+        "title": "UAV GCS",
         "width": 1400,
         "height": 900,
         "resizable": true,
