@@ -8,6 +8,7 @@ use serde::Serialize;
 use serialport::{SerialPortInfo as SerialPortInfoRaw, SerialPortType};
 use session::manager::SessionManager;
 use session::types::{ProtocolCommandRequest, SessionConfig};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -17,6 +18,13 @@ use tauri::{AppHandle, Emitter, State};
 struct SerialPortInfo {
     name: String,
     port_type: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveSessionArchiveResult {
+    path: String,
+    bytes_written: u64,
 }
 
 #[tauri::command]
@@ -71,9 +79,7 @@ fn serial_port_label(port: &SerialPortInfoRaw) -> String {
 // --- Generic session commands ---
 
 #[tauri::command]
-fn list_parsers(
-    session_mgr: State<'_, SessionManager>,
-) -> Vec<session::types::ParserDescriptor> {
+fn list_parsers(session_mgr: State<'_, SessionManager>) -> Vec<session::types::ParserDescriptor> {
     session_mgr.list_parsers()
 }
 
@@ -174,6 +180,46 @@ fn send_session_protocol_command(
     session_mgr.send_session_protocol_command(request)
 }
 
+#[tauri::command]
+fn save_session_archive(
+    path: String,
+    archive_json: String,
+) -> Result<SaveSessionArchiveResult, String> {
+    if path.trim().is_empty() {
+        return Err("Archive path is empty".into());
+    }
+    if archive_json.trim().is_empty() {
+        return Err("Archive payload is empty".into());
+    }
+
+    serde_json::from_str::<serde_json::Value>(&archive_json)
+        .map_err(|e| format!("Archive payload is not valid JSON: {}", e))?;
+
+    let path_buf = PathBuf::from(&path);
+    if let Some(parent) = path_buf.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            return Err(format!(
+                "Archive directory does not exist: {}",
+                parent.display()
+            ));
+        }
+    }
+
+    let mut file = std::fs::File::create(&path_buf)
+        .map_err(|e| format!("Failed to create archive {}: {}", path_buf.display(), e))?;
+    file.write_all(archive_json.as_bytes())
+        .map_err(|e| format!("Failed to write archive {}: {}", path_buf.display(), e))?;
+    file.write_all(b"\n")
+        .map_err(|e| format!("Failed to finalize archive {}: {}", path_buf.display(), e))?;
+    file.flush()
+        .map_err(|e| format!("Failed to flush archive {}: {}", path_buf.display(), e))?;
+
+    Ok(SaveSessionArchiveResult {
+        path,
+        bytes_written: (archive_json.len() + 1) as u64,
+    })
+}
+
 // --- Bootloader state and commands ---
 
 pub struct BootloaderState {
@@ -235,13 +281,8 @@ fn flash_bootloader_firmware(
     let handle = app_handle.clone();
 
     std::thread::spawn(move || {
-        let result = bootloader::flash_firmware(
-            &port_name,
-            &path,
-            &handle,
-            &cancel,
-            Default::default(),
-        );
+        let result =
+            bootloader::flash_firmware(&port_name, &path, &handle, &cancel, Default::default());
 
         if let Err(e) = result {
             let msg = match &e {
@@ -303,6 +344,7 @@ pub fn run() {
             start_session_repeat_send,
             stop_session_repeat_send,
             send_session_protocol_command,
+            save_session_archive,
             // Bootloader
             start_bootloader_detection,
             stop_bootloader_detection,

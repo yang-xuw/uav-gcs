@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Users } from 'lucide-react';
+import { ChevronDown, Save, Users } from 'lucide-react';
 import { EMPTY_SESSION_PEERS, useSessionStore } from '../../store/useSessionStore';
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
+import { saveSessionArchiveForSession } from '../../services/SessionArchive';
+import { appendAppLog } from '../../store/useAppLogStore';
 import type { SessionPeerInfo, TransportConfig } from '../../services/SessionBridge';
 
 interface Props {
@@ -175,6 +177,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
+  const [savingArchive, setSavingArchive] = useState(false);
 
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
@@ -204,6 +207,28 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       console.error('Disconnect failed:', e);
       setSessionStatusLocally(sessionId, 'error');
       setWorkspaceError(`Disconnect failed: ${msg}`);
+    }
+  };
+
+  const handleSaveArchive = async () => {
+    if (savingArchive) return;
+    setWorkspaceError(null);
+    setSavingArchive(true);
+    try {
+      const result = await saveSessionArchiveForSession(sessionId);
+      if (result) {
+        appendAppLog({
+          level: 'info',
+          scope: `session:${sessionId}`,
+          message: `Saved session archive: ${result.path}`,
+        });
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error('Save session archive failed:', e);
+      setWorkspaceError(`Save session archive failed: ${msg}`);
+    } finally {
+      setSavingArchive(false);
     }
   };
 
@@ -273,6 +298,17 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       {transportUsesPeers(config.transport) && (
         <PeerSelector sessionId={sessionId} transport={config.transport} />
       )}
+
+      <button
+        type="button"
+        onClick={handleSaveArchive}
+        disabled={savingArchive}
+        title="Save session archive"
+        className="inline-flex items-center gap-1 px-2 py-1 text-[10px] text-slate-500 transition-colors hover:text-cyan-300 disabled:text-slate-700"
+      >
+        <Save size={12} />
+        <span>{savingArchive ? 'Saving...' : 'Save'}</span>
+      </button>
 
       {/* Edit */}
       {onEdit && (

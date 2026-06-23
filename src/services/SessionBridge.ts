@@ -197,6 +197,11 @@ export interface SessionPeerSnapshotEvent {
   peers: SessionPeerInfo[];
 }
 
+export interface SaveSessionArchiveResult {
+  path: string;
+  bytesWritten: number;
+}
+
 // ---------------------------------------------------------------------------
 // Serial port discovery
 // ---------------------------------------------------------------------------
@@ -272,6 +277,13 @@ export function stopSessionRepeatSend(sessionId: string, runId: number): Promise
 
 export function sendSessionProtocolCommand(request: ProtocolCommandRequest): Promise<void> {
   return invoke('send_session_protocol_command', { request });
+}
+
+export function saveSessionArchive(
+  path: string,
+  archiveJson: string,
+): Promise<SaveSessionArchiveResult> {
+  return invoke('save_session_archive', { path, archiveJson });
 }
 
 // ---------------------------------------------------------------------------
