@@ -793,7 +793,16 @@ impl SessionWorker {
     ) {
         match peer {
             Some(peer) => {
-                self.note_peer_rx(peer, data.len(), timestamp_ms);
+                let is_new_peer = self.note_peer_rx(peer, data.len(), timestamp_ms);
+                if is_new_peer {
+                    self.emit_log_for_peer(
+                        LogLevel::Info,
+                        format!("Peer observed: {} ({})", peer.id, peer.addr),
+                        Some(peer),
+                    );
+                    self.emit_peer_snapshot(true);
+                }
+
                 if !self.peer_parsers.contains_key(&peer.id) {
                     match self.create_peer_parser(&peer.id) {
                         Ok(parser) => {
@@ -815,7 +824,9 @@ impl SessionWorker {
                 };
                 let output = parser.on_rx(data, timestamp_ms);
                 self.emit_protocol_output_for_peer(output, Some(peer));
-                self.emit_peer_snapshot(false);
+                if !is_new_peer {
+                    self.emit_peer_snapshot(false);
+                }
             }
             None => {
                 let output = self.parser.on_rx(data, timestamp_ms);
@@ -824,7 +835,8 @@ impl SessionWorker {
         }
     }
 
-    fn note_peer_rx(&mut self, peer: &TransportPeer, byte_count: usize, timestamp_ms: u64) {
+    fn note_peer_rx(&mut self, peer: &TransportPeer, byte_count: usize, timestamp_ms: u64) -> bool {
+        let is_new_peer = !self.peers.contains_key(&peer.id);
         let state = self
             .peers
             .entry(peer.id.clone())
@@ -832,6 +844,7 @@ impl SessionWorker {
         state.connected = true;
         state.rx_bytes = state.rx_bytes.saturating_add(byte_count as u64);
         state.last_rx_ms = Some(timestamp_ms);
+        is_new_peer
     }
 
     fn note_peer_tx(&mut self, peer: &TransportPeer, byte_count: usize, timestamp_ms: u64) {
