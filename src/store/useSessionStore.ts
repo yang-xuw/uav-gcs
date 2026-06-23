@@ -73,6 +73,18 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
   return next;
 }
 
+function decodedMessageCountDelta(message: DecodedMessage): number {
+  const hlogRecordCount = message.meta?.hlogRecordCount;
+  if (
+    message.messageKey.endsWith('hlog.flight_sample')
+    && typeof hlogRecordCount === 'number'
+    && Number.isFinite(hlogRecordCount)
+  ) {
+    return Math.max(1, Math.trunc(hlogRecordCount));
+  }
+  return 1;
+}
+
 // Stable empty references for Zustand selectors. Returning freshly allocated
 // objects/arrays from selectors causes rerender loops with React 19 +
 // Zustand 5.
@@ -578,6 +590,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         const groups = { ...(next[sid] ?? {}) };
         const now = msg.timestampMs;
         const cutoff = now - RATE_WINDOW_MS;
+        const countDelta = decodedMessageCountDelta(msg);
 
         const existing = groups[msg.messageKey];
         if (existing) {
@@ -587,7 +600,7 @@ export const useSessionStore = create<SessionState>((set) => ({
           const trimmed = pruned.slice(-MAX_RATE_TIMESTAMPS_PER_GROUP);
           groups[msg.messageKey] = {
             ...existing,
-            count: existing.count + 1,
+            count: existing.count + countDelta,
             lastMessage: msg,
             lastSeenMs: now,
             recentTimestamps: trimmed,
@@ -596,7 +609,7 @@ export const useSessionStore = create<SessionState>((set) => ({
           groups[msg.messageKey] = {
             messageKey: msg.messageKey,
             messageName: msg.messageName,
-            count: 1,
+            count: countDelta,
             lastMessage: msg,
             lastSeenMs: now,
             recentTimestamps: [now],

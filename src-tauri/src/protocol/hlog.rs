@@ -4,6 +4,7 @@ use crate::protocol::{
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
 };
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // HLOG protocol adapter — parses .hlog binary log files
@@ -14,11 +15,19 @@ const HLOG_MAGIC: &[u8; 4] = b"HLOG";
 const HEADER_SIZE: usize = 32;
 const RECORD_HEADER_SIZE: usize = 8;
 const FLIGHT_SAMPLE_PAYLOAD_SIZE: usize = 312;
+const FLIGHT_SAMPLE_FIELD_COUNT: usize = 84;
+const MAX_HLOG_SAMPLES_PER_CHANNEL: usize = 5000;
 
 /// Maximum number of records to parse per `on_rx` call.
 /// Limits the size of each ProtocolOutput batch so that Tauri event JSON
 /// serialisation stays within a reasonable memory ceiling.
 const MAX_RECORDS_PER_ON_RX: usize = 400;
+
+#[derive(Debug, Clone, Copy)]
+struct HlogSamplePoint {
+    timestamp_ms: u64,
+    value: f64,
+}
 
 /// Flight-sample field layout: each entry is (name, kind) where kind is
 /// "float3", "float4", "float16", or "uint8". Parsed in declaration order.
@@ -101,7 +110,15 @@ pub struct HlogAdapter {
     /// Accumulated unparsed bytes.
     buf: Vec<u8>,
     /// Known channel keys (for dedup).
-    known_channels: std::collections::HashSet<String>,
+    known_channels: HashSet<String>,
+    /// Retained plot samples, decimated as large files are parsed.
+    sample_buffers: HashMap<String, Vec<HlogSamplePoint>>,
+    /// Current record stride for retained plot samples.
+    sample_stride: u64,
+    /// Number of flight sample records seen.
+    flight_samples_seen: u64,
+    /// Latest flight sample decoded message, emitted at EOF.
+    latest_flight_sample: Option<DecodedMessage>,
     /// True once we've emitted the schema channel descriptor.
     schema_emitted: bool,
     /// Completeness tracking: becomes Partial on first truncation.
@@ -115,7 +132,11 @@ impl HlogAdapter {
         Self {
             state: HlogState::ReadingHeader,
             buf: Vec::with_capacity(65536),
-            known_channels: std::collections::HashSet::new(),
+            known_channels: HashSet::new(),
+            sample_buffers: HashMap::new(),
+            sample_stride: 1,
+            flight_samples_seen: 0,
+            latest_flight_sample: None,
             schema_emitted: false,
             completeness: InputCompleteness::Complete,
             records_parsed: 0,
@@ -227,8 +248,10 @@ impl HlogAdapter {
                         new_offset,
                     ));
                 }
-                // Copy payload to avoid borrowing self.buf while calling &mut self.
-                let payload_copy = self.buf[payload_start..payload_end].to_vec();
+                // Copy payload to a fixed stack buffer to avoid borrowing
+                // self.buf while calling &mut self and avoid per-record heap allocation.
+                let mut payload_copy = [0u8; FLIGHT_SAMPLE_PAYLOAD_SIZE];
+                payload_copy.copy_from_slice(&self.buf[payload_start..payload_end]);
                 match self.parse_flight_sample(&payload_copy, time_ms) {
                     Ok(output) => {
                         self.records_parsed += 1;
@@ -266,6 +289,99 @@ impl HlogAdapter {
         }
     }
 
+    fn record_numeric_field(
+        &mut self,
+        fields: &mut Vec<DecodedField>,
+        new_channels: &mut Vec<ChannelDescriptor>,
+        key: String,
+        value: f64,
+        timestamp_ms: u64,
+        retain_sample: bool,
+    ) {
+        fields.push(DecodedField::Number {
+            key: key.clone(),
+            value,
+            unit: None,
+        });
+
+        if self.known_channels.insert(key.clone()) {
+            let message_name = source_message_name(&key).to_string();
+            new_channels.push(ChannelDescriptor {
+                session_id: String::new(),
+                peer_id: None,
+                peer_addr: None,
+                channel_key: key.clone(),
+                display_name: key.clone(),
+                unit: None,
+                source_message_name: Some(message_name),
+                source_field_key: Some(key.clone()),
+                tags: None,
+            });
+        }
+
+        if retain_sample {
+            self.sample_buffers
+                .entry(key)
+                .or_default()
+                .push(HlogSamplePoint {
+                    timestamp_ms,
+                    value,
+                });
+        }
+    }
+
+    fn thin_sample_buffers(&mut self) {
+        let over_limit = self
+            .sample_buffers
+            .values()
+            .any(|samples| samples.len() > MAX_HLOG_SAMPLES_PER_CHANNEL);
+        if !over_limit {
+            return;
+        }
+
+        self.sample_stride = self.sample_stride.saturating_mul(2).max(2);
+        for samples in self.sample_buffers.values_mut() {
+            let mut index = 0usize;
+            samples.retain(|_| {
+                let keep = index % 2 == 0;
+                index += 1;
+                keep
+            });
+        }
+    }
+
+    fn retained_samples_per_channel(&self) -> usize {
+        self.sample_buffers
+            .values()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn build_retained_sample_output(&self) -> Vec<ChannelSample> {
+        let total_len = self
+            .sample_buffers
+            .values()
+            .map(Vec::len)
+            .sum::<usize>();
+        let mut samples = Vec::with_capacity(total_len);
+
+        for (channel_key, points) in &self.sample_buffers {
+            for point in points {
+                samples.push(ChannelSample {
+                    session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
+                    timestamp_ms: point.timestamp_ms,
+                    channel_key: channel_key.clone(),
+                    value: point.value,
+                });
+            }
+        }
+
+        samples
+    }
+
     /// Parse a 312-byte flight_sample payload.
     fn parse_flight_sample(
         &mut self,
@@ -274,7 +390,11 @@ impl HlogAdapter {
     ) -> Result<ProtocolOutput, String> {
         debug_assert_eq!(payload.len(), FLIGHT_SAMPLE_PAYLOAD_SIZE);
 
-        let mut fields: Vec<DecodedField> = Vec::new();
+        let timestamp_ms = time_ms as u64;
+        let sample_index = self.flight_samples_seen;
+        let retain_sample = sample_index % self.sample_stride == 0;
+        let mut fields: Vec<DecodedField> = Vec::with_capacity(FLIGHT_SAMPLE_FIELD_COUNT);
+        let mut new_channels = Vec::new();
         let mut pos: usize = 0;
 
         for (name, kind) in FLIGHT_SAMPLE_LAYOUT {
@@ -282,33 +402,42 @@ impl HlogAdapter {
                 "float3" => {
                     for i in 0..3 {
                         let val = read_f32_le(payload, pos)?;
-                        fields.push(DecodedField::Number {
-                            key: indexed_field_key(name, i),
-                            value: val as f64,
-                            unit: None,
-                        });
+                        self.record_numeric_field(
+                            &mut fields,
+                            &mut new_channels,
+                            indexed_field_key(name, i),
+                            val as f64,
+                            timestamp_ms,
+                            retain_sample,
+                        );
                         pos += 4;
                     }
                 }
                 "float4" => {
                     for i in 0..4 {
                         let val = read_f32_le(payload, pos)?;
-                        fields.push(DecodedField::Number {
-                            key: indexed_field_key(name, i),
-                            value: val as f64,
-                            unit: None,
-                        });
+                        self.record_numeric_field(
+                            &mut fields,
+                            &mut new_channels,
+                            indexed_field_key(name, i),
+                            val as f64,
+                            timestamp_ms,
+                            retain_sample,
+                        );
                         pos += 4;
                     }
                 }
                 "float16" => {
                     for i in 0..16 {
                         let val = read_f32_le(payload, pos)?;
-                        fields.push(DecodedField::Number {
-                            key: indexed_field_key(name, i),
-                            value: val as f64,
-                            unit: None,
-                        });
+                        self.record_numeric_field(
+                            &mut fields,
+                            &mut new_channels,
+                            indexed_field_key(name, i),
+                            val as f64,
+                            timestamp_ms,
+                            retain_sample,
+                        );
                         pos += 4;
                     }
                 }
@@ -317,61 +446,33 @@ impl HlogAdapter {
                         return Err(format!("Unexpected end of payload at field {}", name));
                     }
                     let val = payload[pos];
-                    fields.push(DecodedField::Number {
-                        key: name.to_string(),
-                        value: val as f64,
-                        unit: None,
-                    });
-                    // Also emit boolean helpers for boolean-like fields.
+                    self.record_numeric_field(
+                        &mut fields,
+                        &mut new_channels,
+                        name.to_string(),
+                        val as f64,
+                        timestamp_ms,
+                        retain_sample,
+                    );
                     pos += 1;
                 }
                 _ => unreachable!(),
             }
         }
 
-        // Build decoded message.
-        let decoded = DecodedMessage {
+        self.flight_samples_seen += 1;
+        self.latest_flight_sample = Some(DecodedMessage {
             session_id: String::new(),
             peer_id: None,
             peer_addr: None,
             message_key: "hlog.flight_sample".into(),
             message_name: "hlog.flight_sample".into(),
-            timestamp_ms: time_ms as u64,
+            timestamp_ms,
             fields,
             meta: None,
-        };
-
-        // Build channel samples and descriptors.
-        let mut channel_samples = Vec::new();
-        let mut new_channels = Vec::new();
-
-        for field in &decoded.fields {
-            if let DecodedField::Number { key, value, .. } = field {
-                let channel_key = key.clone();
-                channel_samples.push(ChannelSample {
-                    session_id: String::new(),
-                    peer_id: None,
-                    peer_addr: None,
-                    timestamp_ms: time_ms as u64,
-                    channel_key: channel_key.clone(),
-                    value: *value,
-                });
-
-                if self.known_channels.insert(channel_key.clone()) {
-                    let message_name = source_message_name(key).to_string();
-                    new_channels.push(ChannelDescriptor {
-                        session_id: String::new(),
-                        peer_id: None,
-                        peer_addr: None,
-                        channel_key,
-                        display_name: key.clone(),
-                        unit: None,
-                        source_message_name: Some(message_name),
-                        source_field_key: Some(key.clone()),
-                        tags: None,
-                    });
-                }
-            }
+        });
+        if retain_sample {
+            self.thin_sample_buffers();
         }
 
         // Emit schema channel descriptor once (so plot can discover channels).
@@ -382,9 +483,9 @@ impl HlogAdapter {
         }
 
         Ok(ProtocolOutput {
-            decoded_messages: vec![decoded],
+            decoded_messages: vec![],
             new_channels,
-            channel_samples,
+            channel_samples: vec![],
             logs: vec![],
             ..ProtocolOutput::new()
         })
@@ -500,51 +601,58 @@ impl ProtocolAdapter for HlogAdapter {
                 }
             }
             HlogState::Records => {
+                let mut final_output = ProtocolOutput::new();
+                if let Some(mut latest) = self.latest_flight_sample.clone() {
+                    latest.meta = Some(serde_json::json!({
+                        "hlogRecordCount": self.flight_samples_seen,
+                        "sampleStride": self.sample_stride,
+                        "samplesPerChannel": self.retained_samples_per_channel(),
+                    }));
+                    final_output.decoded_messages.push(latest);
+                }
+                final_output.channel_samples = self.build_retained_sample_output();
+
                 // Check for leftover partial record data.
                 let remaining = self.buf.len();
                 if remaining >= RECORD_HEADER_SIZE {
                     // There's at least a partial record header at the end.
                     // This counts as partial.
+                    final_output.logs.push(SessionLogEntry {
+                        session_id: String::new(),
+                        peer_id: None,
+                        peer_addr: None,
+                        timestamp_ms: 0,
+                        level: LogLevel::Warn,
+                        message: format!(
+                            "HLOG file truncated: {} bytes of partial record data at end",
+                            remaining
+                        ),
+                    });
                     Ok(InputCloseOutput {
-                        output: ProtocolOutput {
-                            logs: vec![SessionLogEntry {
-                                session_id: String::new(),
-                                peer_id: None,
-                                peer_addr: None,
-                                timestamp_ms: 0,
-                                level: LogLevel::Warn,
-                                message: format!(
-                                    "HLOG file truncated: {} bytes of partial record data at end",
-                                    remaining
-                                ),
-                            }],
-                            ..ProtocolOutput::new()
-                        },
+                        output: final_output,
                         completeness: InputCompleteness::Partial,
                     })
                 } else if remaining > 0 {
                     // Fewer than 8 trailing bytes — record header not complete.
+                    final_output.logs.push(SessionLogEntry {
+                        session_id: String::new(),
+                        peer_id: None,
+                        peer_addr: None,
+                        timestamp_ms: 0,
+                        level: LogLevel::Warn,
+                        message: format!(
+                            "HLOG file truncated: {} trailing bytes (incomplete record header)",
+                            remaining
+                        ),
+                    });
                     Ok(InputCloseOutput {
-                        output: ProtocolOutput {
-                            logs: vec![SessionLogEntry {
-                                session_id: String::new(),
-                                peer_id: None,
-                                peer_addr: None,
-                                timestamp_ms: 0,
-                                level: LogLevel::Warn,
-                                message: format!(
-                                    "HLOG file truncated: {} trailing bytes (incomplete record header)",
-                                    remaining
-                                ),
-                            }],
-                            ..ProtocolOutput::new()
-                        },
+                        output: final_output,
                         completeness: InputCompleteness::Partial,
                     })
                 } else {
                     // Clean EOF.
                     Ok(InputCloseOutput {
-                        output: ProtocolOutput::new(),
+                        output: final_output,
                         completeness: self.completeness,
                     })
                 }
@@ -588,6 +696,15 @@ mod tests {
         rec.extend_from_slice(&(text.len() as u16).to_le_bytes()); // length
         rec.extend_from_slice(&time_ms.to_le_bytes());
         rec.extend_from_slice(text.as_bytes());
+        rec
+    }
+
+    fn make_flight_sample_record(time_ms: u32, payload: &[u8]) -> Vec<u8> {
+        let mut rec = vec![];
+        rec.extend_from_slice(&10u16.to_le_bytes());
+        rec.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        rec.extend_from_slice(&time_ms.to_le_bytes());
+        rec.extend_from_slice(payload);
         rec
     }
 
@@ -645,7 +762,9 @@ mod tests {
         data.extend_from_slice(&rec);
 
         let output = adapter.on_rx(&data, 0);
-        let samples: Vec<_> = output
+        let close = adapter.on_input_closed().unwrap();
+        let samples: Vec<_> = close
+            .output
             .decoded_messages
             .iter()
             .filter(|m| m.message_key == "hlog.flight_sample")
@@ -667,6 +786,11 @@ mod tests {
 
         // Check channels emitted.
         assert!(output
+            .new_channels
+            .iter()
+            .any(|s| s.channel_key == "desired_pos.1"));
+        assert!(close
+            .output
             .channel_samples
             .iter()
             .any(|s| s.channel_key == "desired_pos.1"));
@@ -732,7 +856,9 @@ mod tests {
         assert!(output2.decoded_messages.is_empty());
 
         let output3 = adapter.on_rx(&data[40..], 0);
-        let samples: Vec<_> = output3
+        let close = adapter.on_input_closed().unwrap();
+        let samples: Vec<_> = close
+            .output
             .decoded_messages
             .iter()
             .filter(|m| m.message_key == "hlog.flight_sample")
@@ -740,6 +866,11 @@ mod tests {
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].timestamp_ms, 250);
         assert!(output3
+            .new_channels
+            .iter()
+            .any(|s| s.channel_key == "desired_pos.1"));
+        assert!(close
+            .output
             .channel_samples
             .iter()
             .any(|s| s.channel_key == "desired_pos.1"));
@@ -809,11 +940,45 @@ mod tests {
 
         data.extend_from_slice(&rec);
         let output = adapter.on_rx(&data, 0);
+        let close = adapter.on_input_closed().unwrap();
 
         // All float fields + uint8 fields should produce channels.
         // 16*3 float[3] + 3*4 float[4] + 16 float[16] + 8 uint8
         // = 48 + 12 + 16 + 8 = 84 channels
         assert_eq!(output.new_channels.len(), 84);
-        assert_eq!(output.channel_samples.len(), 84);
+        assert_eq!(close.output.channel_samples.len(), 84);
+    }
+
+    #[test]
+    fn large_hlog_samples_are_decimated() {
+        let mut adapter = HlogAdapter::new();
+        let mut data = make_valid_header();
+        let mut payload = vec![0u8; 312];
+
+        for time_ms in 0..(MAX_HLOG_SAMPLES_PER_CHANNEL as u32 + 3) {
+            payload[0..4].copy_from_slice(&(time_ms as f32).to_le_bytes());
+            data.extend_from_slice(&make_flight_sample_record(time_ms, &payload));
+        }
+
+        let mut new_channel_count = 0;
+        for chunk in data.chunks(65536) {
+            let output = adapter.on_rx(chunk, 0);
+            new_channel_count += output.new_channels.len();
+        }
+
+        assert_eq!(new_channel_count, 84);
+        assert!(adapter.sample_stride > 1);
+
+        let close = adapter.on_input_closed().unwrap();
+        let desired_pos_samples = close
+            .output
+            .channel_samples
+            .iter()
+            .filter(|sample| sample.channel_key == "desired_pos.1")
+            .collect::<Vec<_>>();
+
+        assert!(desired_pos_samples.len() <= MAX_HLOG_SAMPLES_PER_CHANNEL);
+        assert!(desired_pos_samples.len() > MAX_HLOG_SAMPLES_PER_CHANNEL / 2);
+        assert_eq!(desired_pos_samples.first().map(|sample| sample.timestamp_ms), Some(0));
     }
 }
