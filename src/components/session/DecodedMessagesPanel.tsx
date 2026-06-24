@@ -8,6 +8,7 @@ import {
   type DecodedMessageGroup,
 } from '../../store/useSessionStore';
 import DecodedMessageDetail from './DecodedMessageDetail';
+import MavlinkDecodedPanel from './mavlink/MavlinkDecodedPanel';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -41,6 +42,16 @@ function computeRate(timestamps: number[], now: number): number {
 // ---------------------------------------------------------------------------
 
 export default function DecodedMessagesPanel({ sessionId }: Props) {
+  const parserId = useSessionStore((s) => s.sessionsById[sessionId]?.parser.id ?? null);
+
+  if (parserId === 'mavlink') {
+    return <MavlinkDecodedPanel sessionId={sessionId} />;
+  }
+
+  return <GenericDecodedMessagesPanel sessionId={sessionId} />;
+}
+
+function GenericDecodedMessagesPanel({ sessionId }: Props) {
   const unfilteredGroups = useSessionStore(
     (s) => s.decodedGroupsBySession[sessionId] ?? EMPTY_DECODED_GROUPS,
   );
