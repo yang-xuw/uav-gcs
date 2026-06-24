@@ -45,6 +45,8 @@ export const RATE_WINDOW_MS = 5000;
 export const RATE_DECAY_REFRESH_MS = 250;
 const MAX_RATE_TIMESTAMPS_PER_GROUP = 5000;
 const MAX_DECODED_GROUPS = 500;
+const MAVLINK_SEQUENCE_MODULO = 256;
+const MAVLINK_FORWARD_GAP_LIMIT = 128;
 
 function appendBounded<T>(current: T[], incoming: T[], maxLength: number): T[] {
   const combinedLength = current.length + incoming.length;
@@ -85,11 +87,214 @@ function decodedMessageCountDelta(message: DecodedMessage): number {
   return 1;
 }
 
+function decodedMetaNumber(message: DecodedMessage, key: string): number | null {
+  const value = message.meta?.[key];
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function decodedFieldValue(message: DecodedMessage, key: string): string | number | boolean | null {
+  const field = message.fields.find((item) => item.key === key);
+  if (!field) return null;
+  switch (field.kind) {
+    case 'number':
+      return field.value;
+    case 'string':
+      return field.value;
+    case 'boolean':
+      return field.value;
+    case 'array':
+      return JSON.stringify(field.value);
+    default:
+      return null;
+  }
+}
+
+function decodedFieldString(message: DecodedMessage, key: string): string | null {
+  const value = decodedFieldValue(message, key);
+  if (value == null) return null;
+  return String(value);
+}
+
+function heartbeatArmed(message: DecodedMessage): boolean {
+  const baseMode = decodedFieldValue(message, 'base_mode');
+  if (typeof baseMode === 'number') {
+    return (Math.trunc(baseMode) & 128) !== 0;
+  }
+  if (typeof baseMode === 'string') {
+    return baseMode.includes('MAV_MODE_FLAG_SAFETY_ARMED');
+  }
+  return false;
+}
+
+function heartbeatSummary(message: DecodedMessage): MavlinkHeartbeatSummary | undefined {
+  if (message.messageName.toUpperCase() !== 'HEARTBEAT') return undefined;
+  return {
+    armed: heartbeatArmed(message),
+    vehicleType: decodedFieldString(message, 'mavtype') ?? decodedFieldString(message, 'type'),
+    autopilot: decodedFieldString(message, 'autopilot'),
+    baseMode: decodedFieldString(message, 'base_mode'),
+    customMode: decodedFieldString(message, 'custom_mode'),
+    systemStatus: decodedFieldString(message, 'system_status'),
+    lastSeenMs: message.timestampMs,
+  };
+}
+
+function mavlinkSourceKey(
+  message: DecodedMessage,
+  systemId: number,
+  componentId: number,
+): string {
+  return `${message.peerId ?? 'local'}:${systemId}/${componentId}`;
+}
+
+function mavlinkSequenceDelta(
+  previousSequence: number | null,
+  currentSequence: number,
+): { missingPackets: number; sequenceGap: number; sequenceReset: number } {
+  if (previousSequence == null) {
+    return { missingPackets: 0, sequenceGap: 0, sequenceReset: 0 };
+  }
+
+  const expected = (previousSequence + 1) % MAVLINK_SEQUENCE_MODULO;
+  if (currentSequence === expected) {
+    return { missingPackets: 0, sequenceGap: 0, sequenceReset: 0 };
+  }
+
+  const forwardGap =
+    (currentSequence - expected + MAVLINK_SEQUENCE_MODULO) % MAVLINK_SEQUENCE_MODULO;
+  if (forwardGap > 0 && forwardGap <= MAVLINK_FORWARD_GAP_LIMIT) {
+    return { missingPackets: forwardGap, sequenceGap: 1, sequenceReset: 0 };
+  }
+
+  return { missingPackets: 0, sequenceGap: 0, sequenceReset: 1 };
+}
+
+function summarizeMavlinkSources(
+  sources: Record<string, MavlinkSourceStats>,
+): Omit<MavlinkProtocolStats, 'sources'> {
+  let totalPackets = 0;
+  let totalMissingPackets = 0;
+  let totalSequenceGaps = 0;
+  let totalSequenceResets = 0;
+
+  for (const source of Object.values(sources)) {
+    totalPackets += source.packetCount;
+    totalMissingPackets += source.missingPackets;
+    totalSequenceGaps += source.sequenceGaps;
+    totalSequenceResets += source.sequenceResets;
+  }
+
+  return {
+    totalPackets,
+    totalMissingPackets,
+    totalSequenceGaps,
+    totalSequenceResets,
+  };
+}
+
+function clearMavlinkProtocolStats(
+  current: MavlinkProtocolStats | undefined,
+  peerId: string | null | undefined,
+): MavlinkProtocolStats {
+  if (!peerId || !current) return EMPTY_MAVLINK_PROTOCOL_STATS;
+
+  const sources = Object.fromEntries(
+    Object.entries(current.sources).filter(([, source]) =>
+      !matchesPeerFilter(source.peerId, peerId),
+    ),
+  );
+
+  return {
+    sources,
+    ...summarizeMavlinkSources(sources),
+  };
+}
+
+function updateMavlinkProtocolStats(
+  current: MavlinkProtocolStats,
+  message: DecodedMessage,
+): MavlinkProtocolStats {
+  const systemId = decodedMetaNumber(message, 'systemId');
+  const componentId = decodedMetaNumber(message, 'componentId');
+  const messageId = decodedMetaNumber(message, 'messageId');
+  const packetSequence =
+    decodedMetaNumber(message, 'packetSequence') ?? decodedMetaNumber(message, 'sequence');
+
+  if (
+    systemId == null
+    || componentId == null
+    || packetSequence == null
+    || messageId == null
+  ) {
+    return current;
+  }
+
+  const normalizedSystemId = Math.trunc(systemId);
+  const normalizedComponentId = Math.trunc(componentId);
+  const normalizedSequence =
+    ((Math.trunc(packetSequence) % MAVLINK_SEQUENCE_MODULO) + MAVLINK_SEQUENCE_MODULO)
+    % MAVLINK_SEQUENCE_MODULO;
+  const sourceKey = mavlinkSourceKey(message, normalizedSystemId, normalizedComponentId);
+  const existing = current.sources[sourceKey];
+  const sequenceDelta = mavlinkSequenceDelta(existing?.lastSequence ?? null, normalizedSequence);
+  const cutoff = message.timestampMs - RATE_WINDOW_MS;
+  const recentTimestamps = [
+    ...(existing?.recentTimestamps.filter((timestamp) => timestamp > cutoff) ?? []),
+    message.timestampMs,
+  ].slice(-MAX_RATE_TIMESTAMPS_PER_GROUP);
+  const messageTypeKey = `${Math.trunc(messageId)}:${message.messageName}`;
+  const messageTypeKeys =
+    existing && existing.messageTypeKeys.includes(messageTypeKey)
+      ? existing.messageTypeKeys
+      : [...(existing?.messageTypeKeys ?? []), messageTypeKey].sort();
+  const nextHeartbeat = heartbeatSummary(message) ?? existing?.heartbeat;
+
+  const nextSource: MavlinkSourceStats = {
+    sourceKey,
+    peerId: message.peerId,
+    peerAddr: message.peerAddr,
+    systemId: normalizedSystemId,
+    componentId: normalizedComponentId,
+    packetCount: (existing?.packetCount ?? 0) + 1,
+    messageTypeKeys,
+    lastMessageName: message.messageName,
+    lastMessageId: Math.trunc(messageId),
+    lastSequence: normalizedSequence,
+    missingPackets: (existing?.missingPackets ?? 0) + sequenceDelta.missingPackets,
+    sequenceGaps: (existing?.sequenceGaps ?? 0) + sequenceDelta.sequenceGap,
+    sequenceResets: (existing?.sequenceResets ?? 0) + sequenceDelta.sequenceReset,
+    lastSeenMs: message.timestampMs,
+    recentTimestamps,
+    heartbeat: nextHeartbeat,
+  };
+  const sources = { ...current.sources, [sourceKey]: nextSource };
+
+  return {
+    sources,
+    totalPackets: current.totalPackets + 1,
+    totalMissingPackets: current.totalMissingPackets + sequenceDelta.missingPackets,
+    totalSequenceGaps: current.totalSequenceGaps + sequenceDelta.sequenceGap,
+    totalSequenceResets: current.totalSequenceResets + sequenceDelta.sequenceReset,
+  };
+}
+
 // Stable empty references for Zustand selectors. Returning freshly allocated
 // objects/arrays from selectors causes rerender loops with React 19 +
 // Zustand 5.
 export const EMPTY_RAW_FRAMES: RawFrameEvent[] = [];
 export const EMPTY_DECODED_GROUPS: Record<string, DecodedMessageGroup> = {};
+export const EMPTY_MAVLINK_PROTOCOL_STATS: MavlinkProtocolStats = {
+  sources: {},
+  totalPackets: 0,
+  totalMissingPackets: 0,
+  totalSequenceGaps: 0,
+  totalSequenceResets: 0,
+};
 export const EMPTY_CHANNEL_DESCRIPTORS: ChannelDescriptor[] = [];
 export const EMPTY_CHANNEL_SAMPLES: Record<string, ChannelSample[]> = {};
 export const EMPTY_LOGS: SessionLogEntry[] = [];
@@ -162,6 +367,43 @@ export interface DecodedMessageGroup {
   recentTimestamps: number[];
 }
 
+export interface MavlinkHeartbeatSummary {
+  armed: boolean;
+  vehicleType?: string | null;
+  autopilot?: string | null;
+  baseMode?: string | null;
+  customMode?: string | null;
+  systemStatus?: string | null;
+  lastSeenMs: number;
+}
+
+export interface MavlinkSourceStats {
+  sourceKey: string;
+  peerId?: string;
+  peerAddr?: string;
+  systemId: number;
+  componentId: number;
+  packetCount: number;
+  messageTypeKeys: string[];
+  lastMessageName: string;
+  lastMessageId: number;
+  lastSequence: number | null;
+  missingPackets: number;
+  sequenceGaps: number;
+  sequenceResets: number;
+  lastSeenMs: number;
+  recentTimestamps: number[];
+  heartbeat?: MavlinkHeartbeatSummary;
+}
+
+export interface MavlinkProtocolStats {
+  sources: Record<string, MavlinkSourceStats>;
+  totalPackets: number;
+  totalMissingPackets: number;
+  totalSequenceGaps: number;
+  totalSequenceResets: number;
+}
+
 // ---------------------------------------------------------------------------
 // Session store state
 // ---------------------------------------------------------------------------
@@ -181,6 +423,7 @@ interface SessionState {
   // Data buffers
   rawFramesBySession: Record<string, RawFrameEvent[]>;
   decodedGroupsBySession: Record<string, Record<string, DecodedMessageGroup>>;
+  mavlinkProtocolStatsBySession: Record<string, MavlinkProtocolStats>;
   channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
   channelSamplesBySession: Record<string, Record<string, ChannelSample[]>>;
   channelSampleLimitBySession: Record<string, number>;
@@ -422,6 +665,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   sessionStatusById: {},
   rawFramesBySession: {},
   decodedGroupsBySession: {},
+  mavlinkProtocolStatsBySession: {},
   channelDescriptorsBySession: {},
   channelSamplesBySession: {},
   channelSampleLimitBySession: {},
@@ -471,6 +715,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         remoteLogDownloadBySession: withoutKey(s.remoteLogDownloadBySession, sessionId),
         rawFramesBySession: withoutKey(s.rawFramesBySession, sessionId),
         decodedGroupsBySession: withoutKey(s.decodedGroupsBySession, sessionId),
+        mavlinkProtocolStatsBySession: withoutKey(s.mavlinkProtocolStatsBySession, sessionId),
         channelDescriptorsBySession: withoutKey(s.channelDescriptorsBySession, sessionId),
         channelSamplesBySession: withoutKey(s.channelSamplesBySession, sessionId),
         channelSampleLimitBySession: withoutKey(s.channelSampleLimitBySession, sessionId),
@@ -538,6 +783,11 @@ export const useSessionStore = create<SessionState>((set) => ({
         ? { ...s.decodedGroupsBySession, [sid]: {} }
         : s.decodedGroupsBySession;
 
+      const clearMavlinkStats =
+        event.status === 'connecting' || event.status === 'loading'
+          ? { ...s.mavlinkProtocolStatsBySession, [sid]: EMPTY_MAVLINK_PROTOCOL_STATS }
+          : s.mavlinkProtocolStatsBySession;
+
       const clearChannelDescriptors = isFileReload
         ? { ...s.channelDescriptorsBySession, [sid]: [] }
         : s.channelDescriptorsBySession;
@@ -594,6 +844,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         sessionStatusMessageById: nextMessage,
         rawFramesBySession: clearRawFrames,
         decodedGroupsBySession: clearDecodedGroups,
+        mavlinkProtocolStatsBySession: clearMavlinkStats,
         channelDescriptorsBySession: clearChannelDescriptors,
         channelSamplesBySession: clearSamples,
         logsBySession: clearLogs,
@@ -629,6 +880,8 @@ export const useSessionStore = create<SessionState>((set) => ({
   applyDecodedMessages: (events) =>
     set((s) => {
       const next = { ...s.decodedGroupsBySession };
+      let nextMavlinkStats = s.mavlinkProtocolStatsBySession;
+      let mavlinkStatsChanged = false;
       for (const msg of events) {
         const sid = msg.sessionId;
         const groups = { ...(next[sid] ?? {}) };
@@ -672,8 +925,23 @@ export const useSessionStore = create<SessionState>((set) => ({
         }
 
         next[sid] = groups;
+
+        const currentStats = nextMavlinkStats[sid] ?? EMPTY_MAVLINK_PROTOCOL_STATS;
+        const updatedStats = updateMavlinkProtocolStats(currentStats, msg);
+        if (updatedStats !== currentStats) {
+          if (!mavlinkStatsChanged) {
+            nextMavlinkStats = { ...nextMavlinkStats };
+            mavlinkStatsChanged = true;
+          }
+          nextMavlinkStats[sid] = updatedStats;
+        }
       }
-      return { decodedGroupsBySession: next };
+      return {
+        decodedGroupsBySession: next,
+        ...(mavlinkStatsChanged
+          ? { mavlinkProtocolStatsBySession: nextMavlinkStats }
+          : {}),
+      };
     }),
 
   applyChannelDescriptors: (events) =>
@@ -766,8 +1034,16 @@ export const useSessionStore = create<SessionState>((set) => ({
             ),
           )
         : {};
+      const nextStats = clearMavlinkProtocolStats(
+        s.mavlinkProtocolStatsBySession[sessionId],
+        peerId,
+      );
       return {
         decodedGroupsBySession: { ...s.decodedGroupsBySession, [sessionId]: nextGroups },
+        mavlinkProtocolStatsBySession: {
+          ...s.mavlinkProtocolStatsBySession,
+          [sessionId]: nextStats,
+        },
       };
     }),
 

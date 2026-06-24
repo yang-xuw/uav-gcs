@@ -2,11 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, Trash2 } from 'lucide-react';
 import {
   EMPTY_DECODED_GROUPS,
+  EMPTY_MAVLINK_PROTOCOL_STATS,
   filterDecodedGroupsByPeer,
   RATE_DECAY_REFRESH_MS,
   RATE_WINDOW_MS,
   useSessionStore,
   type DecodedMessageGroup,
+  type MavlinkHeartbeatSummary,
+  type MavlinkProtocolStats,
+  type MavlinkSourceStats,
 } from '../../../store/useSessionStore';
 import DecodedMessageDetail from '../DecodedMessageDetail';
 
@@ -59,6 +63,10 @@ function systemId(group: DecodedMessageGroup): number | null {
 
 function componentId(group: DecodedMessageGroup): number | null {
   return metaNumber(group, 'componentId');
+}
+
+function packetSequence(group: DecodedMessageGroup): number | null {
+  return metaNumber(group, 'packetSequence') ?? metaNumber(group, 'sequence');
 }
 
 function sourceLabel(group: DecodedMessageGroup): string {
@@ -115,6 +123,104 @@ function compareNumberOrLast(a: number | null, b: number | null): number {
   return a - b;
 }
 
+function sourceStatsLabel(source: MavlinkSourceStats): string {
+  return `${source.systemId}/${source.componentId}`;
+}
+
+function groupHeartbeatSummary(group: DecodedMessageGroup): MavlinkHeartbeatSummary | undefined {
+  if (group.messageName.toUpperCase() !== 'HEARTBEAT') return undefined;
+  const fieldValue = (key: string): string | number | boolean | null => {
+    const field = group.lastMessage.fields.find((item) => item.key === key);
+    if (!field) return null;
+    switch (field.kind) {
+      case 'number':
+        return field.value;
+      case 'string':
+        return field.value;
+      case 'boolean':
+        return field.value;
+      case 'array':
+        return JSON.stringify(field.value);
+      default:
+        return null;
+    }
+  };
+  const fieldString = (key: string): string | null => {
+    const value = fieldValue(key);
+    return value == null ? null : String(value);
+  };
+  const baseMode = fieldValue('base_mode');
+  const armed = typeof baseMode === 'number'
+    ? (Math.trunc(baseMode) & 128) !== 0
+    : typeof baseMode === 'string' && baseMode.includes('MAV_MODE_FLAG_SAFETY_ARMED');
+
+  return {
+    armed,
+    vehicleType: fieldString('mavtype') ?? fieldString('type'),
+    autopilot: fieldString('autopilot'),
+    baseMode: fieldString('base_mode'),
+    customMode: fieldString('custom_mode'),
+    systemStatus: fieldString('system_status'),
+    lastSeenMs: group.lastSeenMs,
+  };
+}
+
+function buildFallbackSourcesFromGroups(
+  groups: Record<string, DecodedMessageGroup>,
+): MavlinkSourceStats[] {
+  const sources: Record<string, MavlinkSourceStats> = {};
+
+  for (const group of Object.values(groups)) {
+    const sys = systemId(group);
+    const comp = componentId(group);
+    const msgId = messageId(group);
+    if (sys == null || comp == null || msgId == null) continue;
+
+    const sourceKey = `${group.lastMessage.peerId ?? 'local'}:${sys}/${comp}`;
+    const existing = sources[sourceKey];
+    const messageTypeKey = `${msgId}:${group.messageName}`;
+    const messageTypeKeys =
+      existing && existing.messageTypeKeys.includes(messageTypeKey)
+        ? existing.messageTypeKeys
+        : [...(existing?.messageTypeKeys ?? []), messageTypeKey].sort();
+    const isNewer = !existing || group.lastSeenMs >= existing.lastSeenMs;
+    const heartbeat = groupHeartbeatSummary(group) ?? existing?.heartbeat;
+
+    sources[sourceKey] = {
+      sourceKey,
+      peerId: group.lastMessage.peerId,
+      peerAddr: group.lastMessage.peerAddr,
+      systemId: sys,
+      componentId: comp,
+      packetCount: (existing?.packetCount ?? 0) + group.count,
+      messageTypeKeys,
+      lastMessageName: isNewer ? group.messageName : existing.lastMessageName,
+      lastMessageId: isNewer ? msgId : existing.lastMessageId,
+      lastSequence: isNewer ? packetSequence(group) : existing.lastSequence,
+      missingPackets: 0,
+      sequenceGaps: 0,
+      sequenceResets: 0,
+      lastSeenMs: isNewer ? group.lastSeenMs : existing.lastSeenMs,
+      recentTimestamps: [
+        ...(existing?.recentTimestamps ?? []),
+        ...group.recentTimestamps,
+      ].slice(-5000),
+      heartbeat,
+    };
+  }
+
+  return Object.values(sources);
+}
+
+function filterStatsSources(
+  stats: MavlinkProtocolStats,
+  selectedPeerId: string | null,
+): MavlinkSourceStats[] {
+  return Object.values(stats.sources).filter((source) =>
+    !selectedPeerId || source.peerId === selectedPeerId,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Panel
 // ---------------------------------------------------------------------------
@@ -122,6 +228,9 @@ function compareNumberOrLast(a: number | null, b: number | null): number {
 export default function MavlinkDecodedPanel({ sessionId }: Props) {
   const unfilteredGroups = useSessionStore(
     (s) => s.decodedGroupsBySession[sessionId] ?? EMPTY_DECODED_GROUPS,
+  );
+  const rawProtocolStats = useSessionStore(
+    (s) => s.mavlinkProtocolStatsBySession[sessionId] ?? EMPTY_MAVLINK_PROTOCOL_STATS,
   );
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
@@ -131,6 +240,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [snapshot, setSnapshot] = useState<Record<string, DecodedMessageGroup> | null>(null);
+  const [statsSnapshot, setStatsSnapshot] = useState<MavlinkProtocolStats | null>(null);
   const [captureTimeMs, setCaptureTimeMs] = useState(0);
   const [tick, setTick] = useState(0);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -145,6 +255,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
     setSelectedKey(null);
     setPaused(false);
     setSnapshot(null);
+    setStatsSnapshot(null);
     setCaptureTimeMs(0);
   }, [sessionId]);
 
@@ -169,18 +280,21 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
   useEffect(() => {
     if (paused) {
       setSnapshot((current) => current ?? rawGroups);
+      setStatsSnapshot((current) => current ?? rawProtocolStats);
       setCaptureTimeMs((current) => (current === 0 ? Date.now() : current));
       return;
     }
 
     setSnapshot(null);
+    setStatsSnapshot(null);
     setCaptureTimeMs(0);
-  }, [paused, rawGroups]);
+  }, [paused, rawGroups, rawProtocolStats]);
 
   const liveNow = Date.now();
   void tick;
 
   const groups = snapshot ?? rawGroups;
+  const protocolStats = statsSnapshot ?? rawProtocolStats;
   const effectiveNow = snapshot ? captureTimeMs : liveNow;
 
   const sorted = useMemo(() => {
@@ -223,12 +337,21 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
     return sources.size;
   }, [groups]);
 
+  const sourceRows = useMemo(() => {
+    const statsSources = filterStatsSources(protocolStats, selectedPeerId);
+    if (statsSources.length > 0) return statsSources;
+    return buildFallbackSourcesFromGroups(groups);
+  }, [protocolStats, selectedPeerId, groups]);
+
   const handlePause = () => setPaused((value) => !value);
 
   const handleClear = () => {
     clearDecodedGroups(sessionId, selectedPeerId);
     setSelectedKey(null);
-    if (paused) setSnapshot({});
+    if (paused) {
+      setSnapshot({});
+      setStatsSnapshot(EMPTY_MAVLINK_PROTOCOL_STATS);
+    }
   };
 
   const isLive = status === 'connected' || status === 'ready';
@@ -365,7 +488,66 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
         </button>
       </div>
 
+      {sourceRows.length > 0 && (
+        <ProtocolStatsPanel sources={sourceRows} />
+      )}
+
       <div className="min-h-0 flex-1 overflow-hidden">{renderContent()}</div>
+    </div>
+  );
+}
+
+function ProtocolStatsPanel({
+  sources,
+}: {
+  sources: MavlinkSourceStats[];
+}) {
+  const totalPackets = sources.reduce((sum, source) => sum + source.packetCount, 0);
+  const totalMissing = sources.reduce((sum, source) => sum + source.missingPackets, 0);
+  const totalGaps = sources.reduce((sum, source) => sum + source.sequenceGaps, 0);
+  const totalResets = sources.reduce((sum, source) => sum + source.sequenceResets, 0);
+  const expectedPackets = totalPackets + totalMissing;
+  const totalLoss = expectedPackets > 0 ? (totalMissing / expectedPackets) * 100 : 0;
+  const sourceLabels = sources
+    .map(sourceStatsLabel)
+    .sort((a, b) => a.localeCompare(b))
+    .join(', ');
+
+  return (
+    <div className="shrink-0 border-b border-slate-800 bg-slate-950">
+      <div className="plot-scrollbar-horizontal flex items-center gap-4 overflow-x-auto whitespace-nowrap px-3 py-1.5 text-[10px]">
+        <ProtocolMetric
+          label="Sources"
+          value={String(sources.length)}
+          title={sourceLabels ? `Sources: ${sourceLabels}` : undefined}
+        />
+        <ProtocolMetric label="Packets" value={totalPackets.toLocaleString()} />
+        <ProtocolMetric label="Missing" value={totalMissing.toLocaleString()} tone={totalMissing > 0 ? 'warn' : 'normal'} />
+        <ProtocolMetric label="Loss" value={`${totalLoss.toFixed(2)}%`} tone={totalMissing > 0 ? 'warn' : 'normal'} />
+        <ProtocolMetric label="Seq Gaps" value={totalGaps.toLocaleString()} tone={totalGaps > 0 ? 'warn' : 'normal'} />
+        <ProtocolMetric label="Resets" value={totalResets.toLocaleString()} tone={totalResets > 0 ? 'warn' : 'normal'} />
+      </div>
+    </div>
+  );
+}
+
+function ProtocolMetric({
+  label,
+  value,
+  tone = 'normal',
+  title,
+}: {
+  label: string;
+  value: string;
+  tone?: 'normal' | 'warn';
+  title?: string;
+}) {
+  return (
+    <div className="inline-flex items-baseline gap-1.5" title={title}>
+      <span className="text-slate-600">{label}</span>
+      <span className={`font-mono tabular-nums ${tone === 'warn' ? 'text-amber-300' : 'text-slate-300'}`}>
+        {value}
+      </span>
     </div>
   );
 }
