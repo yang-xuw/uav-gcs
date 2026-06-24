@@ -3,6 +3,7 @@ import type {
   ChannelDescriptor,
   ChannelSample,
   DecodedMessage,
+  MavlinkParameterValue,
   ParserCapabilities,
   ParserDescriptor,
   RawFrameEvent,
@@ -152,6 +153,10 @@ function mavlinkSourceKey(
   return `${message.peerId ?? 'local'}:${systemId}/${componentId}`;
 }
 
+function mavlinkParamKey(param: MavlinkParameterValue): string {
+  return `${param.peerId ?? 'local'}:${param.systemId}/${param.componentId}:${param.name}`;
+}
+
 function mavlinkSequenceDelta(
   previousSequence: number | null,
   currentSequence: number,
@@ -288,6 +293,7 @@ function updateMavlinkProtocolStats(
 // Zustand 5.
 export const EMPTY_RAW_FRAMES: RawFrameEvent[] = [];
 export const EMPTY_DECODED_GROUPS: Record<string, DecodedMessageGroup> = {};
+export const EMPTY_MAVLINK_PARAMS: Record<string, MavlinkParameterValue> = {};
 export const EMPTY_MAVLINK_PROTOCOL_STATS: MavlinkProtocolStats = {
   sources: {},
   totalPackets: 0,
@@ -423,6 +429,7 @@ interface SessionState {
   // Data buffers
   rawFramesBySession: Record<string, RawFrameEvent[]>;
   decodedGroupsBySession: Record<string, Record<string, DecodedMessageGroup>>;
+  mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
   mavlinkProtocolStatsBySession: Record<string, MavlinkProtocolStats>;
   channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
   channelSamplesBySession: Record<string, Record<string, ChannelSample[]>>;
@@ -465,6 +472,7 @@ interface SessionState {
   applySessionStatus: (event: SessionStatusEvent) => void;
   applyRawFrames: (events: RawFrameEvent[]) => void;
   applyDecodedMessages: (events: DecodedMessage[]) => void;
+  applyMavlinkParams: (events: MavlinkParameterValue[]) => void;
   applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
   applyChannelSamples: (events: ChannelSample[]) => void;
   applyLogs: (events: SessionLogEntry[]) => void;
@@ -473,6 +481,7 @@ interface SessionState {
   // Buffer management
   clearRawFrames: (sessionId: string, peerId?: string | null) => void;
   clearDecodedGroups: (sessionId: string, peerId?: string | null) => void;
+  clearMavlinkParams: (sessionId: string, peerId?: string | null) => void;
   clearChannelSamples: (sessionId: string, peerId?: string | null) => void;
   setChannelSampleLimit: (sessionId: string, maxSamples: number) => void;
   setRawFrameLimit: (sessionId: string, maxFrames: number) => void;
@@ -603,6 +612,18 @@ export function filterDecodedGroupsByPeer(
   );
 }
 
+export function filterMavlinkParamsByPeer(
+  params: Record<string, MavlinkParameterValue>,
+  selectedPeerId: string | null | undefined,
+): Record<string, MavlinkParameterValue> {
+  if (!selectedPeerId) return params;
+  return Object.fromEntries(
+    Object.entries(params).filter(([, param]) =>
+      matchesPeerFilter(param.peerId, selectedPeerId),
+    ),
+  );
+}
+
 export function filterChannelDescriptorsByPeer(
   descriptors: ChannelDescriptor[],
   selectedPeerId: string | null | undefined,
@@ -665,6 +686,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   sessionStatusById: {},
   rawFramesBySession: {},
   decodedGroupsBySession: {},
+  mavlinkParamsBySession: {},
   mavlinkProtocolStatsBySession: {},
   channelDescriptorsBySession: {},
   channelSamplesBySession: {},
@@ -715,6 +737,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         remoteLogDownloadBySession: withoutKey(s.remoteLogDownloadBySession, sessionId),
         rawFramesBySession: withoutKey(s.rawFramesBySession, sessionId),
         decodedGroupsBySession: withoutKey(s.decodedGroupsBySession, sessionId),
+        mavlinkParamsBySession: withoutKey(s.mavlinkParamsBySession, sessionId),
         mavlinkProtocolStatsBySession: withoutKey(s.mavlinkProtocolStatsBySession, sessionId),
         channelDescriptorsBySession: withoutKey(s.channelDescriptorsBySession, sessionId),
         channelSamplesBySession: withoutKey(s.channelSamplesBySession, sessionId),
@@ -788,6 +811,11 @@ export const useSessionStore = create<SessionState>((set) => ({
           ? { ...s.mavlinkProtocolStatsBySession, [sid]: EMPTY_MAVLINK_PROTOCOL_STATS }
           : s.mavlinkProtocolStatsBySession;
 
+      const clearMavlinkParams =
+        event.status === 'connecting' || event.status === 'loading'
+          ? { ...s.mavlinkParamsBySession, [sid]: {} }
+          : s.mavlinkParamsBySession;
+
       const clearChannelDescriptors = isFileReload
         ? { ...s.channelDescriptorsBySession, [sid]: [] }
         : s.channelDescriptorsBySession;
@@ -844,6 +872,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         sessionStatusMessageById: nextMessage,
         rawFramesBySession: clearRawFrames,
         decodedGroupsBySession: clearDecodedGroups,
+        mavlinkParamsBySession: clearMavlinkParams,
         mavlinkProtocolStatsBySession: clearMavlinkStats,
         channelDescriptorsBySession: clearChannelDescriptors,
         channelSamplesBySession: clearSamples,
@@ -942,6 +971,18 @@ export const useSessionStore = create<SessionState>((set) => ({
           ? { mavlinkProtocolStatsBySession: nextMavlinkStats }
           : {}),
       };
+    }),
+
+  applyMavlinkParams: (events) =>
+    set((s) => {
+      const next = { ...s.mavlinkParamsBySession };
+      for (const param of events) {
+        const sid = param.sessionId;
+        const current = { ...(next[sid] ?? {}) };
+        current[mavlinkParamKey(param)] = param;
+        next[sid] = current;
+      }
+      return { mavlinkParamsBySession: next };
     }),
 
   applyChannelDescriptors: (events) =>
@@ -1044,6 +1085,21 @@ export const useSessionStore = create<SessionState>((set) => ({
           ...s.mavlinkProtocolStatsBySession,
           [sessionId]: nextStats,
         },
+      };
+    }),
+
+  clearMavlinkParams: (sessionId, peerId = null) =>
+    set((s) => {
+      const current = s.mavlinkParamsBySession[sessionId] ?? {};
+      const nextParams = peerId
+        ? Object.fromEntries(
+            Object.entries(current).filter(([, param]) =>
+              !matchesPeerFilter(param.peerId, peerId),
+            ),
+          )
+        : {};
+      return {
+        mavlinkParamsBySession: { ...s.mavlinkParamsBySession, [sessionId]: nextParams },
       };
     }),
 

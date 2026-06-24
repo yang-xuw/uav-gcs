@@ -8,6 +8,7 @@ import {
   onSessionChannelDescriptors,
   onSessionChannelSamples,
   onSessionLogs,
+  onSessionMavlinkParams,
   onSessionPeers,
   onSessionRemoteLogCatalog,
   onSessionRemoteLogDownloadProgress,
@@ -72,6 +73,10 @@ export function useSessionEvents() {
 
     register(onSessionLogs((events) => {
       useSessionStore.getState().applyLogs(events);
+    }));
+
+    register(onSessionMavlinkParams((events) => {
+      useSessionStore.getState().applyMavlinkParams(events);
     }));
 
     register(onSessionPeers((event) => {

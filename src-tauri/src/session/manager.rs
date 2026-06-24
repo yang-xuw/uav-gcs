@@ -9,10 +9,11 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::protocol::registry;
 use crate::protocol::{ProtocolAdapter, ProtocolOutput};
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, ParserConfig, ParserDescriptor,
-    ProtocolCommandRequest, RawDirection, RawFrameEvent, RemoteLogDownloadProgress, RemoteLogEntry,
-    RepeatSendStatus, SessionConfig, SessionLogEntry, SessionPeerInfo, SessionPeerSnapshotEvent,
-    SessionRepeatSendEvent, SessionStatus, SessionStatusEvent, TransportConfig,
+    ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, MavlinkParameterValueEvent,
+    ParserConfig, ParserDescriptor, ProtocolCommandRequest, RawDirection, RawFrameEvent,
+    RemoteLogDownloadProgress, RemoteLogEntry, RepeatSendStatus, SessionConfig, SessionLogEntry,
+    SessionPeerInfo, SessionPeerSnapshotEvent, SessionRepeatSendEvent, SessionStatus,
+    SessionStatusEvent, TransportConfig,
 };
 use crate::transport::{TransportPeer, TransportReadEvent, TransportWriteTarget};
 
@@ -630,6 +631,7 @@ impl SessionWorker {
                 let drain_output = parser.on_rx(&[], 0);
                 if drain_output.decoded_messages.is_empty()
                     && drain_output.channel_samples.is_empty()
+                    && drain_output.mavlink_params.is_empty()
                 {
                     break;
                 }
@@ -1252,6 +1254,22 @@ impl SessionWorker {
             );
         }
 
+        if !output.mavlink_params.is_empty() {
+            let _ = self.app_handle.emit(
+                "session-mavlink-params",
+                output
+                    .mavlink_params
+                    .iter()
+                    .map(|param| MavlinkParameterValueEvent {
+                        session_id: sid.clone(),
+                        peer_id: peer.map(|p| p.id.clone()),
+                        peer_addr: peer.map(|p| p.addr.clone()),
+                        ..param.clone()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+
         if output.remote_log_catalog_changed {
             let _ = self.app_handle.emit(
                 "session-remote-log-catalog",
@@ -1371,6 +1389,22 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                     peer_id: None,
                     peer_addr: None,
                     ..log_entry.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    if !output.mavlink_params.is_empty() {
+        let _ = app_handle.emit(
+            "session-mavlink-params",
+            output
+                .mavlink_params
+                .iter()
+                .map(|param| MavlinkParameterValueEvent {
+                    session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
+                    ..param.clone()
                 })
                 .collect::<Vec<_>>(),
         );

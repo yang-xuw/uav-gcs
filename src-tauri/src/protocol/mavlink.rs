@@ -4,12 +4,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mavlink::dialects::ardupilotmega::MavMessage;
 use mavlink::Message;
-use mavlink::{MavFrame, MavHeader, MavlinkVersion, MAVLinkV2MessageRaw};
+use mavlink::{MAVLinkV2MessageRaw, MavFrame, MavHeader, MavlinkVersion};
 
 use crate::protocol::{ProtocolAdapter, ProtocolOutput, ProtocolTxRequest};
 use crate::session::types::{
     ByteRange, ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel,
-    RemoteLogDownloadProgress, RemoteLogDownloadState, RemoteLogEntry, SessionLogEntry,
+    MavlinkParameterValueEvent, RemoteLogDownloadProgress, RemoteLogDownloadState, RemoteLogEntry,
+    SessionLogEntry,
 };
 
 // ---------------------------------------------------------------------------
@@ -143,20 +144,17 @@ impl MavlinkAdapter {
         self.catalog_emitted = false;
         self.catalog_start_ms = now_millis();
         self.catalog_last_entry_ms = 0;
-        self.pending_download_progress = Some(self.build_catalog_progress(
-            RemoteLogDownloadState::Listing,
-            None,
-        ));
+        self.pending_download_progress =
+            Some(self.build_catalog_progress(RemoteLogDownloadState::Listing, None));
 
         // Send LOG_REQUEST_LIST.
-        let msg = MavMessage::LOG_REQUEST_LIST(
-            mavlink::dialects::ardupilotmega::LOG_REQUEST_LIST_DATA {
+        let msg =
+            MavMessage::LOG_REQUEST_LIST(mavlink::dialects::ardupilotmega::LOG_REQUEST_LIST_DATA {
                 target_system,
                 target_component: 0,
                 start: 0,
                 end: 0xFFFF,
-            },
-        );
+            });
         Ok(vec![serialize_message(&msg)])
     }
 
@@ -213,15 +211,14 @@ impl MavlinkAdapter {
         });
 
         // Send initial LOG_REQUEST_DATA for the full file.
-        let msg = MavMessage::LOG_REQUEST_DATA(
-            mavlink::dialects::ardupilotmega::LOG_REQUEST_DATA_DATA {
+        let msg =
+            MavMessage::LOG_REQUEST_DATA(mavlink::dialects::ardupilotmega::LOG_REQUEST_DATA_DATA {
                 target_system,
                 target_component: 0,
                 id: log_id as u16,
                 ofs: 0,
                 count: size as u32,
-            },
-        );
+            });
         Ok(vec![serialize_message(&msg)])
     }
 
@@ -233,9 +230,27 @@ impl MavlinkAdapter {
         Ok(vec![])
     }
 
+    fn handle_param_refresh(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        let target_system = self
+            .target_system
+            .ok_or_else(|| "No HEARTBEAT target — cannot request parameters".to_string())?;
+
+        let msg = MavMessage::PARAM_REQUEST_LIST(
+            mavlink::dialects::ardupilotmega::PARAM_REQUEST_LIST_DATA {
+                target_system,
+                target_component: 0,
+            },
+        );
+        Ok(vec![serialize_message(&msg)])
+    }
+
     // -- Record handling ----------------------------------------------------
 
-    fn handle_heartbeat(&mut self, _msg: &mavlink::dialects::ardupilotmega::HEARTBEAT_DATA, header: &MavHeader) {
+    fn handle_heartbeat(
+        &mut self,
+        _msg: &mavlink::dialects::ardupilotmega::HEARTBEAT_DATA,
+        header: &MavHeader,
+    ) {
         self.target_system = Some(header.system_id);
     }
 
@@ -270,6 +285,33 @@ impl MavlinkAdapter {
             self.catalog_listing = false;
             self.pending_catalog_emit = true;
         }
+    }
+
+    fn handle_param_value(
+        &mut self,
+        msg: &mavlink::dialects::ardupilotmega::PARAM_VALUE_DATA,
+        header: &MavHeader,
+        timestamp_ms: u64,
+        output: &mut ProtocolOutput,
+    ) {
+        let name = msg.param_id.to_str().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+
+        output.mavlink_params.push(MavlinkParameterValueEvent {
+            session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
+            name,
+            value: msg.param_value as f64,
+            param_type: format!("{:?}", msg.param_type),
+            param_index: msg.param_index,
+            param_count: msg.param_count,
+            timestamp_ms,
+            system_id: header.system_id,
+            component_id: header.component_id,
+        });
     }
 
     fn handle_log_data(&mut self, msg: &mavlink::dialects::ardupilotmega::LOG_DATA_DATA) {
@@ -334,14 +376,26 @@ impl MavlinkAdapter {
                 // Fully covered — discard this range.
             } else if filled_start <= range.start {
                 // Covered front.
-                new_missing.push(ByteRange { start: filled_end, end: range.end });
+                new_missing.push(ByteRange {
+                    start: filled_end,
+                    end: range.end,
+                });
             } else if filled_end >= range.end {
                 // Covered back.
-                new_missing.push(ByteRange { start: range.start, end: filled_start });
+                new_missing.push(ByteRange {
+                    start: range.start,
+                    end: filled_start,
+                });
             } else {
                 // Split.
-                new_missing.push(ByteRange { start: range.start, end: filled_start });
-                new_missing.push(ByteRange { start: filled_end, end: range.end });
+                new_missing.push(ByteRange {
+                    start: range.start,
+                    end: filled_start,
+                });
+                new_missing.push(ByteRange {
+                    start: filled_end,
+                    end: range.end,
+                });
             }
         }
         self.download_missing = new_missing;
@@ -399,10 +453,7 @@ impl MavlinkAdapter {
         let mut output = ProtocolOutput::new();
 
         // Catalog completion timeout.
-        if self.catalog_listing
-            && self.catalog_has_entries
-            && self.catalog_last_entry_ms > 0
-        {
+        if self.catalog_listing && self.catalog_has_entries && self.catalog_last_entry_ms > 0 {
             let elapsed = now_millis().saturating_sub(self.catalog_last_entry_ms);
             if elapsed >= CATALOG_TIMEOUT_MS {
                 self.catalog_listing = false;
@@ -411,10 +462,7 @@ impl MavlinkAdapter {
         }
 
         // Catalog listing timeout (no entries at all).
-        if self.catalog_listing
-            && !self.catalog_has_entries
-            && self.catalog_start_ms > 0
-        {
+        if self.catalog_listing && !self.catalog_has_entries && self.catalog_start_ms > 0 {
             let elapsed = now_millis().saturating_sub(self.catalog_start_ms);
             if elapsed >= CATALOG_TIMEOUT_MS * 2 {
                 // No entries and no explicit empty — treat as error.
@@ -456,10 +504,8 @@ impl MavlinkAdapter {
             entries.sort_by_key(|entry| std::cmp::Reverse(entry.log_id)); // newest first
             output.remote_log_catalog_changed = true;
             output.remote_log_catalog = entries;
-            self.pending_download_progress = Some(self.build_catalog_progress(
-                RemoteLogDownloadState::Idle,
-                None,
-            ));
+            self.pending_download_progress =
+                Some(self.build_catalog_progress(RemoteLogDownloadState::Idle, None));
         }
 
         // Download timeout and retry.
@@ -504,16 +550,12 @@ impl MavlinkAdapter {
                             level: LogLevel::Info,
                             message: format!(
                                 "Retry {}/{}: requesting offset {}-{}",
-                                self.download_retry_count,
-                                MAX_RETRY_ROUNDS,
-                                range.start,
-                                range.end
+                                self.download_retry_count, MAX_RETRY_ROUNDS, range.start, range.end
                             ),
                         });
 
-                        self.pending_download_progress = Some(self.build_progress(
-                            RemoteLogDownloadState::Retrying,
-                        ));
+                        self.pending_download_progress =
+                            Some(self.build_progress(RemoteLogDownloadState::Retrying));
                     }
                 }
             }
@@ -796,6 +838,9 @@ impl ProtocolAdapter for MavlinkAdapter {
                     MavMessage::LOG_DATA(data) => {
                         self.handle_log_data(data);
                     }
+                    MavMessage::PARAM_VALUE(data) => {
+                        self.handle_param_value(data, &header, ts, &mut output);
+                    }
                     _ => {}
                 }
 
@@ -902,6 +947,7 @@ impl ProtocolAdapter for MavlinkAdapter {
                 self.handle_download(log_id as u32)
             }
             "mavlink.logs.cancel" => self.handle_cancel(),
+            "mavlink.params.refresh" => self.handle_param_refresh(),
             _ => Err(format!("Unknown MAVLink command: {}", request.command_id)),
         }
     }

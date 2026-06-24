@@ -312,6 +312,28 @@ pub struct ProtocolCommandRequest {
 }
 
 // ---------------------------------------------------------------------------
+// MAVLink parameters
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MavlinkParameterValueEvent {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
+    pub name: String,
+    pub value: f64,
+    pub param_type: String,
+    pub param_index: u16,
+    pub param_count: u16,
+    pub timestamp_ms: u64,
+    pub system_id: u8,
+    pub component_id: u8,
+}
+
+// ---------------------------------------------------------------------------
 // Remote log (MAVLink SD log)
 // ---------------------------------------------------------------------------
 

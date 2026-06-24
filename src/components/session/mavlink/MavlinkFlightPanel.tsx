@@ -5,6 +5,7 @@ import { useSessionStore } from '../../../store/useSessionStore';
 import { sendSessionProtocolCommand } from '../../../services/SessionBridge';
 import { useMavlinkFlightState, FALLBACK_LAT, FALLBACK_LON } from './useMavlinkSelectors';
 import MavlinkLogBrowserPanel from './MavlinkLogBrowserPanel';
+import MavlinkParameterPanel from './MavlinkParameterPanel';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -161,6 +162,8 @@ export default function MavlinkFlightPanel({ sessionId }: Props) {
 
         {/* Right column: SD Log Browser + Map + Status */}
         <div className="flex flex-col gap-3">
+          <MavlinkParameterPanel sessionId={sessionId} />
+
           {/* SD Log Browser — most visible position */}
           <MavlinkLogBrowserPanel sessionId={sessionId} />
           {/* Map */}

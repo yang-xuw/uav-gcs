@@ -148,6 +148,20 @@ export interface ProtocolCommandRequest {
   payload?: Record<string, unknown>;
 }
 
+export interface MavlinkParameterValue {
+  sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
+  name: string;
+  value: number;
+  paramType: string;
+  paramIndex: number;
+  paramCount: number;
+  timestampMs: number;
+  systemId: number;
+  componentId: number;
+}
+
 export interface RemoteLogEntry {
   sessionId: string;
   peerId?: string;
@@ -359,6 +373,12 @@ export function onSessionLogs(
   );
 }
 
+export function onSessionMavlinkParams(
+  callback: (events: MavlinkParameterValue[]) => void,
+): Promise<() => void> {
+  return listen<MavlinkParameterValue[]>('session-mavlink-params', (e) => callback(e.payload));
+}
+
 // ---------------------------------------------------------------------------
 // Remote log events
 // ---------------------------------------------------------------------------
@@ -395,4 +415,8 @@ export function downloadMavlinkRemoteLog(sessionId: string, logId: number): Prom
 
 export function cancelMavlinkRemoteLogDownload(sessionId: string): Promise<void> {
   return sendSessionProtocolCommand({ sessionId, commandId: 'mavlink.logs.cancel' });
+}
+
+export function refreshMavlinkParams(sessionId: string): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, commandId: 'mavlink.params.refresh' });
 }
