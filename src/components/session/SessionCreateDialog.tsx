@@ -1,5 +1,7 @@
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { openSessionArchivePath } from '../../services/SessionArchive';
+import { appendAppLog } from '../../store/useAppLogStore';
 import { useSessionStore } from '../../store/useSessionStore';
 import {
   connectSession,
@@ -32,6 +34,17 @@ const SERIAL_BAUD_OPTIONS = [
   '1000000',
   '2000000',
 ];
+
+type FileSessionKind = 'hlog' | 'ugs';
+
+const FILE_SESSION_KINDS: Array<{ id: FileSessionKind; label: string }> = [
+  { id: 'hlog', label: 'HLOG' },
+  { id: 'ugs', label: 'UGS' },
+];
+
+function inferFileSessionKind(path: string): FileSessionKind {
+  return path.trim().toLowerCase().endsWith('.ugs') ? 'ugs' : 'hlog';
+}
 
 function describeSerialPort(port: SerialPortInfo): string {
   return port.port_type;
@@ -96,6 +109,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const [udpRemoteHost, setUdpRemoteHost] = useState('');
   const [udpRemotePort, setUdpRemotePort] = useState('');
   const [filePath, setFilePath] = useState('');
+  const [fileSessionKind, setFileSessionKind] = useState<FileSessionKind>('hlog');
   const [parserId, setParserId] = useState('mavlink');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -148,6 +162,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       setUdpRemoteHost('');
       setUdpRemotePort('');
       setFilePath('');
+      setFileSessionKind('hlog');
       setParserId('mavlink');
       setError(null);
       setSerialPortMenuOpen(false);
@@ -179,6 +194,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       setUdpRemotePort(cfg.transport.remotePort == null ? '' : String(cfg.transport.remotePort));
     } else if (cfg.transport.kind === 'file') {
       setFilePath(cfg.transport.path);
+      setFileSessionKind(inferFileSessionKind(cfg.transport.path));
     }
 
     setParserId(cfg.parser.id);
@@ -257,9 +273,14 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   };
 
   const handleBrowseFile = async () => {
+    const isUgs = fileSessionKind === 'ugs';
     const selected = await openFileDialog({
-      title: 'Select HLOG File',
-      filters: [{ name: 'HLOG', extensions: ['hlog'] }],
+      title: isUgs ? 'Select UGS File' : 'Select HLOG File',
+      filters: [
+        isUgs
+          ? { name: 'UAV GCS Session', extensions: ['ugs'] }
+          : { name: 'HLOG', extensions: ['hlog'] },
+      ],
       multiple: false,
     });
 
@@ -314,6 +335,31 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
         setError('UDP remote port must be an integer from 1 to 65535.');
         return;
       }
+    }
+
+    if (transport.kind === 'file' && fileSessionKind === 'ugs') {
+      if (isEdit) {
+        setError('UGS archives can only be opened as new read-only sessions.');
+        return;
+      }
+
+      setSaving(true);
+      setError(null);
+
+      try {
+        const result = await openSessionArchivePath(transport.path.trim());
+        appendAppLog({
+          level: 'info',
+          scope: `session:${result.sessionId}`,
+          message: `Opened UGS: ${result.name}`,
+        });
+        onClose();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSaving(false);
+      }
+      return;
     }
 
     const effectiveParserId = transport.kind === 'file' ? 'hlog' : parserId;
@@ -384,6 +430,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
               onClick={() => {
                 setTransportKind(tk.id);
                 if (tk.id === 'file') {
+                  setFileSessionKind('hlog');
                   setParserId('hlog');
                 } else if (parserId === 'hlog') {
                   setParserId('mavlink');
@@ -646,8 +693,18 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
               <input
                 type="text"
                 value={filePath}
-                onChange={(e) => setFilePath(e.target.value)}
-                placeholder="/path/to/log.hlog"
+                onChange={(e) => {
+                  const nextPath = e.target.value;
+                  setFilePath(nextPath);
+                  if (!isEdit && nextPath.trim()) {
+                    setFileSessionKind(inferFileSessionKind(nextPath));
+                  }
+                }}
+                placeholder={
+                  fileSessionKind === 'ugs'
+                    ? '/path/to/session.ugs'
+                    : '/path/to/log.hlog'
+                }
                 className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
               />
 
@@ -665,13 +722,28 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
         <label className="block text-xs text-slate-400 mb-1">Parser</label>
         {isFileTransport ? (
-          <div className="flex items-center gap-2 mb-4">
-            <span className="px-3 py-1 text-xs rounded border uppercase bg-emerald-900/40 border-emerald-600 text-emerald-300">
-              HLOG
-            </span>
-            <span className="text-[10px] text-slate-500">
-              Fixed for file sessions
-            </span>
+          <div className="flex gap-2 mb-4">
+            {FILE_SESSION_KINDS.map((kind) => (
+              <button
+                key={kind.id}
+                type="button"
+                onClick={() => {
+                  setFileSessionKind(kind.id);
+                  if (kind.id === 'hlog') setParserId('hlog');
+                  if (filePath && inferFileSessionKind(filePath) !== kind.id) {
+                    setFilePath('');
+                  }
+                }}
+                disabled={saving || (isEdit && kind.id === 'ugs')}
+                className={`px-3 py-1 text-xs rounded border uppercase ${
+                  fileSessionKind === kind.id
+                    ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
+                    : 'border-slate-700 text-slate-500 hover:border-slate-600 disabled:text-slate-700 disabled:border-slate-800'
+                }`}
+              >
+                {kind.label}
+              </button>
+            ))}
           </div>
         ) : (
           <div className="flex gap-2 mb-4">

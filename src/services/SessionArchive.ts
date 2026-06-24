@@ -19,6 +19,7 @@ import {
   DEFAULT_MAX_RAW_FRAMES,
   DEFAULT_MAX_SAMPLES_PER_CHANNEL,
   EMPTY_PLOT_PANEL_UI_STATE,
+  pausePlotUiCharts,
   type DecodedMessageGroup,
   type PlotPanelUiState,
   useSessionStore,
@@ -254,21 +255,7 @@ export interface OpenSessionArchiveResult {
   logCount: number;
 }
 
-export async function openSessionArchiveFromFile(): Promise<OpenSessionArchiveResult | null> {
-  const selected = await openFileDialog({
-    title: 'Open UGS',
-    filters: [
-      {
-        name: 'UAV GCS Session',
-        extensions: ['ugs'],
-      },
-    ],
-    multiple: false,
-  });
-
-  if (!selected) return null;
-
-  const path = selected as string;
+export async function openSessionArchivePath(path: string): Promise<OpenSessionArchiveResult> {
   const loaded = await loadSessionArchive(path);
   const archive = parseSessionArchive(loaded.archiveJson);
   const sessionId = crypto.randomUUID();
@@ -298,6 +285,7 @@ export async function openSessionArchiveFromFile(): Promise<OpenSessionArchiveRe
   const remoteDownload = archive.data.remoteLogs?.download
     ? withSessionId(archive.data.remoteLogs.download, sessionId)
     : null;
+  const plotUi = pausePlotUiCharts(archive.data.plotUi ?? EMPTY_PLOT_PANEL_UI_STATE);
 
   useSessionStore.setState((state) => ({
     sessionsById: {
@@ -359,7 +347,7 @@ export async function openSessionArchiveFromFile(): Promise<OpenSessionArchiveRe
     },
     plotUiBySession: {
       ...state.plotUiBySession,
-      [sessionId]: archive.data.plotUi ?? EMPTY_PLOT_PANEL_UI_STATE,
+      [sessionId]: plotUi,
     },
     remoteLogCatalogBySession: {
       ...state.remoteLogCatalogBySession,
@@ -379,4 +367,20 @@ export async function openSessionArchiveFromFile(): Promise<OpenSessionArchiveRe
     rawFrameCount: rawFrames.length,
     logCount: logs.length,
   };
+}
+
+export async function openSessionArchiveFromFile(): Promise<OpenSessionArchiveResult | null> {
+  const selected = await openFileDialog({
+    title: 'Open UGS',
+    filters: [
+      {
+        name: 'UAV GCS Session',
+        extensions: ['ugs'],
+      },
+    ],
+    multiple: false,
+  });
+
+  if (!selected) return null;
+  return openSessionArchivePath(selected as string);
 }

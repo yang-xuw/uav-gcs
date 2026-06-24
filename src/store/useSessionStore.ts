@@ -112,6 +112,39 @@ export const EMPTY_PLOT_PANEL_UI_STATE: PlotPanelUiState = {
   columnSplitPercent: 50,
 };
 
+export function pausePlotUiCharts(ui: PlotPanelUiState): PlotPanelUiState {
+  if (ui.charts.length === 0) {
+    return ui;
+  }
+  let changed = false;
+  const charts = ui.charts.map((chart) => {
+    const viewState = chart.viewState ?? {
+      x: null,
+      y: null,
+      xManuallyAdjusted: false,
+    };
+    const shouldResetX = viewState.x !== null || viewState.xManuallyAdjusted;
+    if (chart.paused && !shouldResetX) return chart;
+
+    changed = true;
+    return {
+      ...chart,
+      paused: true,
+      viewState: {
+        ...viewState,
+        x: null,
+        xManuallyAdjusted: false,
+      },
+    };
+  });
+
+  if (!changed) return ui;
+  return {
+    ...ui,
+    charts,
+  };
+}
+
 type PlotPanelUiUpdater = (
   current: PlotPanelUiState,
 ) => PlotPanelUiState;
@@ -532,6 +565,16 @@ export const useSessionStore = create<SessionState>((set) => ({
               )
             : s.sessionStatusMessageById;
 
+      const shouldPauseReadOnlyPlots = isFileSession && event.status === 'ready';
+      const currentPlotUi = s.plotUiBySession[sid];
+      const pausedPlotUi = currentPlotUi && shouldPauseReadOnlyPlots
+        ? pausePlotUiCharts(currentPlotUi)
+        : currentPlotUi;
+      const nextPlotUiBySession =
+        pausedPlotUi && pausedPlotUi !== currentPlotUi
+          ? { ...s.plotUiBySession, [sid]: pausedPlotUi }
+          : s.plotUiBySession;
+
       if (event.status === 'error' && event.message) {
         appendAppLog({
           level: 'error',
@@ -556,6 +599,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         logsBySession: clearLogs,
         peersBySession: clearPeers,
         selectedPeerBySession: clearSelectedPeer,
+        plotUiBySession: nextPlotUiBySession,
         remoteLogCatalogBySession: nextRemoteLogCatalog,
         remoteLogDownloadBySession: nextRemoteLogDownload,
         workspaceError:

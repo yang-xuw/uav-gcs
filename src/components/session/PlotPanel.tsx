@@ -41,14 +41,14 @@ function makeId() {
   return `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function defaultConfig(): PlotChartConfig {
+function defaultConfig(paused = false): PlotChartConfig {
   return {
     id: makeId(),
     selectedMessageName: '',
     selectedChannelKeys: [],
     xAxisChannelKey: '',
     height: 240,
-    paused: false,
+    paused,
     dragMode: 'pan',
     yMode: 'auto',
     fixedYRange: null,
@@ -174,8 +174,9 @@ export default function PlotPanel({ sessionId }: Props) {
   );
   const updatePlotUi = useSessionStore((s) => s.updatePlotUi);
 
+  const isReadOnlySession = config?.transport.kind === 'file';
   const timelineMode =
-    config?.transport.kind === 'file' ? 'source-relative' : 'runtime-relative';
+    isReadOnlySession ? 'source-relative' : 'runtime-relative';
 
   const { charts, clearEpoch, layoutMode, columnSplitPercent } = plotUi;
   const [contentWidth, setContentWidth] = useState(0);
@@ -221,9 +222,9 @@ export default function PlotPanel({ sessionId }: Props) {
   const handleAddChart = useCallback(() => {
     updatePlotUi(sessionId, (current) => ({
       ...current,
-      charts: [...current.charts, defaultConfig()],
+      charts: [...current.charts, defaultConfig(Boolean(isReadOnlySession))],
     }));
-  }, [sessionId, updatePlotUi]);
+  }, [sessionId, updatePlotUi, isReadOnlySession]);
 
   const handleConfigChange = useCallback((id: string, next: PlotChartConfig) => {
     updatePlotUi(sessionId, (current) => ({

@@ -22,6 +22,7 @@ const REPEAT_SEND_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const WORKER_IDLE_SLEEP: Duration = Duration::from_millis(5);
 const MAX_REPEAT_SEND_CATCH_UP_PER_LOOP: usize = 32;
 const PEER_SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(250);
+const DOCUMENTS_APP_DIR_NAME: &str = "uav-gcs";
 
 // ---------------------------------------------------------------------------
 // Session manager
@@ -1452,8 +1453,18 @@ fn now_millis() -> u64 {
 pub(crate) fn make_download_dir(app_handle: &AppHandle, session_id: &str) -> std::path::PathBuf {
     let base = app_handle
         .path()
-        .app_local_data_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+        .document_dir()
+        .map(|documents| documents.join(DOCUMENTS_APP_DIR_NAME))
+        .unwrap_or_else(|e| {
+            log::warn!(
+                "Failed to resolve documents directory for remote logs: {}",
+                e
+            );
+            app_handle
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        });
     base.join("remote-logs").join(session_id)
 }
 
