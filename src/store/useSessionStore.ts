@@ -70,6 +70,18 @@ function appendBounded<T>(current: T[], incoming: T[], maxLength: number): T[] {
   return next;
 }
 
+function appendRecentTimestamps(
+  current: number[],
+  incoming: number[],
+  cutoff: number,
+): number[] {
+  const retained = current.filter((timestamp) => timestamp > cutoff);
+  for (const timestamp of incoming) {
+    if (timestamp > cutoff) retained.push(timestamp);
+  }
+  return retained.slice(-MAX_RATE_TIMESTAMPS_PER_GROUP);
+}
+
 function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record };
   delete next[key];
@@ -220,71 +232,160 @@ function clearMavlinkProtocolStats(
   };
 }
 
-function updateMavlinkProtocolStats(
-  current: MavlinkProtocolStats,
-  message: DecodedMessage,
-): MavlinkProtocolStats {
-  const systemId = decodedMetaNumber(message, 'systemId');
-  const componentId = decodedMetaNumber(message, 'componentId');
-  const messageId = decodedMetaNumber(message, 'messageId');
-  const packetSequence =
-    decodedMetaNumber(message, 'packetSequence') ?? decodedMetaNumber(message, 'sequence');
+interface MavlinkSourceStatsDraft {
+  sourceKey: string;
+  peerId?: string;
+  peerAddr?: string;
+  systemId: number;
+  componentId: number;
+  packetCount: number;
+  messageTypeKeys: Set<string>;
+  lastMessageName: string;
+  lastMessageId: number;
+  lastSequence: number | null;
+  missingPackets: number;
+  sequenceGaps: number;
+  sequenceResets: number;
+  lastSeenMs: number;
+  recentTimestamps: number[];
+  heartbeat?: MavlinkHeartbeatSummary;
+}
 
-  if (
-    systemId == null
-    || componentId == null
-    || packetSequence == null
-    || messageId == null
-  ) {
+function createMavlinkSourceStatsDraft(
+  sourceKey: string,
+  systemId: number,
+  componentId: number,
+  existing?: MavlinkSourceStats,
+): MavlinkSourceStatsDraft {
+  return {
+    sourceKey,
+    peerId: existing?.peerId,
+    peerAddr: existing?.peerAddr,
+    systemId,
+    componentId,
+    packetCount: existing?.packetCount ?? 0,
+    messageTypeKeys: new Set(existing?.messageTypeKeys ?? []),
+    lastMessageName: existing?.lastMessageName ?? '',
+    lastMessageId: existing?.lastMessageId ?? 0,
+    lastSequence: existing?.lastSequence ?? null,
+    missingPackets: existing?.missingPackets ?? 0,
+    sequenceGaps: existing?.sequenceGaps ?? 0,
+    sequenceResets: existing?.sequenceResets ?? 0,
+    lastSeenMs: existing?.lastSeenMs ?? 0,
+    recentTimestamps: existing?.recentTimestamps.slice() ?? [],
+    heartbeat: existing?.heartbeat,
+  };
+}
+
+function finalizeMavlinkSourceStatsDraft(
+  draft: MavlinkSourceStatsDraft,
+): MavlinkSourceStats {
+  const cutoff = draft.lastSeenMs - RATE_WINDOW_MS;
+  return {
+    sourceKey: draft.sourceKey,
+    peerId: draft.peerId,
+    peerAddr: draft.peerAddr,
+    systemId: draft.systemId,
+    componentId: draft.componentId,
+    packetCount: draft.packetCount,
+    messageTypeKeys: [...draft.messageTypeKeys].sort(),
+    lastMessageName: draft.lastMessageName,
+    lastMessageId: draft.lastMessageId,
+    lastSequence: draft.lastSequence,
+    missingPackets: draft.missingPackets,
+    sequenceGaps: draft.sequenceGaps,
+    sequenceResets: draft.sequenceResets,
+    lastSeenMs: draft.lastSeenMs,
+    recentTimestamps: draft.recentTimestamps
+      .filter((timestamp) => timestamp > cutoff)
+      .slice(-MAX_RATE_TIMESTAMPS_PER_GROUP),
+    heartbeat: draft.heartbeat,
+  };
+}
+
+function updateMavlinkProtocolStatsBatch(
+  current: MavlinkProtocolStats,
+  messages: DecodedMessage[],
+): MavlinkProtocolStats {
+  if (messages.length === 0) {
     return current;
   }
 
-  const normalizedSystemId = Math.trunc(systemId);
-  const normalizedComponentId = Math.trunc(componentId);
-  const normalizedSequence =
-    ((Math.trunc(packetSequence) % MAVLINK_SEQUENCE_MODULO) + MAVLINK_SEQUENCE_MODULO)
-    % MAVLINK_SEQUENCE_MODULO;
-  const sourceKey = mavlinkSourceKey(message, normalizedSystemId, normalizedComponentId);
-  const existing = current.sources[sourceKey];
-  const sequenceDelta = mavlinkSequenceDelta(existing?.lastSequence ?? null, normalizedSequence);
-  const cutoff = message.timestampMs - RATE_WINDOW_MS;
-  const recentTimestamps = [
-    ...(existing?.recentTimestamps.filter((timestamp) => timestamp > cutoff) ?? []),
-    message.timestampMs,
-  ].slice(-MAX_RATE_TIMESTAMPS_PER_GROUP);
-  const messageTypeKey = `${Math.trunc(messageId)}:${message.messageName}`;
-  const messageTypeKeys =
-    existing && existing.messageTypeKeys.includes(messageTypeKey)
-      ? existing.messageTypeKeys
-      : [...(existing?.messageTypeKeys ?? []), messageTypeKey].sort();
-  const nextHeartbeat = heartbeatSummary(message) ?? existing?.heartbeat;
+  const drafts: Record<string, MavlinkSourceStatsDraft> = {};
+  let totalPackets = current.totalPackets;
+  let totalMissingPackets = current.totalMissingPackets;
+  let totalSequenceGaps = current.totalSequenceGaps;
+  let totalSequenceResets = current.totalSequenceResets;
+  let changed = false;
 
-  const nextSource: MavlinkSourceStats = {
-    sourceKey,
-    peerId: message.peerId,
-    peerAddr: message.peerAddr,
-    systemId: normalizedSystemId,
-    componentId: normalizedComponentId,
-    packetCount: (existing?.packetCount ?? 0) + 1,
-    messageTypeKeys,
-    lastMessageName: message.messageName,
-    lastMessageId: Math.trunc(messageId),
-    lastSequence: normalizedSequence,
-    missingPackets: (existing?.missingPackets ?? 0) + sequenceDelta.missingPackets,
-    sequenceGaps: (existing?.sequenceGaps ?? 0) + sequenceDelta.sequenceGap,
-    sequenceResets: (existing?.sequenceResets ?? 0) + sequenceDelta.sequenceReset,
-    lastSeenMs: message.timestampMs,
-    recentTimestamps,
-    heartbeat: nextHeartbeat,
-  };
-  const sources = { ...current.sources, [sourceKey]: nextSource };
+  for (const message of messages) {
+    const systemId = decodedMetaNumber(message, 'systemId');
+    const componentId = decodedMetaNumber(message, 'componentId');
+    const messageId = decodedMetaNumber(message, 'messageId');
+    const packetSequence =
+      decodedMetaNumber(message, 'packetSequence') ?? decodedMetaNumber(message, 'sequence');
+
+    if (
+      systemId == null
+      || componentId == null
+      || packetSequence == null
+      || messageId == null
+    ) {
+      continue;
+    }
+
+    const normalizedSystemId = Math.trunc(systemId);
+    const normalizedComponentId = Math.trunc(componentId);
+    const normalizedSequence =
+      ((Math.trunc(packetSequence) % MAVLINK_SEQUENCE_MODULO) + MAVLINK_SEQUENCE_MODULO)
+      % MAVLINK_SEQUENCE_MODULO;
+    const sourceKey = mavlinkSourceKey(message, normalizedSystemId, normalizedComponentId);
+    const draft = drafts[sourceKey] ?? createMavlinkSourceStatsDraft(
+      sourceKey,
+      normalizedSystemId,
+      normalizedComponentId,
+      current.sources[sourceKey],
+    );
+    drafts[sourceKey] = draft;
+
+    const sequenceDelta = mavlinkSequenceDelta(draft.lastSequence, normalizedSequence);
+    const normalizedMessageId = Math.trunc(messageId);
+    draft.peerId = message.peerId;
+    draft.peerAddr = message.peerAddr;
+    draft.packetCount += 1;
+    draft.messageTypeKeys.add(`${normalizedMessageId}:${message.messageName}`);
+    draft.lastMessageName = message.messageName;
+    draft.lastMessageId = normalizedMessageId;
+    draft.lastSequence = normalizedSequence;
+    draft.missingPackets += sequenceDelta.missingPackets;
+    draft.sequenceGaps += sequenceDelta.sequenceGap;
+    draft.sequenceResets += sequenceDelta.sequenceReset;
+    draft.lastSeenMs = message.timestampMs;
+    draft.recentTimestamps.push(message.timestampMs);
+    draft.heartbeat = heartbeatSummary(message) ?? draft.heartbeat;
+
+    totalPackets += 1;
+    totalMissingPackets += sequenceDelta.missingPackets;
+    totalSequenceGaps += sequenceDelta.sequenceGap;
+    totalSequenceResets += sequenceDelta.sequenceReset;
+    changed = true;
+  }
+
+  if (!changed) {
+    return current;
+  }
+
+  const sources = { ...current.sources };
+  for (const draft of Object.values(drafts)) {
+    sources[draft.sourceKey] = finalizeMavlinkSourceStatsDraft(draft);
+  }
 
   return {
     sources,
-    totalPackets: current.totalPackets + 1,
-    totalMissingPackets: current.totalMissingPackets + sequenceDelta.missingPackets,
-    totalSequenceGaps: current.totalSequenceGaps + sequenceDelta.sequenceGap,
-    totalSequenceResets: current.totalSequenceResets + sequenceDelta.sequenceReset,
+    totalPackets,
+    totalMissingPackets,
+    totalSequenceGaps,
+    totalSequenceResets,
   };
 }
 
@@ -908,41 +1009,53 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applyDecodedMessages: (events) =>
     set((s) => {
+      const bySession: Record<string, DecodedMessage[]> = {};
+      for (const msg of events) {
+        (bySession[msg.sessionId] ??= []).push(msg);
+      }
+
       const next = { ...s.decodedGroupsBySession };
       let nextMavlinkStats = s.mavlinkProtocolStatsBySession;
       let mavlinkStatsChanged = false;
-      for (const msg of events) {
-        const sid = msg.sessionId;
+      for (const [sid, messages] of Object.entries(bySession)) {
         const groups = { ...(next[sid] ?? {}) };
-        const now = msg.timestampMs;
-        const cutoff = now - RATE_WINDOW_MS;
-        const countDelta = decodedMessageCountDelta(msg);
+        const groupedMessages: Record<
+          string,
+          { countDelta: number; lastMessage: DecodedMessage; timestamps: number[] }
+        > = {};
 
-        const existing = groups[msg.messageKey];
-        if (existing) {
-          const pruned = existing.recentTimestamps
-            .filter((t) => t > cutoff);
-          pruned.push(now);
-          const trimmed = pruned.slice(-MAX_RATE_TIMESTAMPS_PER_GROUP);
-          groups[msg.messageKey] = {
-            ...existing,
-            count: existing.count + countDelta,
+        for (const msg of messages) {
+          const group = groupedMessages[msg.messageKey] ?? {
+            countDelta: 0,
             lastMessage: msg,
-            lastSeenMs: now,
-            recentTimestamps: trimmed,
+            timestamps: [],
           };
-        } else {
-          groups[msg.messageKey] = {
-            messageKey: msg.messageKey,
-            messageName: msg.messageName,
-            count: countDelta,
-            lastMessage: msg,
+          group.countDelta += decodedMessageCountDelta(msg);
+          group.lastMessage = msg;
+          group.timestamps.push(msg.timestampMs);
+          groupedMessages[msg.messageKey] = group;
+        }
+
+        for (const [messageKey, update] of Object.entries(groupedMessages)) {
+          const existing = groups[messageKey];
+          const now = update.lastMessage.timestampMs;
+          const cutoff = now - RATE_WINDOW_MS;
+          const recentTimestamps = appendRecentTimestamps(
+            existing?.recentTimestamps ?? [],
+            update.timestamps,
+            cutoff,
+          );
+
+          groups[messageKey] = {
+            messageKey,
+            messageName: update.lastMessage.messageName,
+            count: (existing?.count ?? 0) + update.countDelta,
+            lastMessage: update.lastMessage,
             lastSeenMs: now,
-            recentTimestamps: [now],
+            recentTimestamps,
           };
         }
 
-        // Evict oldest groups if over cap.
         const keys = Object.keys(groups);
         if (keys.length > MAX_DECODED_GROUPS) {
           const sorted = [...keys].sort(
@@ -956,7 +1069,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         next[sid] = groups;
 
         const currentStats = nextMavlinkStats[sid] ?? EMPTY_MAVLINK_PROTOCOL_STATS;
-        const updatedStats = updateMavlinkProtocolStats(currentStats, msg);
+        const updatedStats = updateMavlinkProtocolStatsBatch(currentStats, messages);
         if (updatedStats !== currentStats) {
           if (!mavlinkStatsChanged) {
             nextMavlinkStats = { ...nextMavlinkStats };
@@ -995,7 +1108,12 @@ export const useSessionStore = create<SessionState>((set) => ({
       for (const [sid, descs] of Object.entries(bySession)) {
         const cur = next[sid] ?? [];
         const existing = new Set(cur.map((d) => d.channelKey));
-        const added = descs.filter((d) => !existing.has(d.channelKey));
+        const added: ChannelDescriptor[] = [];
+        for (const desc of descs) {
+          if (existing.has(desc.channelKey)) continue;
+          existing.add(desc.channelKey);
+          added.push(desc);
+        }
         next[sid] = [...cur, ...added];
       }
       return { channelDescriptorsBySession: next };

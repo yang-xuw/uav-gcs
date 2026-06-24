@@ -25,6 +25,11 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function isOpenableDownloadedLog(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.endsWith('.hlog') || lower.endsWith('.partial.hlog');
+}
+
 export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const unfilteredCatalog = useSessionStore(
@@ -111,7 +116,8 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     downloadProgress?.localPath &&
     (downloadProgress.state === 'complete' ||
       downloadProgress.state === 'partial' ||
-      downloadProgress.state === 'cancelled');
+      downloadProgress.state === 'cancelled') &&
+    isOpenableDownloadedLog(downloadProgress.localPath);
 
   return (
     <div className="bg-slate-800 rounded-lg border border-slate-700 p-3">
@@ -322,13 +328,22 @@ function LogRow({
       <td className="py-1 text-right">
         {isThisDownload ? (
           <span className="text-[10px] text-cyan-400">Downloading...</span>
-        ) : isThisDone && downloadProgress?.localPath ? (
+        ) : isThisDone &&
+          downloadProgress?.localPath &&
+          isOpenableDownloadedLog(downloadProgress.localPath) ? (
           <button
             onClick={() => onOpen(entry.logId, downloadProgress.localPath!)}
             className="text-[10px] text-emerald-400 hover:text-emerald-300 transition-colors"
           >
             Open
           </button>
+        ) : isThisDone && downloadProgress?.localPath ? (
+          <span
+            className="text-[10px] text-emerald-400"
+            title={downloadProgress.localPath}
+          >
+            Saved
+          </span>
         ) : (
           <button
             onClick={() => onDownload(entry.logId)}

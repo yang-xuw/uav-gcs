@@ -23,6 +23,8 @@ const REPEAT_SEND_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const WORKER_IDLE_SLEEP: Duration = Duration::from_millis(5);
 const MAX_REPEAT_SEND_CATCH_UP_PER_LOOP: usize = 32;
 const PEER_SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(250);
+const RAW_FRAME_EMIT_INTERVAL: Duration = Duration::from_millis(16);
+const RAW_FRAME_BATCH_LIMIT: usize = 256;
 const DOCUMENTS_APP_DIR_NAME: &str = "uav-gcs";
 
 // ---------------------------------------------------------------------------
@@ -401,6 +403,8 @@ struct SessionWorker {
     cmd_rx: mpsc::Receiver<WorkerCommand>,
     running: bool,
     frame_id_counter: u64,
+    pending_raw_frames: Vec<RawFrameEvent>,
+    last_raw_frame_emit: Instant,
     repeat_send: Option<RepeatSendState>,
     last_peer_snapshot_emit: Instant,
 }
@@ -478,6 +482,8 @@ impl SessionWorker {
             cmd_rx,
             running: false,
             frame_id_counter: 0,
+            pending_raw_frames: Vec::with_capacity(RAW_FRAME_BATCH_LIMIT),
+            last_raw_frame_emit: Instant::now(),
             repeat_send: None,
             last_peer_snapshot_emit: Instant::now() - PEER_SNAPSHOT_MIN_INTERVAL,
         };
@@ -535,6 +541,7 @@ impl SessionWorker {
             // Read from transport.
             match worker.transport.read_event(&mut rx_buf) {
                 Ok(TransportReadEvent::NoData) => {
+                    worker.flush_raw_frames();
                     worker.sleep_until_next_activity();
                 }
                 Ok(TransportReadEvent::PeerConnected(peer)) => {
@@ -558,6 +565,7 @@ impl SessionWorker {
                     if kind == std::io::ErrorKind::WouldBlock
                         || kind == std::io::ErrorKind::TimedOut
                     {
+                        worker.flush_raw_frames();
                         worker.sleep_until_next_activity();
                     } else {
                         worker.emit_status(
@@ -572,6 +580,7 @@ impl SessionWorker {
         }
 
         // Cleanup.
+        worker.flush_raw_frames();
         worker.parser.on_disconnect();
         for parser in worker.peer_parsers.values_mut() {
             parser.on_disconnect();
@@ -1157,21 +1166,34 @@ impl SessionWorker {
 
         let truncated = data.len() > 256;
 
-        let _ = self.app_handle.emit(
-            "session-raw-frames",
-            vec![RawFrameEvent {
-                session_id: self.session_id.clone(),
-                peer_id: peer.map(|p| p.id.clone()),
-                peer_addr: peer.map(|p| p.addr.clone()),
-                frame_id: self.frame_id_counter.to_string(),
-                timestamp_ms: ts,
-                direction,
-                size_bytes: data.len(),
-                text_preview: Some(text_preview),
-                hex_preview,
-                truncated,
-            }],
-        );
+        self.pending_raw_frames.push(RawFrameEvent {
+            session_id: self.session_id.clone(),
+            peer_id: peer.map(|p| p.id.clone()),
+            peer_addr: peer.map(|p| p.addr.clone()),
+            frame_id: self.frame_id_counter.to_string(),
+            timestamp_ms: ts,
+            direction,
+            size_bytes: data.len(),
+            text_preview: Some(text_preview),
+            hex_preview,
+            truncated,
+        });
+
+        if self.pending_raw_frames.len() >= RAW_FRAME_BATCH_LIMIT
+            || self.last_raw_frame_emit.elapsed() >= RAW_FRAME_EMIT_INTERVAL
+        {
+            self.flush_raw_frames();
+        }
+    }
+
+    fn flush_raw_frames(&mut self) {
+        if self.pending_raw_frames.is_empty() {
+            return;
+        }
+
+        let frames = std::mem::take(&mut self.pending_raw_frames);
+        self.last_raw_frame_emit = Instant::now();
+        let _ = self.app_handle.emit("session-raw-frames", frames);
     }
 
     fn emit_protocol_output(&mut self, output: ProtocolOutput) {

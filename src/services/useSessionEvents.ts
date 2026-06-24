@@ -13,7 +13,61 @@ import {
   onSessionRemoteLogCatalog,
   onSessionRemoteLogDownloadProgress,
   listParsers,
+  type ChannelDescriptor,
+  type ChannelSample,
+  type DecodedMessage,
+  type MavlinkParameterValue,
+  type RawFrameEvent,
+  type RemoteLogDownloadProgress,
+  type SessionLogEntry,
 } from './SessionBridge';
+
+const STORE_EVENT_BATCH_DELAY_MS = 16;
+const STORE_EVENT_MAX_BATCH_SIZE = 20000;
+
+interface EventBatcher<T> {
+  push: (events: T[]) => void;
+  flush: () => void;
+  cancel: () => void;
+}
+
+function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
+  let buffer: T[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const flush = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (buffer.length === 0) return;
+    const events = buffer;
+    buffer = [];
+    apply(events);
+  };
+
+  return {
+    push(events) {
+      if (events.length === 0) return;
+      buffer.push(...events);
+      if (buffer.length >= STORE_EVENT_MAX_BATCH_SIZE) {
+        flush();
+        return;
+      }
+      if (!timer) {
+        timer = setTimeout(flush, STORE_EVENT_BATCH_DELAY_MS);
+      }
+    },
+    flush,
+    cancel() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      buffer = [];
+    },
+  };
+}
 
 /**
  * Subscribe once at app level for generic session events.
@@ -24,6 +78,36 @@ export function useSessionEvents() {
   useEffect(() => {
     let disposed = false;
     const unsubs: (() => void)[] = [];
+    const rawFrameBatcher = createEventBatcher<RawFrameEvent>(
+      (events) => useSessionStore.getState().applyRawFrames(events),
+    );
+    const decodedMessageBatcher = createEventBatcher<DecodedMessage>(
+      (events) => useSessionStore.getState().applyDecodedMessages(events),
+    );
+    const channelDescriptorBatcher = createEventBatcher<ChannelDescriptor>(
+      (events) => useSessionStore.getState().applyChannelDescriptors(events),
+    );
+    const channelSampleBatcher = createEventBatcher<ChannelSample>(
+      (events) => useSessionStore.getState().applyChannelSamples(events),
+    );
+    const logBatcher = createEventBatcher<SessionLogEntry>(
+      (events) => useSessionStore.getState().applyLogs(events),
+    );
+    const mavlinkParamBatcher = createEventBatcher<MavlinkParameterValue>(
+      (events) => useSessionStore.getState().applyMavlinkParams(events),
+    );
+    const remoteLogProgressBatcher = createEventBatcher<RemoteLogDownloadProgress>(
+      (events) => useSessionStore.getState().applyRemoteLogDownloadProgress(events),
+    );
+    const batchers = [
+      rawFrameBatcher,
+      decodedMessageBatcher,
+      channelDescriptorBatcher,
+      channelSampleBatcher,
+      logBatcher,
+      mavlinkParamBatcher,
+      remoteLogProgressBatcher,
+    ];
 
     // Load parser list on startup.
     listParsers()
@@ -56,27 +140,27 @@ export function useSessionEvents() {
     }));
 
     register(onSessionRawFrames((events) => {
-      useSessionStore.getState().applyRawFrames(events);
+      if (!disposed) rawFrameBatcher.push(events);
     }));
 
     register(onSessionDecodedMessages((events) => {
-      useSessionStore.getState().applyDecodedMessages(events);
+      if (!disposed) decodedMessageBatcher.push(events);
     }));
 
     register(onSessionChannelDescriptors((events) => {
-      useSessionStore.getState().applyChannelDescriptors(events);
+      if (!disposed) channelDescriptorBatcher.push(events);
     }));
 
     register(onSessionChannelSamples((events) => {
-      useSessionStore.getState().applyChannelSamples(events);
+      if (!disposed) channelSampleBatcher.push(events);
     }));
 
     register(onSessionLogs((events) => {
-      useSessionStore.getState().applyLogs(events);
+      if (!disposed) logBatcher.push(events);
     }));
 
     register(onSessionMavlinkParams((events) => {
-      useSessionStore.getState().applyMavlinkParams(events);
+      if (!disposed) mavlinkParamBatcher.push(events);
     }));
 
     register(onSessionPeers((event) => {
@@ -88,11 +172,13 @@ export function useSessionEvents() {
     }));
 
     register(onSessionRemoteLogDownloadProgress((events) => {
-      useSessionStore.getState().applyRemoteLogDownloadProgress(events);
+      if (!disposed) remoteLogProgressBatcher.push(events);
     }));
 
     return () => {
       disposed = true;
+      batchers.forEach((batcher) => batcher.flush());
+      batchers.forEach((batcher) => batcher.cancel());
       unsubs.forEach((fn) => fn());
     };
   }, []);
