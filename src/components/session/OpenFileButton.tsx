@@ -1,0 +1,100 @@
+import { open } from '@tauri-apps/plugin-dialog';
+import { FolderOpen } from 'lucide-react';
+import { openSessionArchivePath } from '../../services/SessionArchive';
+import {
+  connectSession,
+  createSession,
+  type SessionConfig,
+} from '../../services/SessionBridge';
+import { appendAppLog } from '../../store/useAppLogStore';
+import { useSessionStore } from '../../store/useSessionStore';
+
+type SupportedFileKind = 'ugs' | 'hlog' | 'ulg';
+
+function fileKind(path: string): SupportedFileKind | null {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.ugs')) return 'ugs';
+  if (lower.endsWith('.hlog')) return 'hlog';
+  if (lower.endsWith('.ulg')) return 'ulg';
+  return null;
+}
+
+export default function OpenFileButton() {
+  const addSession = useSessionStore((s) => s.addSession);
+  const setActiveSession = useSessionStore((s) => s.setActiveSession);
+  const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
+  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+
+  const handleOpen = async () => {
+    setWorkspaceError(null);
+
+    try {
+      const selected = await open({
+        title: 'Open',
+        filters: [
+          {
+            name: 'UAV GCS Files',
+            extensions: ['ugs', 'hlog', 'ulg'],
+          },
+        ],
+        multiple: false,
+      });
+      if (typeof selected !== 'string') return;
+
+      const kind = fileKind(selected);
+      if (!kind) {
+        throw new Error('Unsupported file type. Select a .ugs, .hlog, or .ulg file.');
+      }
+
+      if (kind === 'ugs') {
+        const result = await openSessionArchivePath(selected);
+        appendAppLog({
+          level: 'info',
+          scope: `session:${result.sessionId}`,
+          message: `Opened UGS: ${result.name}`,
+        });
+        return;
+      }
+
+      const id = crypto.randomUUID();
+      const name = selected.split(/[/\\]/).pop() ?? selected;
+      const config: SessionConfig = {
+        id,
+        name,
+        transport: {
+          kind: 'file',
+          path: selected,
+          readOnly: true,
+        },
+        parser: { id: kind },
+      };
+
+      await createSession(config);
+      addSession(config);
+      setActiveSession(id);
+      setSessionStatusLocally(id, 'loading');
+      await connectSession(id);
+      appendAppLog({
+        level: 'info',
+        scope: kind,
+        message: `Opened ${kind.toUpperCase()} file: ${name}`,
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('Failed to open file:', e);
+      setWorkspaceError(`Failed to open file: ${message}`);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleOpen()}
+      className="flex h-9 w-full items-center gap-2 rounded-md border border-slate-800 px-3 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-900 hover:text-emerald-300"
+      title="Open a .ugs, .hlog, or .ulg file"
+    >
+      <FolderOpen size={14} />
+      Open
+    </button>
+  );
+}

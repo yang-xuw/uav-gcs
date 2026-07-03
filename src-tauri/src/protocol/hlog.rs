@@ -359,11 +359,7 @@ impl HlogAdapter {
     }
 
     fn build_retained_sample_output(&self) -> Vec<ChannelSample> {
-        let total_len = self
-            .sample_buffers
-            .values()
-            .map(Vec::len)
-            .sum::<usize>();
+        let total_len = self.sample_buffers.values().map(Vec::len).sum::<usize>();
         let mut samples = Vec::with_capacity(total_len);
 
         for (channel_key, points) in &self.sample_buffers {
@@ -979,6 +975,11 @@ mod tests {
 
         assert!(desired_pos_samples.len() <= MAX_HLOG_SAMPLES_PER_CHANNEL);
         assert!(desired_pos_samples.len() > MAX_HLOG_SAMPLES_PER_CHANNEL / 2);
-        assert_eq!(desired_pos_samples.first().map(|sample| sample.timestamp_ms), Some(0));
+        assert_eq!(
+            desired_pos_samples
+                .first()
+                .map(|sample| sample.timestamp_ms),
+            Some(0)
+        );
     }
 }

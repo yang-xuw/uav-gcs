@@ -8,6 +8,7 @@
     "build": "vite build",
     "typecheck": "tsc -b",
     "lint": "eslint .",
+    "metadata:px4": "node tools/generate-px4-parameter-metadata.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

@@ -23,8 +23,9 @@ const REPEAT_SEND_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const WORKER_IDLE_SLEEP: Duration = Duration::from_millis(5);
 const MAX_REPEAT_SEND_CATCH_UP_PER_LOOP: usize = 32;
 const PEER_SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(250);
-const RAW_FRAME_EMIT_INTERVAL: Duration = Duration::from_millis(16);
-const RAW_FRAME_BATCH_LIMIT: usize = 256;
+const RAW_FRAME_EMIT_INTERVAL: Duration = Duration::from_millis(50);
+const RAW_FRAME_BATCH_LIMIT: usize = 512;
+const CHANNEL_SAMPLE_EMIT_BATCH_LIMIT: usize = 5000;
 const DOCUMENTS_APP_DIR_NAME: &str = "uav-gcs";
 
 // ---------------------------------------------------------------------------
@@ -186,10 +187,7 @@ impl SessionManager {
             };
 
             let download_root = if parser_id == "mavlink" {
-                Some(crate::session::manager::make_download_dir(
-                    &app_for_worker,
-                    &sid_clone,
-                ))
+                Some(crate::session::manager::make_download_dir(&app_for_worker))
             } else {
                 None
             };
@@ -638,13 +636,13 @@ impl SessionWorker {
             // MAX_RECORDS_PER_ON_RX buffered records.
             loop {
                 let drain_output = parser.on_rx(&[], 0);
-                if drain_output.decoded_messages.is_empty()
-                    && drain_output.channel_samples.is_empty()
-                    && drain_output.mavlink_params.is_empty()
-                {
+                let is_empty = drain_output.is_empty();
+                if !is_empty {
+                    emit_output_for(&sid, &app_handle, drain_output);
+                }
+                if is_empty && !parser.has_pending_input() {
                     break;
                 }
-                emit_output_for(&sid, &app_handle, drain_output);
             }
         }
 
@@ -704,10 +702,10 @@ impl SessionWorker {
         );
     }
 
-    fn create_peer_parser(&self, peer_id: &str) -> Result<Box<dyn ProtocolAdapter>, String> {
+    fn create_peer_parser(&self, _peer_id: &str) -> Result<Box<dyn ProtocolAdapter>, String> {
         let mut parser = registry::create_parser(&self.parser_id)?;
         if let Some(root) = &self.download_root {
-            parser.set_download_root(root.join(peer_id));
+            parser.set_download_root(root.clone());
         }
         parser.on_connect()?;
         Ok(parser)
@@ -1244,20 +1242,18 @@ impl SessionWorker {
         }
 
         if !output.channel_samples.is_empty() {
-            let _ = self.app_handle.emit(
-                "session-channel-samples",
-                output
-                    .channel_samples
-                    .iter()
-                    .map(|s| ChannelSample {
-                        session_id: sid.clone(),
-                        peer_id: peer.map(|p| p.id.clone()),
-                        peer_addr: peer.map(|p| p.addr.clone()),
-                        channel_key: scoped_peer_key(peer, &s.channel_key),
-                        ..s.clone()
-                    })
-                    .collect::<Vec<_>>(),
-            );
+            let samples = output
+                .channel_samples
+                .iter()
+                .map(|s| ChannelSample {
+                    session_id: sid.clone(),
+                    peer_id: peer.map(|p| p.id.clone()),
+                    peer_addr: peer.map(|p| p.addr.clone()),
+                    channel_key: scoped_peer_key(peer, &s.channel_key),
+                    ..s.clone()
+                })
+                .collect::<Vec<_>>();
+            emit_channel_samples_in_batches(&self.app_handle, samples);
         }
 
         if !output.logs.is_empty() {
@@ -1385,19 +1381,17 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
     }
 
     if !output.channel_samples.is_empty() {
-        let _ = app_handle.emit(
-            "session-channel-samples",
-            output
-                .channel_samples
-                .iter()
-                .map(|s| ChannelSample {
-                    session_id: sid.to_string(),
-                    peer_id: None,
-                    peer_addr: None,
-                    ..s.clone()
-                })
-                .collect::<Vec<_>>(),
-        );
+        let samples = output
+            .channel_samples
+            .iter()
+            .map(|s| ChannelSample {
+                session_id: sid.to_string(),
+                peer_id: None,
+                peer_addr: None,
+                ..s.clone()
+            })
+            .collect::<Vec<_>>();
+        emit_channel_samples_in_batches(app_handle, samples);
     }
 
     if !output.logs.is_empty() {
@@ -1465,6 +1459,12 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
     }
 }
 
+fn emit_channel_samples_in_batches(app_handle: &AppHandle, samples: Vec<ChannelSample>) {
+    for chunk in samples.chunks(CHANNEL_SAMPLE_EMIT_BATCH_LIMIT) {
+        let _ = app_handle.emit("session-channel-samples", chunk.to_vec());
+    }
+}
+
 fn scoped_peer_key(peer: Option<&TransportPeer>, key: &str) -> String {
     match peer {
         Some(peer) => format!("peer:{}:{}", peer.id, key),
@@ -1505,9 +1505,9 @@ fn now_millis() -> u64 {
 // Config validation
 // ---------------------------------------------------------------------------
 
-/// Determine the per-session download directory for remote logs.
-pub(crate) fn make_download_dir(app_handle: &AppHandle, session_id: &str) -> std::path::PathBuf {
-    let base = app_handle
+/// Determine the application document root for downloaded logs.
+pub(crate) fn make_download_dir(app_handle: &AppHandle) -> std::path::PathBuf {
+    app_handle
         .path()
         .document_dir()
         .map(|documents| documents.join(DOCUMENTS_APP_DIR_NAME))
@@ -1520,19 +1520,22 @@ pub(crate) fn make_download_dir(app_handle: &AppHandle, session_id: &str) -> std
                 .path()
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        });
-    base.join("remote-logs").join(session_id)
+        })
 }
 
 fn validate_session_config(config: &SessionConfig) -> Result<(), String> {
     let is_file = matches!(config.transport, TransportConfig::File { .. });
-    let is_hlog = matches!(config.parser, ParserConfig::Hlog { .. });
+    let is_file_log_parser = matches!(config.parser, ParserConfig::Hlog { .. })
+        || matches!(
+            config.parser,
+            ParserConfig::Custom { ref id, .. } if id == "ulg"
+        );
 
-    if is_file && !is_hlog {
-        return Err("File transport requires HLOG parser".into());
+    if is_file && !is_file_log_parser {
+        return Err("File transport requires HLOG or ULG parser".into());
     }
-    if is_hlog && !is_file {
-        return Err("HLOG parser requires file transport".into());
+    if is_file_log_parser && !is_file {
+        return Err("HLOG/ULG parser requires file transport".into());
     }
     if let TransportConfig::File { read_only, .. } = &config.transport {
         if !read_only {

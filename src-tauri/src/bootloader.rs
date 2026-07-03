@@ -61,7 +61,11 @@ impl std::fmt::Display for BootloaderError {
             BootloaderError::Io(e) => write!(f, "Serial I/O error: {}", e),
             BootloaderError::Protocol(msg) => write!(f, "{}", msg),
             BootloaderError::CrcMismatch { local, board } => {
-                write!(f, "CRC mismatch: local=0x{:08X}, board=0x{:08X}", local, board)
+                write!(
+                    f,
+                    "CRC mismatch: local=0x{:08X}, board=0x{:08X}",
+                    local, board
+                )
             }
             BootloaderError::Cancelled => write!(f, "Cancelled by user"),
         }
@@ -138,7 +142,11 @@ fn px4_crc32_fill_ff(count: usize, state: u32) -> u32 {
 
 // --- Serial helpers ---
 
-fn open_port(port_name: &str, baud: u32, timeout: Duration) -> Result<Box<dyn SerialPort>, BootloaderError> {
+fn open_port(
+    port_name: &str,
+    baud: u32,
+    timeout: Duration,
+) -> Result<Box<dyn SerialPort>, BootloaderError> {
     Ok(serialport::new(port_name, baud)
         .data_bits(serialport::DataBits::Eight)
         .flow_control(serialport::FlowControl::None)
@@ -272,13 +280,12 @@ pub fn find_candidate_ports() -> Vec<String> {
 
 fn serial_port_label(port: &serialport::SerialPortInfo) -> String {
     match &port.port_type {
-        serialport::SerialPortType::UsbPort(info) => {
-            info.product
-                .as_deref()
-                .or(info.manufacturer.as_deref())
-                .unwrap_or("USB Serial")
-                .to_string()
-        }
+        serialport::SerialPortType::UsbPort(info) => info
+            .product
+            .as_deref()
+            .or(info.manufacturer.as_deref())
+            .unwrap_or("USB Serial")
+            .to_string(),
         serialport::SerialPortType::BluetoothPort => "Bluetooth".to_string(),
         serialport::SerialPortType::PciPort => "PCI".to_string(),
         serialport::SerialPortType::Unknown => "Unknown".to_string(),
@@ -329,10 +336,7 @@ fn detection_loop(
 
             if !printed.contains(p) {
                 printed.push(p.clone());
-                let _ = app_handle.emit(
-                    "log-msg",
-                    format!("Bootloader scan: found port {}", p),
-                );
+                let _ = app_handle.emit("log-msg", format!("Bootloader scan: found port {}", p));
             }
 
             let mut ser = match open_port(p, 115200, Duration::from_millis(250)) {
@@ -345,10 +349,8 @@ fn detection_loop(
                     let mut info = match read_device_info(ser.as_mut()) {
                         Ok(info) => info,
                         Err(e) => {
-                            let _ = app_handle.emit(
-                                "log-msg",
-                                format!("Sync ok but failed to read info: {}", e),
-                            );
+                            let _ = app_handle
+                                .emit("log-msg", format!("Sync ok but failed to read info: {}", e));
                             continue;
                         }
                     };
@@ -396,16 +398,16 @@ pub fn flash_firmware(
     cancel_flag: &AtomicBool,
     flags: FlashFlags,
 ) -> Result<(), BootloaderError> {
-    emit_progress(app_handle, "syncing", 0.0, &format!("Opening {}", port_name));
+    emit_progress(
+        app_handle,
+        "syncing",
+        0.0,
+        &format!("Opening {}", port_name),
+    );
 
     let mut port = open_port(port_name, 115200, Duration::from_millis(250))?;
 
-    try_sync(
-        port.as_mut(),
-        8,
-        Duration::from_millis(250),
-        cancel_flag,
-    )?;
+    try_sync(port.as_mut(), 8, Duration::from_millis(250), cancel_flag)?;
 
     emit_progress(app_handle, "reading-info", 5.0, "Reading device info...");
     port.set_timeout(Duration::from_secs(2))?;
@@ -434,9 +436,8 @@ pub fn flash_firmware(
         }
     }
 
-    let mut fw = std::fs::read(firmware_path).map_err(|e| {
-        BootloaderError::Protocol(format!("cannot read firmware file: {}", e))
-    })?;
+    let mut fw = std::fs::read(firmware_path)
+        .map_err(|e| BootloaderError::Protocol(format!("cannot read firmware file: {}", e)))?;
 
     if fw.is_empty() {
         return Err(BootloaderError::Protocol("firmware file is empty".into()));

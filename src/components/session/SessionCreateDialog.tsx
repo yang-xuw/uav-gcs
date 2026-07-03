@@ -35,15 +35,19 @@ const SERIAL_BAUD_OPTIONS = [
   '2000000',
 ];
 
-type FileSessionKind = 'hlog' | 'ugs';
+type FileSessionKind = 'hlog' | 'ulg' | 'ugs';
 
 const FILE_SESSION_KINDS: Array<{ id: FileSessionKind; label: string }> = [
   { id: 'hlog', label: 'HLOG' },
+  { id: 'ulg', label: 'ULG' },
   { id: 'ugs', label: 'UGS' },
 ];
 
 function inferFileSessionKind(path: string): FileSessionKind {
-  return path.trim().toLowerCase().endsWith('.ugs') ? 'ugs' : 'hlog';
+  const lower = path.trim().toLowerCase();
+  if (lower.endsWith('.ugs')) return 'ugs';
+  if (lower.endsWith('.ulg') || lower.endsWith('.partial.ulg')) return 'ulg';
+  return 'hlog';
 }
 
 function describeSerialPort(port: SerialPortInfo): string {
@@ -73,6 +77,8 @@ function buildParserConfig(id: string): ParserConfig {
       return { id: 'mavlink' };
     case 'hlog':
       return { id: 'hlog' };
+    case 'ulg':
+      return { id: 'ulg' };
     default:
       return { id };
   }
@@ -117,7 +123,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
   const isEdit = !!editSessionId;
   const isFileTransport = transportKind === 'file';
-  const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog');
+  const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog' && p.id !== 'ulg');
   const orderedSessions = sessionOrder
     .map((id) => sessionsById[id])
     .filter(Boolean) as SessionConfig[];
@@ -274,12 +280,15 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
   const handleBrowseFile = async () => {
     const isUgs = fileSessionKind === 'ugs';
+    const isUlg = fileSessionKind === 'ulg';
     const selected = await openFileDialog({
-      title: isUgs ? 'Select UGS File' : 'Select HLOG File',
+      title: isUgs ? 'Select UGS File' : isUlg ? 'Select ULG File' : 'Select HLOG File',
       filters: [
         isUgs
           ? { name: 'UAV GCS Session', extensions: ['ugs'] }
-          : { name: 'HLOG', extensions: ['hlog'] },
+          : isUlg
+            ? { name: 'ULG', extensions: ['ulg'] }
+            : { name: 'HLOG', extensions: ['hlog'] },
       ],
       multiple: false,
     });
@@ -362,7 +371,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       return;
     }
 
-    const effectiveParserId = transport.kind === 'file' ? 'hlog' : parserId;
+    const effectiveParserId =
+      transport.kind === 'file' ? (fileSessionKind === 'ulg' ? 'ulg' : 'hlog') : parserId;
     const parser = buildParserConfig(effectiveParserId);
 
     const config: SessionConfig = {
@@ -432,7 +442,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 if (tk.id === 'file') {
                   setFileSessionKind('hlog');
                   setParserId('hlog');
-                } else if (parserId === 'hlog') {
+                } else if (parserId === 'hlog' || parserId === 'ulg') {
                   setParserId('mavlink');
                 }
               }}
@@ -703,6 +713,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 placeholder={
                   fileSessionKind === 'ugs'
                     ? '/path/to/session.ugs'
+                    : fileSessionKind === 'ulg'
+                      ? '/path/to/log.ulg'
                     : '/path/to/log.hlog'
                 }
                 className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
@@ -730,6 +742,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 onClick={() => {
                   setFileSessionKind(kind.id);
                   if (kind.id === 'hlog') setParserId('hlog');
+                  if (kind.id === 'ulg') setParserId('ulg');
                   if (filePath && inferFileSessionKind(filePath) !== kind.id) {
                     setFilePath('');
                   }

@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
 import { loadMavlinkFlightPanel } from './protocolPanelPreload';
+import type { MavlinkToolPanelTabId } from './sessionPanelPreload';
 
 const MavlinkFlightPanel = lazy(loadMavlinkFlightPanel);
 
@@ -10,13 +11,14 @@ const MavlinkFlightPanel = lazy(loadMavlinkFlightPanel);
 
 interface Props {
   sessionId: string;
+  onOpenPanel?: (tab: MavlinkToolPanelTabId) => void;
 }
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
-export default function ProtocolPanelHost({ sessionId }: Props) {
+export default function ProtocolPanelHost({ sessionId, onOpenPanel }: Props) {
   const caps = useSessionStore((s) => {
     const parserId = s.sessionsById[sessionId]?.parser.id;
     if (!parserId) return null;
@@ -43,7 +45,7 @@ export default function ProtocolPanelHost({ sessionId }: Props) {
             </div>
           }
         >
-          <MavlinkFlightPanel sessionId={sessionId} />
+          <MavlinkFlightPanel sessionId={sessionId} onOpenPanel={onOpenPanel} />
         </Suspense>
       );
     default:

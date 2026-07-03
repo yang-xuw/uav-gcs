@@ -676,6 +676,7 @@ export default function PlotChartPanel({
   const liveUpdateFrameRef = useRef<number | null>(null);
   const lastPlotRefreshAtRef = useRef(0);
   const xViewManuallyAdjustedRef = useRef(initialViewState.xManuallyAdjusted);
+  const xLiveFollowSpanRef = useRef<number | null>(null);
 
   const pausedRef = useRef(config.paused);
   const dragModeRef = useRef(config.dragMode);
@@ -1062,9 +1063,17 @@ export default function PlotChartPanel({
 
     const plot = plotRef.current;
     const fields = selectedFieldOptionsRef.current;
-    if (!plot || fields.length === 0 || pausedRef.current) return;
-
     const currentXAxisChannelKey = xAxisChannelKeyRef.current;
+    const allowPausedFacetedAutoRefresh =
+      Boolean(currentXAxisChannelKey) && !xViewManuallyAdjustedRef.current;
+    if (
+      !plot ||
+      fields.length === 0 ||
+      (pausedRef.current && !allowPausedFacetedAutoRefresh)
+    ) {
+      return;
+    }
+
     const faceted = Boolean(currentXAxisChannelKey);
     const aligned = buildAlignedData(
       sampleMapRef.current,
@@ -1091,10 +1100,13 @@ export default function PlotChartPanel({
       viewRef.current.x && Number.isFinite(viewRef.current.x.max - viewRef.current.x.min)
         ? viewRef.current.x.max - viewRef.current.x.min
         : LIVE_WINDOW_S;
+    const liveFollowSpan = xLiveFollowSpanRef.current;
     const nextWindow = faceted
-      ? xViewManuallyAdjustedRef.current && viewRef.current.x
+      ? pausedRef.current && xViewManuallyAdjustedRef.current && viewRef.current.x
         ? viewRef.current.x
-        : computeFullWindow(xs, minXSpan)
+        : !pausedRef.current && liveFollowSpan != null
+          ? computeFollowWindow(xs, liveFollowSpan, minXSpan)
+          : computeFullWindow(xs, minXSpan)
       : computeFollowWindow(xs, currentSpan, minXSpan);
 
     applyScaleRanges(plot, nextWindow);
@@ -1122,6 +1134,19 @@ export default function PlotChartPanel({
       let panY = false;
       let lastClientX = 0;
       let lastClientY = 0;
+
+      const trackCustomXRangeInteraction = (nextX: { min: number; max: number }) => {
+        if (!xAxisChannelKeyRef.current) return;
+
+        if (pausedRef.current) {
+          xViewManuallyAdjustedRef.current = true;
+          xLiveFollowSpanRef.current = null;
+          return;
+        }
+
+        xViewManuallyAdjustedRef.current = false;
+        xLiveFollowSpanRef.current = nextX.max - nextX.min;
+      };
 
       const handleWheel = (event: WheelEvent) => {
         if (event.shiftKey) {
@@ -1176,15 +1201,16 @@ export default function PlotChartPanel({
           nextY = zoomRange(yScale.min, yScale.max, anchorY, factor, MIN_Y_SPAN);
         }
 
-        if (nextX && !pausedRef.current && !xAxisChannelKeyRef.current) {
+        if (nextX && !pausedRef.current) {
+          const facetedX = Boolean(xAxisChannelKeyRef.current);
           const xs = dataRef.current
-            ? getPrimaryXs(dataRef.current, false)
+            ? getPrimaryXs(dataRef.current, facetedX)
             : [];
           nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min, minXSpan);
         }
 
         if (inXAxisRegion && nextX) {
-          if (xAxisChannelKeyRef.current) xViewManuallyAdjustedRef.current = true;
+          trackCustomXRangeInteraction(nextX);
           applyScaleRanges(plot, nextX);
           updateCursorOverlay(plot);
           return;
@@ -1196,9 +1222,7 @@ export default function PlotChartPanel({
           return;
         }
 
-        if (nextX && xAxisChannelKeyRef.current) {
-          xViewManuallyAdjustedRef.current = true;
-        }
+        if (nextX) trackCustomXRangeInteraction(nextX);
         applyScaleRanges(plot, nextX, nextY);
 
         updateCursorOverlay(plot);
@@ -1206,7 +1230,7 @@ export default function PlotChartPanel({
 
       const handleMouseDown = (event: MouseEvent) => {
         if (dragModeRef.current !== 'pan' || event.button !== 0) return;
-        panX = pausedRef.current || Boolean(xAxisChannelKeyRef.current);
+        panX = pausedRef.current;
         panY = yModeRef.current === 'fixed';
         if (!panX && !panY) return;
 
@@ -1237,7 +1261,10 @@ export default function PlotChartPanel({
           const xSpan = xScale.max - xScale.min;
           const dxValue = (dxPx / width) * xSpan;
           nextX = { min: xScale.min - dxValue, max: xScale.max - dxValue };
-          if (xAxisChannelKeyRef.current) xViewManuallyAdjustedRef.current = true;
+          if (xAxisChannelKeyRef.current) {
+            xViewManuallyAdjustedRef.current = true;
+            xLiveFollowSpanRef.current = null;
+          }
         }
 
         if (
@@ -1406,9 +1433,10 @@ export default function PlotChartPanel({
                 ? MIN_VALUE_X_SPAN
                 : MIN_X_SPAN_S;
               if (nextX.max - nextX.min >= minXSpan) {
-                if (!pausedRef.current && !xAxisChannelKeyRef.current) {
+                if (!pausedRef.current) {
+                  const facetedX = Boolean(xAxisChannelKeyRef.current);
                   const xs = dataRef.current
-                    ? getPrimaryXs(dataRef.current, false)
+                    ? getPrimaryXs(dataRef.current, facetedX)
                     : [];
                   nextX = computeFollowWindow(
                     xs,
@@ -1418,7 +1446,13 @@ export default function PlotChartPanel({
                 }
                 nextXRange = nextX;
                 if (xAxisChannelKeyRef.current) {
-                  xViewManuallyAdjustedRef.current = true;
+                  if (pausedRef.current) {
+                    xViewManuallyAdjustedRef.current = true;
+                    xLiveFollowSpanRef.current = null;
+                  } else {
+                    xViewManuallyAdjustedRef.current = false;
+                    xLiveFollowSpanRef.current = nextX.max - nextX.min;
+                  }
                 }
               }
             }
@@ -1550,11 +1584,18 @@ export default function PlotChartPanel({
         : xAxisChannelKey
           ? fullXSpan
           : LIVE_WINDOW_S;
-    const initialWindow = previousView.x ?? (
-      pausedRef.current || faceted
-        ? fullWindow
-        : computeFollowWindow(initialXs, currentSpan, minXSpan)
-    );
+    const shouldRestorePreviousX =
+      previousView.x &&
+      (!faceted || (pausedRef.current && xViewManuallyAdjustedRef.current));
+    const initialWindow = shouldRestorePreviousX
+      ? previousView.x!
+      : faceted
+        ? !pausedRef.current && xLiveFollowSpanRef.current != null
+          ? computeFollowWindow(initialXs, xLiveFollowSpanRef.current, minXSpan)
+          : fullWindow
+        : pausedRef.current
+          ? fullWindow
+          : computeFollowWindow(initialXs, currentSpan, minXSpan);
 
     const initialYRange =
       previousView.y ??
@@ -1613,10 +1654,19 @@ export default function PlotChartPanel({
       return;
     }
 
-    if (pausedRef.current || liveUpdateFrameRef.current != null) return;
+    const shouldRefreshPausedFaceted =
+      pausedRef.current &&
+      Boolean(xAxisChannelKeyRef.current) &&
+      !xViewManuallyAdjustedRef.current;
+    if (
+      (pausedRef.current && !shouldRefreshPausedFaceted) ||
+      liveUpdateFrameRef.current != null
+    ) {
+      return;
+    }
 
     const refreshWhenDue = (frameTime: number) => {
-      if (pausedRef.current) {
+      if (pausedRef.current && !shouldRefreshPausedFaceted) {
         liveUpdateFrameRef.current = null;
         return;
       }
@@ -1736,6 +1786,7 @@ export default function PlotChartPanel({
     handledClearEpochRef.current = clearEpoch;
     clearEpochRef.current = clearEpoch;
     xViewManuallyAdjustedRef.current = false;
+    xLiveFollowSpanRef.current = null;
     if (liveUpdateFrameRef.current != null) {
       cancelAnimationFrame(liveUpdateFrameRef.current);
       liveUpdateFrameRef.current = null;
@@ -1787,7 +1838,27 @@ export default function PlotChartPanel({
   ]);
 
   const togglePause = () => {
-    onConfigChange({ ...config, paused: !config.paused });
+    const nextPaused = !config.paused;
+    const nextViewState = config.viewState ?? EMPTY_PLOT_VIEW_STATE;
+
+    if (!nextPaused && xAxisChannelKey && viewRef.current.x) {
+      xViewManuallyAdjustedRef.current = false;
+      xLiveFollowSpanRef.current = Math.max(
+        viewRef.current.x.max - viewRef.current.x.min,
+        MIN_VALUE_X_SPAN,
+      );
+    }
+
+    onConfigChange({
+      ...config,
+      paused: nextPaused,
+      viewState: !nextPaused && xAxisChannelKey
+        ? {
+            ...nextViewState,
+            xManuallyAdjusted: false,
+          }
+        : config.viewState,
+    });
   };
 
   const toggleDragMode = () => {
@@ -1826,6 +1897,7 @@ export default function PlotChartPanel({
     if (!plot || !data) return;
 
     xViewManuallyAdjustedRef.current = false;
+    xLiveFollowSpanRef.current = null;
     const faceted = Boolean(xAxisChannelKey);
     const xs = getPrimaryXs(data, faceted);
     const minXSpan = xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
@@ -1854,11 +1926,17 @@ export default function PlotChartPanel({
     setSelectionError(null);
     viewRef.current.x = null;
     xViewManuallyAdjustedRef.current = false;
+    xLiveFollowSpanRef.current = null;
     setCursorInfo(null);
     onConfigChange({
       ...config,
       selectedMessageName: messageName,
       xAxisChannelKey: '',
+      viewState: {
+        ...(config.viewState ?? EMPTY_PLOT_VIEW_STATE),
+        x: null,
+        xManuallyAdjusted: false,
+      },
     });
   };
 
@@ -1880,10 +1958,16 @@ export default function PlotChartPanel({
   const handleXAxisChange = (channelKey: string) => {
     viewRef.current.x = null;
     xViewManuallyAdjustedRef.current = false;
+    xLiveFollowSpanRef.current = null;
     setCursorInfo(null);
     onConfigChange({
       ...config,
       xAxisChannelKey: channelKey,
+      viewState: {
+        ...(config.viewState ?? EMPTY_PLOT_VIEW_STATE),
+        x: null,
+        xManuallyAdjusted: false,
+      },
     });
   };
 
@@ -2070,7 +2154,7 @@ export default function PlotChartPanel({
             onKeyDown={(event) => {
               if (event.key === 'Enter') event.currentTarget.blur();
             }}
-            className="h-5 w-14 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            className="h-5 w-20 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
             aria-label="Maximum plotted points per field"
           />
         </label>

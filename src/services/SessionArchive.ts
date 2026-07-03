@@ -1,4 +1,4 @@
-import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import { join as joinPath } from '@tauri-apps/api/path';
 import {
   ensureSessionArchiveDirectory,
@@ -367,20 +367,4 @@ export async function openSessionArchivePath(path: string): Promise<OpenSessionA
     rawFrameCount: rawFrames.length,
     logCount: logs.length,
   };
-}
-
-export async function openSessionArchiveFromFile(): Promise<OpenSessionArchiveResult | null> {
-  const selected = await openFileDialog({
-    title: 'Open UGS',
-    filters: [
-      {
-        name: 'UAV GCS Session',
-        extensions: ['ugs'],
-      },
-    ],
-    multiple: false,
-  });
-
-  if (!selected) return null;
-  return openSessionArchivePath(selected as string);
 }

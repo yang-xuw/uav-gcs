@@ -7,8 +7,7 @@ import {
 } from '../../services/SessionBridge';
 import { isSessionArchiveConfig } from '../../services/SessionArchive';
 import { useSessionStore } from '../../store/useSessionStore';
-import OpenHlogButton from './OpenHlogButton';
-import OpenSessionArchiveButton from './OpenSessionArchiveButton';
+import OpenFileButton from './OpenFileButton';
 
 interface Props {
   onCreate: () => void;
@@ -187,8 +186,7 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
             Flash
           </button>
 
-          <OpenHlogButton />
-          <OpenSessionArchiveButton />
+          <OpenFileButton />
         </div>
       </div>
     </div>

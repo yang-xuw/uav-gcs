@@ -1,11 +1,10 @@
 import { useEffect, useRef } from 'react';
-import { Power, ShieldAlert, Battery, Signal } from 'lucide-react';
+import { Battery, FileClock, Power, ShieldAlert, Signal, SlidersHorizontal } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet';
 import { useSessionStore } from '../../../store/useSessionStore';
 import { sendSessionProtocolCommand } from '../../../services/SessionBridge';
 import { useMavlinkFlightState, FALLBACK_LAT, FALLBACK_LON } from './useMavlinkSelectors';
-import MavlinkLogBrowserPanel from './MavlinkLogBrowserPanel';
-import MavlinkParameterPanel from './MavlinkParameterPanel';
+import type { MavlinkToolPanelTabId } from '../sessionPanelPreload';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -13,6 +12,7 @@ import MavlinkParameterPanel from './MavlinkParameterPanel';
 
 interface Props {
   sessionId: string;
+  onOpenPanel?: (tab: MavlinkToolPanelTabId) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -92,7 +92,7 @@ function FlightHud({ roll, pitch, alt }: { roll: number; pitch: number; alt: num
 // Panel
 // ---------------------------------------------------------------------------
 
-export default function MavlinkFlightPanel({ sessionId }: Props) {
+export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
   const flight = useMavlinkFlightState(sessionId);
@@ -160,12 +160,34 @@ export default function MavlinkFlightPanel({ sessionId }: Props) {
           </div>
         </div>
 
-        {/* Right column: SD Log Browser + Map + Status */}
+        {/* Right column: MAVLink tools + Map + Status */}
         <div className="flex flex-col gap-3">
-          <MavlinkParameterPanel sessionId={sessionId} />
+          <div className="rounded-lg border border-slate-700 bg-slate-800 p-3">
+            <h3 className="mb-3 text-xs font-semibold tracking-wider text-slate-400">
+              MAVLINK TOOLS
+            </h3>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenPanel?.('mavlink-params')}
+                title="Open MAVLink Parameters panel"
+                className="flex h-20 flex-col items-center justify-center gap-2 rounded border border-slate-700 bg-slate-900 text-slate-300 transition-colors hover:border-emerald-700 hover:bg-emerald-900/30 hover:text-emerald-300"
+              >
+                <SlidersHorizontal size={18} />
+                <span className="text-[11px] font-semibold">Parameters</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenPanel?.('mavlink-sdlogs')}
+                title="Open MAVLink SD Logs panel"
+                className="flex h-20 flex-col items-center justify-center gap-2 rounded border border-slate-700 bg-slate-900 text-slate-300 transition-colors hover:border-emerald-700 hover:bg-emerald-900/30 hover:text-emerald-300"
+              >
+                <FileClock size={18} />
+                <span className="text-[11px] font-semibold">SD Logs</span>
+              </button>
+            </div>
+          </div>
 
-          {/* SD Log Browser — most visible position */}
-          <MavlinkLogBrowserPanel sessionId={sessionId} />
           {/* Map */}
           <div className="bg-slate-800 rounded-lg border border-slate-700 overflow-hidden" style={{ minHeight: 280 }}>
             <MapContainer

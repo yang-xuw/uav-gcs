@@ -32,6 +32,7 @@ export type ParserConfig =
   | { id: 'mavlink'; options?: { dialect?: string; allowV1?: boolean; allowV2?: boolean } }
   | { id: 'line-csv' }
   | { id: 'hlog'; options?: { strictHeader?: boolean } }
+  | { id: 'ulg' }
   | { id: string; options?: Record<string, unknown> };
 
 export interface ParserCapabilities {
@@ -160,6 +161,14 @@ export interface MavlinkParameterValue {
   timestampMs: number;
   systemId: number;
   componentId: number;
+}
+
+export interface MavlinkParameterSetRequest {
+  name: string;
+  value: number;
+  paramType: string;
+  systemId?: number;
+  componentId?: number;
 }
 
 export interface RemoteLogEntry {
@@ -419,4 +428,15 @@ export function cancelMavlinkRemoteLogDownload(sessionId: string): Promise<void>
 
 export function refreshMavlinkParams(sessionId: string): Promise<void> {
   return sendSessionProtocolCommand({ sessionId, commandId: 'mavlink.params.refresh' });
+}
+
+export function setMavlinkParam(
+  sessionId: string,
+  payload: MavlinkParameterSetRequest,
+): Promise<void> {
+  return sendSessionProtocolCommand({
+    sessionId,
+    commandId: 'mavlink.params.set',
+    payload: payload as unknown as Record<string, unknown>,
+  });
 }

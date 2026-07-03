@@ -25,9 +25,9 @@ import { appendAppLog } from './useAppLogStore';
 export const DEFAULT_MAX_RAW_FRAMES = 10000;
 export const MIN_RAW_FRAMES = 100;
 export const MAX_RAW_FRAMES = 100000;
-export const DEFAULT_MAX_SAMPLES_PER_CHANNEL = 60000;
+export const DEFAULT_MAX_SAMPLES_PER_CHANNEL = 5000000;
 export const MIN_SAMPLES_PER_CHANNEL = 100;
-export const MAX_SAMPLES_PER_CHANNEL = 1000000;
+export const MAX_SAMPLES_PER_CHANNEL = 5000000;
 const MAX_LOGS = 500;
 
 export function normalizeChannelSampleLimit(value: number | undefined): number {

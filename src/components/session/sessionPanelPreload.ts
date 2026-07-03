@@ -3,15 +3,22 @@ import { preloadProtocolPanels } from './protocolPanelPreload';
 const PANEL_PRELOAD_TIMEOUT_MS = 1500;
 const PANEL_PRELOAD_FALLBACK_DELAY_MS = 120;
 
-export type SessionPanelTabId = 'io' | 'decoded' | 'plot' | 'protocol' | 'logs';
+export type BaseSessionPanelTabId = 'io' | 'decoded' | 'plot' | 'protocol' | 'logs';
+export type MavlinkToolPanelTabId = 'mavlink-params' | 'mavlink-sdlogs';
+export type SessionPanelTabId = BaseSessionPanelTabId | MavlinkToolPanelTabId;
 
-export const SESSION_PANEL_TABS: { id: SessionPanelTabId; label: string }[] = [
+export const SESSION_PANEL_TABS: { id: BaseSessionPanelTabId; label: string }[] = [
   { id: 'io', label: 'I/O' },
   { id: 'decoded', label: 'Decoded' },
   { id: 'plot', label: 'Plot' },
   { id: 'protocol', label: 'Protocol' },
   { id: 'logs', label: 'Logs' },
 ];
+
+export const MAVLINK_TOOL_PANEL_TABS: Record<MavlinkToolPanelTabId, { label: string }> = {
+  'mavlink-params': { label: 'Parameters' },
+  'mavlink-sdlogs': { label: 'SD Logs' },
+};
 
 export const loadIoPanel = (() => {
   let promise: Promise<typeof import('./IoPanel')> | null = null;
@@ -53,6 +60,22 @@ export const loadProtocolPanelHost = (() => {
   };
 })();
 
+export const loadMavlinkParameterPanel = (() => {
+  let promise: Promise<typeof import('./mavlink/MavlinkParameterPanel')> | null = null;
+  return () => {
+    promise ??= import('./mavlink/MavlinkParameterPanel');
+    return promise;
+  };
+})();
+
+export const loadMavlinkLogBrowserPanel = (() => {
+  let promise: Promise<typeof import('./mavlink/MavlinkLogBrowserPanel')> | null = null;
+  return () => {
+    promise ??= import('./mavlink/MavlinkLogBrowserPanel');
+    return promise;
+  };
+})();
+
 export function preloadSessionPanel(tab: SessionPanelTabId): void {
   switch (tab) {
     case 'io':
@@ -70,6 +93,12 @@ export function preloadSessionPanel(tab: SessionPanelTabId): void {
     case 'protocol':
       void loadProtocolPanelHost().catch(() => {});
       preloadProtocolPanels();
+      return;
+    case 'mavlink-params':
+      void loadMavlinkParameterPanel().catch(() => {});
+      return;
+    case 'mavlink-sdlogs':
+      void loadMavlinkLogBrowserPanel().catch(() => {});
   }
 }
 

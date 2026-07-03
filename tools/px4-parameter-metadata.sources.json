@@ -1,0 +1,29 @@
+{
+  "output": "src/data/px4ParameterMetadata.generated.ts",
+  "packs": [
+    {
+      "id": "px4-1.14",
+      "label": "PX4 v1.14",
+      "version": "1.14",
+      "path": "vendor/px4-parameter-metadata/v1.14/parameters.json"
+    },
+    {
+      "id": "px4-1.15",
+      "label": "PX4 v1.15",
+      "version": "1.15",
+      "path": "vendor/px4-parameter-metadata/v1.15/parameters.json"
+    },
+    {
+      "id": "px4-1.16",
+      "label": "PX4 v1.16",
+      "version": "1.16",
+      "path": "vendor/px4-parameter-metadata/v1.16/parameters.json"
+    },
+    {
+      "id": "px4-main",
+      "label": "PX4 main (v1.16.2 fallback)",
+      "version": "main-v1.16.2-fallback",
+      "path": "vendor/px4-parameter-metadata/main/parameters.json"
+    }
+  ]
+}

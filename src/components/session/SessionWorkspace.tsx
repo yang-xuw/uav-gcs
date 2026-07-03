@@ -1,17 +1,22 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore';
 import PanelErrorBoundary from './PanelErrorBoundary';
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
 import {
   SESSION_PANEL_TABS,
+  MAVLINK_TOOL_PANEL_TABS,
   loadDecodedMessagesPanel,
   loadIoPanel,
+  loadMavlinkLogBrowserPanel,
+  loadMavlinkParameterPanel,
   loadPlotPanel,
   loadProtocolPanelHost,
   loadSessionLogPanel,
   preloadSessionPanel,
   scheduleSessionPanelPreload,
+  type MavlinkToolPanelTabId,
   type SessionPanelTabId,
 } from './sessionPanelPreload';
 
@@ -20,6 +25,8 @@ const SessionLogPanel = lazy(loadSessionLogPanel);
 const DecodedMessagesPanel = lazy(loadDecodedMessagesPanel);
 const PlotPanel = lazy(loadPlotPanel);
 const ProtocolPanelHost = lazy(loadProtocolPanelHost);
+const MavlinkParameterPanel = lazy(loadMavlinkParameterPanel);
+const MavlinkLogBrowserPanel = lazy(loadMavlinkLogBrowserPanel);
 
 // ---------------------------------------------------------------------------
 // Props
@@ -42,6 +49,9 @@ export default function SessionWorkspace({ onEditSession }: Props) {
     sessionId: null,
     tab: 'io',
   });
+  const [dynamicTabsBySession, setDynamicTabsBySession] = useState<
+    Record<string, MavlinkToolPanelTabId[]>
+  >({});
 
   useEffect(() => {
     if (!activeSessionId) return undefined;
@@ -58,9 +68,29 @@ export default function SessionWorkspace({ onEditSession }: Props) {
     </div>
   );
   const activeTab = tabState.sessionId === activeSessionId ? tabState.tab : 'io';
+  const dynamicTabs = dynamicTabsBySession[activeSessionId] ?? [];
   const setActiveTab = (tab: SessionPanelTabId) => {
     preloadSessionPanel(tab);
     setTabState({ sessionId: activeSessionId, tab });
+  };
+  const openDynamicTab = (tab: MavlinkToolPanelTabId) => {
+    preloadSessionPanel(tab);
+    setDynamicTabsBySession((current) => {
+      const currentTabs = current[activeSessionId] ?? [];
+      if (currentTabs.includes(tab)) return current;
+      return { ...current, [activeSessionId]: [...currentTabs, tab] };
+    });
+    setTabState({ sessionId: activeSessionId, tab });
+  };
+  const closeDynamicTab = (tab: MavlinkToolPanelTabId) => {
+    setDynamicTabsBySession((current) => {
+      const currentTabs = current[activeSessionId] ?? [];
+      const nextTabs = currentTabs.filter((item) => item !== tab);
+      return { ...current, [activeSessionId]: nextTabs };
+    });
+    if (activeTab === tab) {
+      setTabState({ sessionId: activeSessionId, tab: 'protocol' });
+    }
   };
 
   const renderTabContent = (tab: SessionPanelTabId) => {
@@ -74,7 +104,11 @@ export default function SessionWorkspace({ onEditSession }: Props) {
       case 'plot':
         return <PlotPanel sessionId={activeSessionId} />;
       case 'protocol':
-        return <ProtocolPanelHost sessionId={activeSessionId} />;
+        return <ProtocolPanelHost sessionId={activeSessionId} onOpenPanel={openDynamicTab} />;
+      case 'mavlink-params':
+        return <MavlinkParameterPanel sessionId={activeSessionId} />;
+      case 'mavlink-sdlogs':
+        return <MavlinkLogBrowserPanel sessionId={activeSessionId} />;
     }
   };
 
@@ -115,6 +149,38 @@ export default function SessionWorkspace({ onEditSession }: Props) {
             {tab.label}
           </button>
         ))}
+        {dynamicTabs.map((tab) => {
+          const label = MAVLINK_TOOL_PANEL_TABS[tab].label;
+          const isActive = activeTab === tab;
+          return (
+            <div
+              key={tab}
+              className={`group inline-flex items-center border-b-2 text-xs transition-colors ${
+                isActive
+                  ? 'border-emerald-400 text-slate-200'
+                  : 'border-transparent text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setActiveTab(tab)}
+                onFocus={() => preloadSessionPanel(tab)}
+                onMouseEnter={() => preloadSessionPanel(tab)}
+                className="px-3 py-1.5"
+              >
+                {label}
+              </button>
+              <button
+                type="button"
+                onClick={() => closeDynamicTab(tab)}
+                title={`Close ${label}`}
+                className="mr-1 inline-flex h-4 w-4 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-800 hover:text-slate-200"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          );
+        })}
       </div>
 
       {/* Tab content */}

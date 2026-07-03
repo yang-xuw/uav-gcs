@@ -4,7 +4,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mavlink::dialects::ardupilotmega::{MavAutopilot, MavMessage};
+use mavlink::dialects::ardupilotmega::{MavAutopilot, MavMessage, MavParamType};
 use mavlink::Message;
 use mavlink::{MAVLinkV2MessageRaw, MavFrame, MavHeader, MavlinkVersion};
 
@@ -22,9 +22,15 @@ use crate::session::types::{
 /// Catalog inactivity timeout (ms) — after last LOG_ENTRY, wait this long.
 const CATALOG_TIMEOUT_MS: u64 = 750;
 /// Download stall timeout (ms) — if no new data, retry missing ranges.
-const DOWNLOAD_STALL_TIMEOUT_MS: u64 = 1000;
+const DOWNLOAD_STALL_TIMEOUT_MS: u64 = 500;
 /// Maximum retry rounds before giving up.
 const MAX_RETRY_ROUNDS: u32 = 5;
+/// Number of missing ranges requested in one retry round.
+const DOWNLOAD_RETRY_RANGES_PER_ROUND: usize = 8;
+/// Minimum time between download progress events while data is flowing.
+const DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS: u64 = 100;
+/// Minimum received-byte delta that forces a download progress event.
+const DOWNLOAD_PROGRESS_EMIT_MIN_BYTES: u64 = 32 * 1024;
 /// Minimum contiguous prefix required before a partial binary log is worth keeping.
 const MIN_PARTIAL_SAVEABLE_PREFIX_BYTES: u64 = 32;
 
@@ -86,6 +92,10 @@ pub struct MavlinkAdapter {
     download_received: u64,
     /// Timestamp of last unique-byte arrival.
     download_last_progress_ms: u64,
+    /// Timestamp of last queued progress event.
+    download_last_progress_emit_ms: u64,
+    /// Received byte count at last queued progress event.
+    download_last_progress_emit_received: u64,
     /// Retry rounds used so far.
     download_retry_count: u32,
     /// Whether the download is active.
@@ -129,6 +139,8 @@ impl MavlinkAdapter {
             download_missing: Vec::new(),
             download_received: 0,
             download_last_progress_ms: 0,
+            download_last_progress_emit_ms: 0,
+            download_last_progress_emit_received: 0,
             download_retry_count: 0,
             download_active: false,
             download_cancelled: false,
@@ -209,7 +221,10 @@ impl MavlinkAdapter {
             end: size,
         }];
         self.download_received = 0;
-        self.download_last_progress_ms = now_millis();
+        let now = now_millis();
+        self.download_last_progress_ms = now;
+        self.download_last_progress_emit_ms = now;
+        self.download_last_progress_emit_received = 0;
         self.download_retry_count = 0;
         self.download_active = true;
         self.download_cancelled = false;
@@ -262,6 +277,51 @@ impl MavlinkAdapter {
                 target_component,
             },
         );
+        Ok(vec![serialize_message(&msg)])
+    }
+
+    fn handle_param_set(
+        &mut self,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let payload = payload.ok_or_else(|| "Missing parameter write payload".to_string())?;
+        let name = payload
+            .get("name")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "Missing parameter name".to_string())?;
+        if !name.is_ascii() {
+            return Err("MAVLink parameter names must be ASCII".into());
+        }
+        if name.len() > 16 {
+            return Err(format!("MAVLink parameter name is too long: {}", name));
+        }
+
+        let value = payload
+            .get("value")
+            .and_then(|value| value.as_f64())
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| "Missing or invalid parameter value".to_string())?;
+        let param_type = payload
+            .get("paramType")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| "Missing parameter type".to_string())
+            .and_then(parse_param_type)?;
+        let target_system = payload_u8(payload, "systemId")?
+            .or(self.target_system)
+            .ok_or_else(|| "No target system for parameter write".to_string())?;
+        let target_component =
+            payload_u8(payload, "componentId")?.unwrap_or(self.target_component());
+        let param_value = encode_param_value(value, param_type)?;
+
+        let msg = MavMessage::PARAM_SET(mavlink::dialects::ardupilotmega::PARAM_SET_DATA {
+            target_system,
+            target_component,
+            param_id: name.into(),
+            param_value,
+            param_type,
+        });
         Ok(vec![serialize_message(&msg)])
     }
 
@@ -330,7 +390,7 @@ impl MavlinkAdapter {
             peer_id: None,
             peer_addr: None,
             name,
-            value: msg.param_value as f64,
+            value: decode_param_value(msg.param_value, msg.param_type),
             param_type: format!("{:?}", msg.param_type),
             param_index: msg.param_index,
             param_count: msg.param_count,
@@ -393,8 +453,8 @@ impl MavlinkAdapter {
 
         if self.download_received > prev_received {
             self.download_last_progress_ms = now_millis();
-            self.pending_download_progress =
-                Some(self.build_progress(RemoteLogDownloadState::Downloading));
+            self.download_retry_count = 0;
+            self.maybe_queue_download_progress(RemoteLogDownloadState::Downloading);
         }
     }
 
@@ -478,6 +538,27 @@ impl MavlinkAdapter {
             missing_ranges: self.download_missing.clone(),
             local_path: None,
             message: None,
+        }
+    }
+
+    fn queue_download_progress(&mut self, state: RemoteLogDownloadState) {
+        let now = now_millis();
+        self.download_last_progress_emit_ms = now;
+        self.download_last_progress_emit_received = self.download_received;
+        self.pending_download_progress = Some(self.build_progress(state));
+    }
+
+    fn maybe_queue_download_progress(&mut self, state: RemoteLogDownloadState) {
+        let now = now_millis();
+        let time_due = now.saturating_sub(self.download_last_progress_emit_ms)
+            >= DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS;
+        let byte_due = self
+            .download_received
+            .saturating_sub(self.download_last_progress_emit_received)
+            >= DOWNLOAD_PROGRESS_EMIT_MIN_BYTES;
+
+        if time_due || byte_due {
+            self.queue_download_progress(state);
         }
     }
 
@@ -568,35 +649,54 @@ impl MavlinkAdapter {
                     self.download_retry_count += 1;
                     self.download_last_progress_ms = now_millis();
 
-                    if let Some(range) = self.download_missing.first() {
+                    let retry_ranges = self
+                        .download_missing
+                        .iter()
+                        .take(DOWNLOAD_RETRY_RANGES_PER_ROUND)
+                        .cloned()
+                        .collect::<Vec<_>>();
+
+                    if !retry_ranges.is_empty() {
                         let target_system = self.target_system.unwrap_or(1);
                         let target_component = self.target_component();
-                        let msg = MavMessage::LOG_REQUEST_DATA(
-                            mavlink::dialects::ardupilotmega::LOG_REQUEST_DATA_DATA {
-                                target_system,
-                                target_component,
-                                id: self.download_log_id as u16,
-                                ofs: range.start as u32,
-                                count: log_request_count(range.end - range.start),
-                            },
-                        );
-                        self.download_requests_sent += 1;
-                        output.pending_tx.push(serialize_message(&msg));
+                        let first_range = retry_ranges.first().cloned();
+                        let last_range = retry_ranges.last().cloned();
 
-                        output.logs.push(SessionLogEntry {
-                            session_id: String::new(),
-                            peer_id: None,
-                            peer_addr: None,
-                            timestamp_ms: now_millis(),
-                            level: LogLevel::Info,
-                            message: format!(
-                                "Retry {}/{}: requesting offset {}-{}",
-                                self.download_retry_count, MAX_RETRY_ROUNDS, range.start, range.end
-                            ),
-                        });
+                        for range in &retry_ranges {
+                            let msg = MavMessage::LOG_REQUEST_DATA(
+                                mavlink::dialects::ardupilotmega::LOG_REQUEST_DATA_DATA {
+                                    target_system,
+                                    target_component,
+                                    id: self.download_log_id as u16,
+                                    ofs: range.start as u32,
+                                    count: log_request_count(range.end - range.start),
+                                },
+                            );
+                            self.download_requests_sent += 1;
+                            output.pending_tx.push(serialize_message(&msg));
+                        }
 
-                        self.pending_download_progress =
-                            Some(self.build_progress(RemoteLogDownloadState::Retrying));
+                        if let (Some(first), Some(last)) = (first_range, last_range) {
+                            output.logs.push(SessionLogEntry {
+                                session_id: String::new(),
+                                peer_id: None,
+                                peer_addr: None,
+                                timestamp_ms: now_millis(),
+                                level: LogLevel::Info,
+                                message: format!(
+                                    "Retry {}/{}: requesting {} missing range(s), first {}-{}, last {}-{}",
+                                    self.download_retry_count,
+                                    MAX_RETRY_ROUNDS,
+                                    retry_ranges.len(),
+                                    first.start,
+                                    first.end,
+                                    last.start,
+                                    last.end
+                                ),
+                            });
+                        }
+
+                        self.queue_download_progress(RemoteLogDownloadState::Retrying);
                     }
                 }
             }
@@ -843,6 +943,8 @@ impl MavlinkAdapter {
         self.download_missing.clear();
         self.download_received = 0;
         self.download_last_progress_ms = 0;
+        self.download_last_progress_emit_ms = 0;
+        self.download_last_progress_emit_received = 0;
         self.download_retry_count = 0;
         self.download_requests_sent = 0;
         self.download_io_error = None;
@@ -866,16 +968,25 @@ impl MavlinkAdapter {
         format!("LOG{:05}.{}", log_id, self.remote_log_extension())
     }
 
+    fn remote_log_directory(&self) -> &'static str {
+        if self.remote_log_extension() == "ulg" {
+            "ulg"
+        } else {
+            "hlog"
+        }
+    }
+
     fn prepare_download_file(&mut self, log_id: u32, size: u64) -> Result<(), String> {
         let root = self
             .download_root
             .as_ref()
             .ok_or_else(|| "Download directory is not configured".to_string())?;
+        let root = root.join(self.remote_log_directory());
 
-        std::fs::create_dir_all(root)
+        std::fs::create_dir_all(&root)
             .map_err(|e| format!("Failed to create download dir {:?}: {}", root, e))?;
 
-        let final_path = unique_remote_log_path(root, log_id, self.remote_log_extension());
+        let final_path = unique_remote_log_path(&root, log_id, self.remote_log_extension());
         let temp_path = final_path.with_extension(format!(
             "{}.download",
             final_path
@@ -992,6 +1103,118 @@ fn log_request_count(byte_count: u64) -> u32 {
     byte_count.min(u32::MAX as u64) as u32
 }
 
+fn payload_u8(payload: &serde_json::Value, key: &str) -> Result<Option<u8>, String> {
+    let Some(value) = payload.get(key) else {
+        return Ok(None);
+    };
+    let raw = value
+        .as_u64()
+        .ok_or_else(|| format!("Invalid {}: expected integer", key))?;
+    if raw > u8::MAX as u64 {
+        return Err(format!("Invalid {}: {}", key, raw));
+    }
+    Ok(Some(raw as u8))
+}
+
+fn parse_param_type(value: &str) -> Result<MavParamType, String> {
+    let normalized = value.trim();
+    match normalized {
+        "MAV_PARAM_TYPE_UINT8" | "UINT8" => Ok(MavParamType::MAV_PARAM_TYPE_UINT8),
+        "MAV_PARAM_TYPE_INT8" | "INT8" => Ok(MavParamType::MAV_PARAM_TYPE_INT8),
+        "MAV_PARAM_TYPE_UINT16" | "UINT16" => Ok(MavParamType::MAV_PARAM_TYPE_UINT16),
+        "MAV_PARAM_TYPE_INT16" | "INT16" => Ok(MavParamType::MAV_PARAM_TYPE_INT16),
+        "MAV_PARAM_TYPE_UINT32" | "UINT32" => Ok(MavParamType::MAV_PARAM_TYPE_UINT32),
+        "MAV_PARAM_TYPE_INT32" | "INT32" => Ok(MavParamType::MAV_PARAM_TYPE_INT32),
+        "MAV_PARAM_TYPE_UINT64" | "UINT64" => Ok(MavParamType::MAV_PARAM_TYPE_UINT64),
+        "MAV_PARAM_TYPE_INT64" | "INT64" => Ok(MavParamType::MAV_PARAM_TYPE_INT64),
+        "MAV_PARAM_TYPE_REAL32" | "REAL32" => Ok(MavParamType::MAV_PARAM_TYPE_REAL32),
+        "MAV_PARAM_TYPE_REAL64" | "REAL64" => Ok(MavParamType::MAV_PARAM_TYPE_REAL64),
+        _ => Err(format!("Unsupported MAVLink parameter type: {}", value)),
+    }
+}
+
+fn decode_param_value(encoded: f32, param_type: MavParamType) -> f64 {
+    let bytes = encoded.to_le_bytes();
+    match param_type {
+        MavParamType::MAV_PARAM_TYPE_UINT8 => bytes[0] as f64,
+        MavParamType::MAV_PARAM_TYPE_INT8 => i8::from_le_bytes([bytes[0]]) as f64,
+        MavParamType::MAV_PARAM_TYPE_UINT16 => u16::from_le_bytes([bytes[0], bytes[1]]) as f64,
+        MavParamType::MAV_PARAM_TYPE_INT16 => i16::from_le_bytes([bytes[0], bytes[1]]) as f64,
+        MavParamType::MAV_PARAM_TYPE_UINT32 => {
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64
+        }
+        MavParamType::MAV_PARAM_TYPE_INT32 => {
+            i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64
+        }
+        MavParamType::MAV_PARAM_TYPE_REAL32 => encoded as f64,
+        MavParamType::MAV_PARAM_TYPE_UINT64
+        | MavParamType::MAV_PARAM_TYPE_INT64
+        | MavParamType::MAV_PARAM_TYPE_REAL64 => encoded as f64,
+    }
+}
+
+fn encode_param_value(value: f64, param_type: MavParamType) -> Result<f32, String> {
+    match param_type {
+        MavParamType::MAV_PARAM_TYPE_UINT8 => encode_integer_param(value, 0.0, u8::MAX as f64)
+            .map(|value| f32::from_le_bytes([value as u8, 0, 0, 0])),
+        MavParamType::MAV_PARAM_TYPE_INT8 => {
+            encode_integer_param(value, i8::MIN as f64, i8::MAX as f64).map(|value| {
+                let bytes = (value as i8).to_le_bytes();
+                f32::from_le_bytes([bytes[0], 0, 0, 0])
+            })
+        }
+        MavParamType::MAV_PARAM_TYPE_UINT16 => encode_integer_param(value, 0.0, u16::MAX as f64)
+            .map(|value| {
+                let bytes = (value as u16).to_le_bytes();
+                f32::from_le_bytes([bytes[0], bytes[1], 0, 0])
+            }),
+        MavParamType::MAV_PARAM_TYPE_INT16 => {
+            encode_integer_param(value, i16::MIN as f64, i16::MAX as f64).map(|value| {
+                let bytes = (value as i16).to_le_bytes();
+                f32::from_le_bytes([bytes[0], bytes[1], 0, 0])
+            })
+        }
+        MavParamType::MAV_PARAM_TYPE_UINT32 => encode_integer_param(value, 0.0, u32::MAX as f64)
+            .map(|value| f32::from_le_bytes((value as u32).to_le_bytes())),
+        MavParamType::MAV_PARAM_TYPE_INT32 => {
+            encode_integer_param(value, i32::MIN as f64, i32::MAX as f64)
+                .map(|value| f32::from_le_bytes((value as i32).to_le_bytes()))
+        }
+        MavParamType::MAV_PARAM_TYPE_REAL32 => {
+            if value < f32::MIN as f64 || value > f32::MAX as f64 {
+                Err(format!(
+                    "Parameter value is outside REAL32 range: {}",
+                    value
+                ))
+            } else {
+                Ok(value as f32)
+            }
+        }
+        MavParamType::MAV_PARAM_TYPE_UINT64
+        | MavParamType::MAV_PARAM_TYPE_INT64
+        | MavParamType::MAV_PARAM_TYPE_REAL64 => Err(format!(
+            "MAVLink parameter type {:?} cannot be encoded into PARAM_SET",
+            param_type
+        )),
+    }
+}
+
+fn encode_integer_param(value: f64, min: f64, max: f64) -> Result<f64, String> {
+    if (value - value.round()).abs() > 1e-9 {
+        return Err(format!(
+            "Integer parameter requires an integer value: {}",
+            value
+        ));
+    }
+    if value < min || value > max {
+        return Err(format!(
+            "Integer parameter value {} is outside range {}..{}",
+            value, min, max
+        ));
+    }
+    Ok(value.round())
+}
+
 // ---------------------------------------------------------------------------
 // ProtocolAdapter impl
 // ---------------------------------------------------------------------------
@@ -1030,6 +1253,13 @@ impl ProtocolAdapter for MavlinkAdapter {
                         self.handle_param_value(data, &header, ts, &mut output);
                     }
                     _ => {}
+                }
+
+                let is_download_payload =
+                    matches!(&frame.msg, MavMessage::LOG_DATA(_)) && self.download_active;
+                if is_download_payload {
+                    self.rx_buf.drain(..consumed);
+                    continue;
                 }
 
                 // --- Decoded message ---
@@ -1136,6 +1366,7 @@ impl ProtocolAdapter for MavlinkAdapter {
             }
             "mavlink.logs.cancel" => self.handle_cancel(),
             "mavlink.params.refresh" => self.handle_param_refresh(),
+            "mavlink.params.set" => self.handle_param_set(request.payload.as_ref()),
             _ => Err(format!("Unknown MAVLink command: {}", request.command_id)),
         }
     }
@@ -1425,6 +1656,25 @@ mod tests {
     }
 
     #[test]
+    fn px4_downloads_are_saved_in_shared_ulg_directory() {
+        let mut adapter = MavlinkAdapter::new();
+        let temp_dir = make_temp_dir("px4-ulg-directory");
+        adapter.download_root = Some(temp_dir.clone());
+        adapter.target_autopilot = Some(MavAutopilot::MAV_AUTOPILOT_PX4);
+
+        adapter.prepare_download_file(4, 16).unwrap();
+
+        assert_eq!(
+            adapter.download_final_path.as_deref(),
+            Some(temp_dir.join("ulg").join("LOG00004.ulg").as_path())
+        );
+        assert!(temp_dir.join("ulg").join("LOG00004.ulg.download").exists());
+
+        adapter.discard_temp_download();
+        std::fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[test]
     fn refresh_is_rejected_while_download_active() {
         let mut adapter = MavlinkAdapter::new();
         adapter.target_system = Some(1);
@@ -1432,5 +1682,109 @@ mod tests {
 
         let err = adapter.handle_refresh().unwrap_err();
         assert!(err.contains("download is active"));
+    }
+
+    #[test]
+    fn active_download_log_data_is_not_emitted_as_decoded_message() {
+        let mut adapter = MavlinkAdapter::new();
+        let temp_dir = make_temp_dir("log-data-suppression");
+        let temp_path = temp_dir.join("LOG00001.ulg.download");
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&temp_path)
+            .unwrap();
+        file.set_len(90).unwrap();
+
+        adapter.download_file = Some(file);
+        adapter.download_temp_path = Some(temp_path);
+        adapter.download_log_id = 1;
+        adapter.download_expected_size = 90;
+        adapter.download_missing = vec![ByteRange { start: 0, end: 90 }];
+        adapter.download_active = true;
+
+        let msg = MavMessage::LOG_DATA(mavlink::dialects::ardupilotmega::LOG_DATA_DATA {
+            id: 1,
+            ofs: 0,
+            count: 90,
+            data: [42; 90],
+        });
+        let output = adapter.on_rx(&serialize_message(&msg), 0);
+
+        assert!(output.decoded_messages.is_empty());
+        assert!(output.channel_samples.is_empty());
+        assert_eq!(adapter.download_received, 90);
+
+        std::fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[test]
+    fn retry_requests_multiple_missing_ranges_per_round() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        adapter.download_active = true;
+        adapter.download_log_id = 2;
+        adapter.download_expected_size = 1_000;
+        adapter.download_missing = (0..10)
+            .map(|index| ByteRange {
+                start: index * 100,
+                end: index * 100 + 50,
+            })
+            .collect();
+        adapter.download_last_progress_ms =
+            now_millis().saturating_sub(DOWNLOAD_STALL_TIMEOUT_MS + 1);
+
+        let output = adapter.process_idle();
+
+        assert_eq!(output.pending_tx.len(), DOWNLOAD_RETRY_RANGES_PER_ROUND);
+        assert_eq!(
+            adapter.download_requests_sent,
+            DOWNLOAD_RETRY_RANGES_PER_ROUND as u32
+        );
+        assert_eq!(adapter.download_retry_count, 1);
+        assert_eq!(output.remote_log_progress.len(), 1);
+        assert!(matches!(
+            output.remote_log_progress[0].state,
+            RemoteLogDownloadState::Retrying
+        ));
+    }
+
+    #[test]
+    fn int32_param_value_round_trips_bytewise() {
+        let encoded = encode_param_value(-42.0, MavParamType::MAV_PARAM_TYPE_INT32).unwrap();
+        let decoded = decode_param_value(encoded, MavParamType::MAV_PARAM_TYPE_INT32);
+        assert_eq!(decoded, -42.0);
+    }
+
+    #[test]
+    fn param_set_rejects_fractional_integer_value() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        let payload = serde_json::json!({
+            "name": "SYS_PARAM",
+            "value": 1.25,
+            "paramType": "MAV_PARAM_TYPE_INT32",
+        });
+
+        let err = adapter.handle_param_set(Some(&payload)).unwrap_err();
+        assert!(err.contains("Integer parameter requires an integer value"));
+    }
+
+    #[test]
+    fn param_set_builds_frame_for_real32_param() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        let payload = serde_json::json!({
+            "name": "MPC_XY_VEL_MAX",
+            "value": 12.5,
+            "paramType": "MAV_PARAM_TYPE_REAL32",
+            "systemId": 2,
+            "componentId": 1,
+        });
+
+        let frames = adapter.handle_param_set(Some(&payload)).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert!(!frames[0].is_empty());
     }
 }

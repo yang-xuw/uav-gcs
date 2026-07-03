@@ -3,6 +3,7 @@ pub mod line_csv;
 pub mod mavlink;
 pub mod raw;
 pub mod registry;
+pub mod ulg;
 
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedMessage, MavlinkParameterValueEvent,
@@ -34,6 +35,17 @@ pub struct ProtocolOutput {
 impl ProtocolOutput {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.decoded_messages.is_empty()
+            && self.new_channels.is_empty()
+            && self.channel_samples.is_empty()
+            && self.logs.is_empty()
+            && self.mavlink_params.is_empty()
+            && !self.remote_log_catalog_changed
+            && self.remote_log_progress.is_empty()
+            && self.pending_tx.is_empty()
     }
 }
 
@@ -104,6 +116,13 @@ pub trait ProtocolAdapter: Send {
             output: ProtocolOutput::new(),
             completeness: InputCompleteness::Complete,
         })
+    }
+
+    /// Whether the adapter has a complete buffered unit it can parse without
+    /// reading more bytes. File sessions use this to drain parsers that retain
+    /// data internally and may not emit output for every parsed record.
+    fn has_pending_input(&self) -> bool {
+        false
     }
 
     /// Set the download root directory for remote-log operations.

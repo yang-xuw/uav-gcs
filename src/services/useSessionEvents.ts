@@ -49,7 +49,9 @@ function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
   return {
     push(events) {
       if (events.length === 0) return;
-      buffer.push(...events);
+      for (const event of events) {
+        buffer.push(event);
+      }
       if (buffer.length >= STORE_EVENT_MAX_BATCH_SIZE) {
         flush();
         return;

@@ -27,7 +27,17 @@ function formatSize(bytes: number): string {
 
 function isOpenableDownloadedLog(path: string): boolean {
   const lower = path.toLowerCase();
-  return lower.endsWith('.hlog') || lower.endsWith('.partial.hlog');
+  return (
+    lower.endsWith('.hlog') ||
+    lower.endsWith('.partial.hlog') ||
+    lower.endsWith('.ulg') ||
+    lower.endsWith('.partial.ulg')
+  );
+}
+
+function parserIdForDownloadedLog(path: string): 'hlog' | 'ulg' {
+  const lower = path.toLowerCase();
+  return lower.endsWith('.ulg') || lower.endsWith('.partial.ulg') ? 'ulg' : 'hlog';
 }
 
 export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
@@ -92,12 +102,13 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     setWorkspaceError(null);
     const id = crypto.randomUUID();
     const name = localPath.split(/[/\\]/).pop() ?? `LOG${String(logId).padStart(5, '0')}.hlog`;
+    const parserId = parserIdForDownloadedLog(localPath);
 
     const config = {
       id,
       name,
       transport: { kind: 'file' as const, path: localPath, readOnly: true },
-      parser: { id: 'hlog' as const },
+      parser: { id: parserId },
     };
 
     try {
@@ -120,8 +131,8 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     isOpenableDownloadedLog(downloadProgress.localPath);
 
   return (
-    <div className="bg-slate-800 rounded-lg border border-slate-700 p-3">
-      <div className="flex items-center justify-between mb-3">
+    <div className="flex h-full flex-col rounded-lg border border-slate-700 bg-slate-800 p-3">
+      <div className="mb-3 flex shrink-0 items-center justify-between">
         <h3 className="text-slate-400 font-semibold text-xs tracking-wider">
           SD LOG BROWSER
         </h3>
@@ -181,7 +192,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
 
       {/* Log table */}
       {catalog.length > 0 && (
-        <div className="overflow-x-auto">
+        <div className="min-h-0 flex-1 overflow-auto">
           <table className="w-full text-[10px]">
             <thead>
               <tr className="text-slate-500 border-b border-slate-700">

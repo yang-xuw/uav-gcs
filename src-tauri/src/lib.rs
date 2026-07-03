@@ -15,7 +15,10 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const MAX_SESSION_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-const SESSION_ARCHIVE_DIR_NAME: &str = "uav-gcs";
+const DOCUMENTS_APP_DIR_NAME: &str = "uav-gcs";
+const SESSION_ARCHIVE_DIR_NAME: &str = "session";
+const HLOG_DIR_NAME: &str = "hlog";
+const ULG_DIR_NAME: &str = "ulg";
 
 #[derive(Debug, Clone, Serialize)]
 struct SerialPortInfo {
@@ -200,23 +203,29 @@ fn send_session_protocol_command(
 fn ensure_session_archive_directory(
     app_handle: AppHandle,
 ) -> Result<SessionArchiveDirectoryResult, String> {
+    let app_dir = ensure_app_document_directories(&app_handle)?;
+    Ok(SessionArchiveDirectoryResult {
+        path: app_dir
+            .join(SESSION_ARCHIVE_DIR_NAME)
+            .to_string_lossy()
+            .to_string(),
+    })
+}
+
+fn ensure_app_document_directories(app_handle: &AppHandle) -> Result<PathBuf, String> {
     let documents = app_handle
         .path()
         .document_dir()
         .map_err(|e| format!("Failed to resolve documents directory: {}", e))?;
-    let archive_dir = documents.join(SESSION_ARCHIVE_DIR_NAME);
+    let app_dir = documents.join(DOCUMENTS_APP_DIR_NAME);
 
-    std::fs::create_dir_all(&archive_dir).map_err(|e| {
-        format!(
-            "Failed to create archive directory {}: {}",
-            archive_dir.display(),
-            e
-        )
-    })?;
+    for directory in [SESSION_ARCHIVE_DIR_NAME, HLOG_DIR_NAME, ULG_DIR_NAME] {
+        let path = app_dir.join(directory);
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed to create directory {}: {}", path.display(), e))?;
+    }
 
-    Ok(SessionArchiveDirectoryResult {
-        path: archive_dir.to_string_lossy().to_string(),
-    })
+    Ok(app_dir)
 }
 
 #[tauri::command]
@@ -270,7 +279,10 @@ fn load_session_archive(path: String) -> Result<LoadSessionArchiveResult, String
         return Err(format!("Archive file not found: {}", path_buf.display()));
     }
     if !path_buf.is_file() {
-        return Err(format!("Archive path is not a file: {}", path_buf.display()));
+        return Err(format!(
+            "Archive path is not a file: {}",
+            path_buf.display()
+        ));
     }
     let metadata = std::fs::metadata(&path_buf)
         .map_err(|e| format!("Failed to inspect archive {}: {}", path_buf.display(), e))?;
@@ -390,6 +402,9 @@ pub fn run() {
         .manage(SessionManager::new())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            if let Err(error) = ensure_app_document_directories(app.handle()) {
+                log::warn!("Failed to initialize document directories: {}", error);
+            }
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
