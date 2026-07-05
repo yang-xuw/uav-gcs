@@ -21,8 +21,10 @@ const HORIZONTAL_WHEEL_ANIMATION_MS = 150;
 const WHEEL_DELTA_LINE = 1;
 const WHEEL_DELTA_PAGE = 2;
 const WHEEL_LINE_DELTA_PX = 32;
-const HEX_ROW_FIXED_WIDTH_PX = 190;
+const DATA_ROW_FIXED_WIDTH_PX = 284;
 const HEX_CHAR_WIDTH_PX = 6.7;
+const TEXT_CHAR_WIDTH_PX = 6.7;
+const MIN_TEXT_CHARS_PER_ROW = 8;
 
 // ---------------------------------------------------------------------------
 // Props
@@ -33,6 +35,7 @@ interface Props {
   displayMode: 'text' | 'hex';
   paused: boolean;
   autoScroll: boolean;
+  lineTimeoutMs?: number | null;
   emptyLabel: string;
 }
 
@@ -91,6 +94,134 @@ function sourceLabel(frame: RawFrameEvent): string {
   return frame.peerId ?? '-';
 }
 
+interface TextLogicalLine {
+  key: string;
+  firstFrame: RawFrameEvent;
+  lastTimestampMs: number;
+  sizeBytes: number;
+  text: string;
+}
+
+interface TextDisplayRow {
+  key: string;
+  frame: RawFrameEvent;
+  showMetadata: boolean;
+  sizeBytes: number;
+  text: string;
+}
+
+type DisplayRow =
+  | { kind: 'hex'; key: string; frame: RawFrameEvent }
+  | { kind: 'text'; key: string; row: TextDisplayRow };
+
+function sameSource(a: RawFrameEvent, b: RawFrameEvent): boolean {
+  return a.peerId === b.peerId && a.peerAddr === b.peerAddr;
+}
+
+function splitFrameText(frame: RawFrameEvent): Array<{
+  text: string;
+  endsLine: boolean;
+  sizeBytes: number;
+}> {
+  const normalized = (frame.textPreview ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const parts = normalized.split('\n');
+  const weights = parts.map((part, index) => part.length + (index < parts.length - 1 ? 1 : 0));
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  let allocatedBytes = 0;
+
+  return parts.map((text, index) => {
+    const isLast = index === parts.length - 1;
+    const sizeBytes = isLast
+      ? frame.sizeBytes - allocatedBytes
+      : totalWeight > 0
+        ? Math.floor((frame.sizeBytes * weights[index]) / totalWeight)
+        : 0;
+    allocatedBytes += sizeBytes;
+    return {
+      text,
+      endsLine: !isLast,
+      sizeBytes,
+    };
+  });
+}
+
+function buildTextLogicalLines(
+  frames: RawFrameEvent[],
+  lineTimeoutMs: number | null,
+): TextLogicalLine[] {
+  const lines: TextLogicalLine[] = [];
+  let current: TextLogicalLine | null = null;
+  let lineSequence = 0;
+
+  const finishCurrent = () => {
+    if (!current) return;
+    lines.push(current);
+    current = null;
+  };
+
+  for (const frame of frames) {
+    const timedOut = current
+      && lineTimeoutMs !== null
+      && frame.timestampMs - current.lastTimestampMs >= lineTimeoutMs;
+    if (current && (timedOut || !sameSource(current.firstFrame, frame))) {
+      finishCurrent();
+    }
+
+    const parts = splitFrameText(frame);
+    for (const part of parts) {
+      if (!current && (part.text.length > 0 || part.endsLine)) {
+        current = {
+          key: `${frame.frameId}:${lineSequence}`,
+          firstFrame: frame,
+          lastTimestampMs: frame.timestampMs,
+          sizeBytes: 0,
+          text: '',
+        };
+        lineSequence += 1;
+      }
+
+      if (current) {
+        current.text += part.text;
+        current.sizeBytes += part.sizeBytes;
+        current.lastTimestampMs = frame.timestampMs;
+      }
+
+      if (part.endsLine) {
+        finishCurrent();
+      }
+    }
+  }
+
+  finishCurrent();
+  return lines;
+}
+
+function wrapTextLines(
+  lines: TextLogicalLine[],
+  maxCharsPerRow: number,
+): TextDisplayRow[] {
+  const rows: TextDisplayRow[] = [];
+
+  for (const line of lines) {
+    const characters = Array.from(line.text.replace(/\t/g, '    '));
+    const segmentCount = Math.max(1, Math.ceil(characters.length / maxCharsPerRow));
+
+    for (let index = 0; index < segmentCount; index += 1) {
+      rows.push({
+        key: `${line.key}:${index}`,
+        frame: line.firstFrame,
+        showMetadata: index === 0,
+        sizeBytes: line.sizeBytes,
+        text: characters
+          .slice(index * maxCharsPerRow, (index + 1) * maxCharsPerRow)
+          .join(''),
+      });
+    }
+  }
+
+  return rows;
+}
+
 // ---------------------------------------------------------------------------
 // Header / row components
 // ---------------------------------------------------------------------------
@@ -112,38 +243,26 @@ function RawFrameHeader({
       <span className="w-28 shrink-0">Time</span>
       <span className="w-12 shrink-0 text-right">Size</span>
       <span className="w-20 shrink-0">Source</span>
-      {showHex ? (
-        <>
-          <span className="shrink-0">Hex</span>
-          <span className="ml-auto w-60 shrink-0 text-left">Text</span>
-        </>
-      ) : (
-        <>
-          <span className="min-w-[120px] max-w-[45%] shrink">Text</span>
-          <span className="min-w-0 flex-1">Hex</span>
-        </>
-      )}
+      <span className={showHex ? 'shrink-0' : 'min-w-0 flex-1'}>
+        {showHex ? 'Hex' : 'Text'}
+      </span>
     </div>
   );
 }
 
-const RawFrameRow = memo(function RawFrameRow({
+const HexFrameRow = memo(function HexFrameRow({
   frame,
-  showHex,
   top,
   rowWidth,
 }: {
   frame: RawFrameEvent;
-  showHex: boolean;
   top: number;
   rowWidth: number;
 }) {
   return (
     <div
-      className={`absolute left-0 flex items-center gap-2 border-b border-slate-800/50 font-mono text-[11px] leading-none ${
-        showHex ? 'w-max min-w-full' : 'right-0 min-w-0'
-      }`}
-      style={{ top, height: ROW_HEIGHT_PX, width: showHex ? rowWidth : undefined }}
+      className="absolute left-0 flex w-max min-w-full items-center gap-2 border-b border-slate-800/50 font-mono text-[11px] leading-none"
+      style={{ top, height: ROW_HEIGHT_PX, width: rowWidth }}
     >
       <span className="w-28 shrink-0 text-slate-500">{fmtTs(frame.timestampMs)}</span>
       <span className="w-12 shrink-0 text-right tabular-nums text-slate-500">
@@ -155,30 +274,46 @@ const RawFrameRow = memo(function RawFrameRow({
       >
         {sourceLabel(frame)}
       </span>
-      {showHex ? (
-        <>
-          <span className="whitespace-pre font-mono text-[11px] text-slate-300">
-            {frame.hexPreview}
-          </span>
-          {frame.textPreview && (
-            <span className="max-w-[240px] truncate text-slate-600">
-              {frame.textPreview}
-            </span>
-          )}
-        </>
-      ) : (
-        <>
-          <span className="min-w-[120px] max-w-[45%] shrink truncate text-slate-300">
-            {frame.textPreview || <span className="italic text-slate-600">-</span>}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-slate-600">
-            {frame.hexPreview}
-          </span>
-        </>
-      )}
-      {frame.truncated && (
-        <span className="shrink-0 text-[10px] italic text-amber-500">[truncated]</span>
-      )}
+      <span className="whitespace-pre font-mono text-[11px] text-slate-300">
+        {frame.hexPreview}
+      </span>
+    </div>
+  );
+});
+
+const TextFrameRow = memo(function TextFrameRow({
+  row,
+  top,
+}: {
+  row: TextDisplayRow;
+  top: number;
+}) {
+  const metadataVisibility = row.showMetadata ? '' : 'invisible';
+
+  return (
+    <div
+      className="absolute left-0 right-0 flex min-w-0 items-center gap-2 border-b border-slate-800/50 font-mono text-[11px] leading-none"
+      style={{ top, height: ROW_HEIGHT_PX }}
+    >
+      <span className={`w-28 shrink-0 text-slate-500 ${metadataVisibility}`}>
+        {fmtTs(row.frame.timestampMs)}
+      </span>
+      <span
+        className={`w-12 shrink-0 text-right tabular-nums text-slate-500 ${metadataVisibility}`}
+      >
+        {row.sizeBytes} B
+      </span>
+      <span
+        className={`w-20 shrink-0 truncate text-slate-500 ${metadataVisibility}`}
+        title={row.showMetadata
+          ? row.frame.peerAddr ?? row.frame.peerId ?? undefined
+          : undefined}
+      >
+        {sourceLabel(row.frame)}
+      </span>
+      <span className="min-w-0 flex-1 whitespace-pre text-slate-300">
+        {row.text}
+      </span>
     </div>
   );
 });
@@ -192,6 +327,7 @@ export default function RawFrameList({
   displayMode,
   paused,
   autoScroll,
+  lineTimeoutMs = null,
   emptyLabel,
 }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -358,6 +494,30 @@ export default function RawFrameList({
   }, []);
 
   const showHex = displayMode === 'hex';
+  const maxTextCharsPerRow = Math.max(
+    MIN_TEXT_CHARS_PER_ROW,
+    Math.floor(
+      Math.max(TEXT_CHAR_WIDTH_PX, viewportWidth - DATA_ROW_FIXED_WIDTH_PX)
+        / TEXT_CHAR_WIDTH_PX,
+    ),
+  );
+  const displayRows = useMemo<DisplayRow[]>(() => {
+    if (showHex) {
+      return frames.map((frame) => ({
+        kind: 'hex',
+        key: `${frame.frameId}:${frame.timestampMs}`,
+        frame,
+      }));
+    }
+
+    const logicalLines = buildTextLogicalLines(frames, lineTimeoutMs);
+    return wrapTextLines(logicalLines, maxTextCharsPerRow).map((row) => ({
+      kind: 'text',
+      key: row.key,
+      row,
+    }));
+  }, [frames, lineTimeoutMs, maxTextCharsPerRow, showHex]);
+
   const visibleRange = useMemo(() => {
     const visibleHeight = viewportHeight || FALLBACK_VIEWPORT_HEIGHT;
     const visibleCount =
@@ -365,21 +525,22 @@ export default function RawFrameList({
     const rowScrollTop = Math.max(0, scrollTop - HEADER_HEIGHT_PX);
     const rawStartIndex =
       Math.floor(rowScrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS;
-    const maxStartIndex = Math.max(0, frames.length - visibleCount);
+    const maxStartIndex = Math.max(0, displayRows.length - visibleCount);
     const startIndex = Math.min(
       maxStartIndex,
       Math.max(0, rawStartIndex),
     );
-    const endIndex = Math.min(frames.length, startIndex + visibleCount);
+    const endIndex = Math.min(displayRows.length, startIndex + visibleCount);
 
-    const visibleFrames = frames.slice(startIndex, endIndex);
+    const visibleRows = displayRows.slice(startIndex, endIndex);
     let estimatedRowWidth = viewportWidth;
 
     if (showHex) {
-      for (const frame of visibleFrames) {
+      for (const row of visibleRows) {
+        if (row.kind !== 'hex') continue;
         estimatedRowWidth = Math.max(
           estimatedRowWidth,
-          HEX_ROW_FIXED_WIDTH_PX + frame.hexPreview.length * HEX_CHAR_WIDTH_PX,
+          DATA_ROW_FIXED_WIDTH_PX + row.frame.hexPreview.length * HEX_CHAR_WIDTH_PX,
         );
       }
     }
@@ -388,10 +549,10 @@ export default function RawFrameList({
       endIndex,
       rowWidth: Math.ceil(estimatedRowWidth),
       startIndex,
-      totalHeight: HEADER_HEIGHT_PX + frames.length * ROW_HEIGHT_PX,
-      visibleFrames,
+      totalHeight: HEADER_HEIGHT_PX + displayRows.length * ROW_HEIGHT_PX,
+      visibleRows,
     };
-  }, [frames, scrollTop, showHex, viewportHeight, viewportWidth]);
+  }, [displayRows, scrollTop, showHex, viewportHeight, viewportWidth]);
 
   return (
     <div
@@ -412,15 +573,20 @@ export default function RawFrameList({
           }}
         >
           <RawFrameHeader showHex={showHex} rowWidth={visibleRange.rowWidth} />
-          {visibleRange.visibleFrames.map((f, offset) => (
-            <RawFrameRow
-              key={`${f.frameId}-${f.timestampMs}`}
-              frame={f}
-              showHex={showHex}
-              rowWidth={visibleRange.rowWidth}
-              top={HEADER_HEIGHT_PX + (visibleRange.startIndex + offset) * ROW_HEIGHT_PX}
-            />
-          ))}
+          {visibleRange.visibleRows.map((row, offset) => {
+            const top =
+              HEADER_HEIGHT_PX + (visibleRange.startIndex + offset) * ROW_HEIGHT_PX;
+            return row.kind === 'hex' ? (
+              <HexFrameRow
+                key={row.key}
+                frame={row.frame}
+                rowWidth={visibleRange.rowWidth}
+                top={top}
+              />
+            ) : (
+              <TextFrameRow key={row.key} row={row.row} top={top} />
+            );
+          })}
         </div>
       )}
     </div>

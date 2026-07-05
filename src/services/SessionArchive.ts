@@ -37,7 +37,7 @@ export interface SessionArchiveV1 {
     name: 'uav-gcs';
   };
   capture: {
-    rawFramePayload: 'preview-only';
+    rawFramePayload: 'full-hex';
     note: string;
   };
   session: {
@@ -190,8 +190,8 @@ export function buildSessionArchive(sessionId: string): SessionArchiveV1 {
       name: 'uav-gcs',
     },
     capture: {
-      rawFramePayload: 'preview-only',
-      note: 'Raw frames currently contain frontend preview fields only; full raw-byte replay requires backend byte archiving.',
+      rawFramePayload: 'full-hex',
+      note: 'Raw frames contain complete hexadecimal and lossy UTF-8 text representations.',
     },
     session: {
       config,

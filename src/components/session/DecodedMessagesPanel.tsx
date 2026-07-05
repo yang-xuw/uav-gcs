@@ -257,7 +257,7 @@ function GenericDecodedMessagesPanel({ sessionId }: Props) {
   return (
     <div className="flex flex-col h-full bg-slate-950">
       {/* Toolbar */}
-      <div className="flex items-center gap-3 px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs">
+      <div className="flex h-9 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-900 px-3 text-xs">
         <span className="text-slate-500 tabular-nums">
           {sorted.length} groups / {totalCount.toLocaleString()} msgs
         </span>

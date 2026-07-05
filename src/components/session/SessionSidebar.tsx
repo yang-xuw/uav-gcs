@@ -113,7 +113,7 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
           sessions.map((s) => {
             const isActive = s.id === activeSessionId;
             const status = sessionStatusById[s.id];
-            const isArchive = isSessionArchiveConfig(s);
+            const isFileSession = s.transport.kind === 'file';
             const isBusy =
               status === 'connected' ||
               status === 'ready' ||
@@ -145,10 +145,10 @@ export default function SessionSidebar({ onCreate, onEdit, onOpenBootloader }: P
                       e.stopPropagation();
                       onEdit(s.id);
                     }}
-                    disabled={isBusy || isArchive}
+                    disabled={isBusy || isFileSession}
                     title={
-                      isArchive
-                        ? 'Archive sessions are read-only'
+                      isFileSession
+                        ? 'File sessions are opened from the Open button'
                         : isBusy
                           ? 'Disconnect before editing'
                           : 'Edit session'

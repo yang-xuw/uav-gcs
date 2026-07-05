@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Move, Pause, Play, Trash2, X, ZoomIn } from 'lucide-react';
+import { Check, ChevronDown, Move, Pause, Play, Trash2, X, ZoomIn } from 'lucide-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import type { ChannelSample } from '../../services/SessionBridge';
@@ -39,8 +39,10 @@ export interface PlotMessageOption {
 
 export interface PlotChartConfig {
   id: string;
+  title?: string;
   selectedMessageName: string;
   selectedChannelKeys: string[];
+  seriesLabels?: Record<string, string>;
   xAxisChannelKey: string;
   height: number;
   paused: boolean;
@@ -666,6 +668,7 @@ export default function PlotChartPanel({
   const initialViewState = config.viewState ?? EMPTY_PLOT_VIEW_STATE;
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const plotHostRef = useRef<HTMLDivElement | null>(null);
+  const messageMenuRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<uPlot | null>(null);
   const configRef = useRef(config);
   const dataRef = useRef<uPlot.AlignedData | null>(null);
@@ -707,7 +710,28 @@ export default function PlotChartPanel({
   const [cursorInfo, setCursorInfo] = useState<CursorInfo | null>(null);
   const [tooltipWidth, setTooltipWidth] = useState(0);
   const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [messageMenuOpen, setMessageMenuOpen] = useState(false);
   const hiddenChannelKeys = config.hiddenChannelKeys ?? EMPTY_HIDDEN_CHANNEL_KEYS;
+
+  useEffect(() => {
+    if (!messageMenuOpen) return undefined;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!messageMenuRef.current?.contains(event.target as Node)) {
+        setMessageMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMessageMenuOpen(false);
+    };
+
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [messageMenuOpen]);
 
   const fieldByKey = useMemo(() => {
     const map = new Map<string, PlotFieldOption>();
@@ -732,8 +756,12 @@ export default function PlotChartPanel({
     () =>
       config.selectedChannelKeys
         .map((key) => fieldByKey.get(key))
-        .filter(Boolean) as PlotFieldOption[],
-    [config.selectedChannelKeys, fieldByKey],
+        .filter((field): field is PlotFieldOption => field !== undefined)
+        .map((field) => ({
+          ...field,
+          displayName: config.seriesLabels?.[field.channelKey] ?? field.displayName,
+        })) as PlotFieldOption[],
+    [config.selectedChannelKeys, config.seriesLabels, fieldByKey],
   );
 
   const selectedFieldOptionsRef = useRef(selectedFieldOptions);
@@ -1923,6 +1951,7 @@ export default function PlotChartPanel({
   };
 
   const handleMessageChange = (messageName: string) => {
+    setMessageMenuOpen(false);
     setSelectionError(null);
     viewRef.current.x = null;
     xViewManuallyAdjustedRef.current = false;
@@ -2010,19 +2039,19 @@ export default function PlotChartPanel({
 
   const handleFieldStripWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     const container = event.currentTarget;
-    if (container.scrollWidth <= container.clientWidth) return;
-
     const rawDelta =
       Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
     if (rawDelta === 0) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    if (container.scrollWidth <= container.clientWidth) return;
 
     const multiplier = event.deltaMode === 1
       ? 16
       : event.deltaMode === 2
         ? container.clientWidth
         : 1;
-    event.preventDefault();
-    event.stopPropagation();
     container.scrollBy({
       left: rawDelta * multiplier,
       behavior: 'smooth',
@@ -2077,22 +2106,89 @@ export default function PlotChartPanel({
   return (
     <div className="border-b border-slate-800">
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900 px-3 py-1.5 text-[10px]">
-        <select
-          value={config.selectedMessageName}
-          onChange={(event) => handleMessageChange(event.target.value)}
-          className="h-7 min-w-[180px] rounded border border-slate-700 bg-slate-800 px-2 font-mono text-[11px] text-slate-200 outline-none"
+        {config.title && (
+          <span
+            className="max-w-32 shrink-0 truncate font-semibold text-slate-300"
+            title={config.title}
+          >
+            {config.title}
+          </span>
+        )}
+
+        <div
+          ref={messageMenuRef}
+          className={`relative w-40 min-w-0 shrink-0 ${messageMenuOpen ? 'z-40' : ''}`}
         >
-          <option value="">Select message...</option>
-          {messageOptions.map((message) => (
-            <option key={message.messageName} value={message.messageName}>
-              {message.displayName}
-            </option>
-          ))}
-        </select>
+          <button
+            type="button"
+            onClick={() => setMessageMenuOpen((open) => !open)}
+            aria-haspopup="listbox"
+            aria-expanded={messageMenuOpen}
+            title={config.selectedMessageName || 'Select message'}
+            className="flex h-7 w-full min-w-0 items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 font-mono text-[11px] text-slate-200 outline-none transition-colors hover:border-slate-600 focus-visible:border-emerald-500"
+          >
+            <span className="min-w-0 flex-1 truncate text-left">
+              {selectedMessage?.displayName ?? 'Select message...'}
+            </span>
+            <ChevronDown
+              size={12}
+              className={`shrink-0 text-slate-500 transition-transform ${
+                messageMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {messageMenuOpen && (
+            <div
+              role="listbox"
+              className="absolute left-0 top-8 w-56 overflow-hidden rounded border border-slate-700 bg-slate-950 shadow-xl shadow-black/40"
+            >
+              <div className="plot-scrollbar max-h-[28rem] overflow-y-auto overscroll-contain">
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={config.selectedMessageName === ''}
+                  onClick={() => handleMessageChange('')}
+                  className={`flex w-full items-center gap-1.5 px-2 py-0.5 text-left font-mono text-[11px] transition-colors ${
+                    config.selectedMessageName === ''
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-500 hover:bg-slate-900 hover:text-slate-200'
+                  }`}
+                >
+                  <span className="min-w-0 flex-1 truncate">Select message...</span>
+                  {config.selectedMessageName === '' && <Check size={12} />}
+                </button>
+                {messageOptions.map((message) => {
+                  const selected = message.messageName === config.selectedMessageName;
+                  return (
+                    <button
+                      key={message.messageName}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={() => handleMessageChange(message.messageName)}
+                      title={message.displayName}
+                      className={`flex w-full items-center gap-1.5 px-2 py-0.5 text-left font-mono text-[11px] transition-colors ${
+                        selected
+                          ? 'bg-slate-800 text-slate-100'
+                          : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">
+                        {message.displayName}
+                      </span>
+                      {selected && <Check size={12} className="shrink-0 text-cyan-300" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
 
         <div
           onWheel={handleFieldStripWheel}
-          className="plot-scrollbar-horizontal min-w-0 flex-1 overflow-x-auto overscroll-x-contain"
+          className="plot-scrollbar-horizontal min-w-64 flex-[1_1_20rem] overflow-x-auto overflow-y-hidden overscroll-x-contain overscroll-y-none whitespace-nowrap"
         >
           <div className="flex min-w-max items-center gap-1">
             {selectedMessage ? (
@@ -2123,7 +2219,7 @@ export default function PlotChartPanel({
         <select
           value={xAxisChannelKey}
           onChange={(event) => handleXAxisChange(event.target.value)}
-          className="h-7 w-24 min-w-0 rounded border border-slate-700 bg-slate-800 px-1.5 font-mono text-[10px] text-slate-300 outline-none"
+          className="h-7 w-28 min-w-0 shrink-0 rounded border border-slate-700 bg-slate-800 px-1.5 font-mono text-[10px] text-slate-300 outline-none"
           title={xAxisField ? `X axis: ${xAxisField.displayName}` : 'X axis: Time'}
         >
           <option value="">X: Time</option>
@@ -2137,7 +2233,7 @@ export default function PlotChartPanel({
         {selectionError && <span className="text-amber-300">{selectionError}</span>}
 
         <label
-          className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
           title={`${sampleCountTitle}\nMaximum plotted points per field`}
         >
           <span>Pts</span>
@@ -2160,7 +2256,7 @@ export default function PlotChartPanel({
         </label>
 
         <label
-          className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
           title="Displayed decimal places"
         >
           <span>Dec</span>

@@ -180,6 +180,7 @@ export interface RemoteLogEntry {
   sizeBytes: number;
   numLogs: number;
   lastLogNum: number;
+  localPath?: string;
 }
 
 export interface RemoteLogDownloadProgress {

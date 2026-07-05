@@ -1154,15 +1154,7 @@ impl SessionWorker {
     ) {
         self.frame_id_counter += 1;
 
-        let text_preview = String::from_utf8_lossy(&data[..data.len().min(256)]).to_string();
-        let hex_len = data.len().min(128);
-        let hex_preview = data[..hex_len]
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        let truncated = data.len() > 256;
+        let (text_preview, hex_preview) = format_raw_frame_data(data);
 
         self.pending_raw_frames.push(RawFrameEvent {
             session_id: self.session_id.clone(),
@@ -1174,7 +1166,7 @@ impl SessionWorker {
             size_bytes: data.len(),
             text_preview: Some(text_preview),
             hex_preview,
-            truncated,
+            truncated: false,
         });
 
         if self.pending_raw_frames.len() >= RAW_FRAME_BATCH_LIMIT
@@ -1459,6 +1451,16 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
     }
 }
 
+fn format_raw_frame_data(data: &[u8]) -> (String, String) {
+    let text = String::from_utf8_lossy(data).to_string();
+    let hex = data
+        .iter()
+        .map(|byte| format!("{:02x}", byte))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (text, hex)
+}
+
 fn emit_channel_samples_in_batches(app_handle: &AppHandle, samples: Vec<ChannelSample>) {
     for chunk in samples.chunks(CHANNEL_SAMPLE_EMIT_BATCH_LIMIT) {
         let _ = app_handle.emit("session-channel-samples", chunk.to_vec());
@@ -1706,5 +1708,16 @@ mod tests {
         let active = active_tx.lock().unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active.get("session-1").unwrap().worker_id, 8);
+    }
+
+    #[test]
+    fn raw_frame_data_is_not_truncated() {
+        let data = vec![b'a'; 512];
+
+        let (text, hex) = format_raw_frame_data(&data);
+
+        assert_eq!(text.len(), data.len());
+        assert_eq!(hex.split(' ').count(), data.len());
+        assert!(hex.ends_with("61"));
     }
 }

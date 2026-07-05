@@ -1,7 +1,4 @@
-import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { openSessionArchivePath } from '../../services/SessionArchive';
-import { appendAppLog } from '../../store/useAppLogStore';
 import { useSessionStore } from '../../store/useSessionStore';
 import {
   connectSession,
@@ -14,12 +11,13 @@ import {
   type TransportConfig,
 } from '../../services/SessionBridge';
 
-const TRANSPORT_KINDS: Array<{ id: TransportConfig['kind']; label: string }> = [
+type LiveTransportKind = Exclude<TransportConfig['kind'], 'file'>;
+
+const TRANSPORT_KINDS: Array<{ id: LiveTransportKind; label: string }> = [
   { id: 'serial', label: 'Serial' },
   { id: 'tcp-client', label: 'TCP Client' },
   { id: 'tcp-server', label: 'TCP Server' },
   { id: 'udp', label: 'UDP' },
-  { id: 'file', label: 'File' },
 ];
 
 const SERIAL_BAUD_OPTIONS = [
@@ -34,21 +32,6 @@ const SERIAL_BAUD_OPTIONS = [
   '1000000',
   '2000000',
 ];
-
-type FileSessionKind = 'hlog' | 'ulg' | 'ugs';
-
-const FILE_SESSION_KINDS: Array<{ id: FileSessionKind; label: string }> = [
-  { id: 'hlog', label: 'HLOG' },
-  { id: 'ulg', label: 'ULG' },
-  { id: 'ugs', label: 'UGS' },
-];
-
-function inferFileSessionKind(path: string): FileSessionKind {
-  const lower = path.trim().toLowerCase();
-  if (lower.endsWith('.ugs')) return 'ugs';
-  if (lower.endsWith('.ulg') || lower.endsWith('.partial.ulg')) return 'ulg';
-  return 'hlog';
-}
 
 function describeSerialPort(port: SerialPortInfo): string {
   return port.port_type;
@@ -100,7 +83,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
 
   const [name, setName] = useState('');
-  const [transportKind, setTransportKind] = useState<TransportConfig['kind']>('serial');
+  const [transportKind, setTransportKind] = useState<LiveTransportKind>('serial');
   const [serialPort, setSerialPort] = useState('');
   const [serialBaud, setSerialBaud] = useState('115200');
   const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
@@ -114,15 +97,12 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const [udpLocalPort, setUdpLocalPort] = useState('14550');
   const [udpRemoteHost, setUdpRemoteHost] = useState('');
   const [udpRemotePort, setUdpRemotePort] = useState('');
-  const [filePath, setFilePath] = useState('');
-  const [fileSessionKind, setFileSessionKind] = useState<FileSessionKind>('hlog');
   const [parserId, setParserId] = useState('mavlink');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [baudMenuOpen, setBaudMenuOpen] = useState(false);
 
   const isEdit = !!editSessionId;
-  const isFileTransport = transportKind === 'file';
   const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog' && p.id !== 'ulg');
   const orderedSessions = sessionOrder
     .map((id) => sessionsById[id])
@@ -167,8 +147,6 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       setUdpLocalPort('14550');
       setUdpRemoteHost('');
       setUdpRemotePort('');
-      setFilePath('');
-      setFileSessionKind('hlog');
       setParserId('mavlink');
       setError(null);
       setSerialPortMenuOpen(false);
@@ -178,6 +156,10 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
     const cfg = sessionsById[editSessionId];
     if (!cfg) return;
+    if (cfg.transport.kind === 'file') {
+      setError('File sessions are opened from the sidebar and cannot be edited.');
+      return;
+    }
 
     setName(cfg.name);
     setTransportKind(cfg.transport.kind);
@@ -198,9 +180,6 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       setUdpLocalPort(String(cfg.transport.localPort));
       setUdpRemoteHost(cfg.transport.remoteHost ?? '');
       setUdpRemotePort(cfg.transport.remotePort == null ? '' : String(cfg.transport.remotePort));
-    } else if (cfg.transport.kind === 'file') {
-      setFilePath(cfg.transport.path);
-      setFileSessionKind(inferFileSessionKind(cfg.transport.path));
     }
 
     setParserId(cfg.parser.id);
@@ -271,30 +250,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
             : {}),
         };
       }
-      case 'file':
-        return { kind: 'file', path: filePath, readOnly: true };
       default:
         return null;
-    }
-  };
-
-  const handleBrowseFile = async () => {
-    const isUgs = fileSessionKind === 'ugs';
-    const isUlg = fileSessionKind === 'ulg';
-    const selected = await openFileDialog({
-      title: isUgs ? 'Select UGS File' : isUlg ? 'Select ULG File' : 'Select HLOG File',
-      filters: [
-        isUgs
-          ? { name: 'UAV GCS Session', extensions: ['ugs'] }
-          : isUlg
-            ? { name: 'ULG', extensions: ['ulg'] }
-            : { name: 'HLOG', extensions: ['hlog'] },
-      ],
-      multiple: false,
-    });
-
-    if (typeof selected === 'string') {
-      setFilePath(selected);
     }
   };
 
@@ -314,11 +271,6 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       && (!Number.isFinite(transport.baudRate) || transport.baudRate <= 0)
     ) {
       setError('Baud rate must be a positive integer.');
-      return;
-    }
-
-    if (transport.kind === 'file' && !transport.path.trim()) {
-      setError('File path is required for file sessions.');
       return;
     }
 
@@ -346,34 +298,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       }
     }
 
-    if (transport.kind === 'file' && fileSessionKind === 'ugs') {
-      if (isEdit) {
-        setError('UGS archives can only be opened as new read-only sessions.');
-        return;
-      }
-
-      setSaving(true);
-      setError(null);
-
-      try {
-        const result = await openSessionArchivePath(transport.path.trim());
-        appendAppLog({
-          level: 'info',
-          scope: `session:${result.sessionId}`,
-          message: `Opened UGS: ${result.name}`,
-        });
-        onClose();
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-
-    const effectiveParserId =
-      transport.kind === 'file' ? (fileSessionKind === 'ulg' ? 'ulg' : 'hlog') : parserId;
-    const parser = buildParserConfig(effectiveParserId);
+    const parser = buildParserConfig(parserId);
 
     const config: SessionConfig = {
       id: editSessionId ?? crypto.randomUUID(),
@@ -392,10 +317,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       } else {
         await createSession(config);
         addSession(config);
-        setSessionStatusLocally(
-          config.id,
-          config.transport.kind === 'file' ? 'loading' : 'connecting',
-        );
+        setSessionStatusLocally(config.id, 'connecting');
         await connectSession(config.id);
       }
 
@@ -437,15 +359,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           {TRANSPORT_KINDS.map((tk) => (
             <button
               key={tk.id}
-              onClick={() => {
-                setTransportKind(tk.id);
-                if (tk.id === 'file') {
-                  setFileSessionKind('hlog');
-                  setParserId('hlog');
-                } else if (parserId === 'hlog' || parserId === 'ulg') {
-                  setParserId('mavlink');
-                }
-              }}
+              onClick={() => setTransportKind(tk.id)}
               className={`px-3 py-1 text-xs rounded border ${
                 transportKind === tk.id
                   ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
@@ -696,89 +610,26 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
           </div>
         )}
 
-        {transportKind === 'file' && (
-          <div className="mb-4">
-            <label className="block text-xs text-slate-500 mb-1">File Path</label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={filePath}
-                onChange={(e) => {
-                  const nextPath = e.target.value;
-                  setFilePath(nextPath);
-                  if (!isEdit && nextPath.trim()) {
-                    setFileSessionKind(inferFileSessionKind(nextPath));
-                  }
-                }}
-                placeholder={
-                  fileSessionKind === 'ugs'
-                    ? '/path/to/session.ugs'
-                    : fileSessionKind === 'ulg'
-                      ? '/path/to/log.ulg'
-                    : '/path/to/log.hlog'
-                }
-                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-
-              <button
-                type="button"
-                onClick={() => void handleBrowseFile()}
-                disabled={saving}
-                className="shrink-0 h-9 px-3 text-xs rounded border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600 disabled:text-slate-600 disabled:border-slate-800 transition-colors"
-              >
-                Browse
-              </button>
-            </div>
-          </div>
-        )}
-
         <label className="block text-xs text-slate-400 mb-1">Parser</label>
-        {isFileTransport ? (
-          <div className="flex gap-2 mb-4">
-            {FILE_SESSION_KINDS.map((kind) => (
-              <button
-                key={kind.id}
-                type="button"
-                onClick={() => {
-                  setFileSessionKind(kind.id);
-                  if (kind.id === 'hlog') setParserId('hlog');
-                  if (kind.id === 'ulg') setParserId('ulg');
-                  if (filePath && inferFileSessionKind(filePath) !== kind.id) {
-                    setFilePath('');
-                  }
-                }}
-                disabled={saving || (isEdit && kind.id === 'ugs')}
-                className={`px-3 py-1 text-xs rounded border uppercase ${
-                  fileSessionKind === kind.id
-                    ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
-                    : 'border-slate-700 text-slate-500 hover:border-slate-600 disabled:text-slate-700 disabled:border-slate-800'
-                }`}
-              >
-                {kind.label}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="flex gap-2 mb-4">
-            {selectableParsers.map((p) => (
-              <button
-                key={p.id}
-                onClick={() => setParserId(p.id)}
-                className={`px-3 py-1 text-xs rounded border uppercase ${
-                  parserId === p.id
-                    ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
-                    : 'border-slate-700 text-slate-500 hover:border-slate-600'
-                }`}
-              >
-                {p.displayName}
-              </button>
-            ))}
+        <div className="flex gap-2 mb-4">
+          {selectableParsers.map((p) => (
+            <button
+              key={p.id}
+              onClick={() => setParserId(p.id)}
+              className={`px-3 py-1 text-xs rounded border uppercase ${
+                parserId === p.id
+                  ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
+                  : 'border-slate-700 text-slate-500 hover:border-slate-600'
+              }`}
+            >
+              {p.displayName}
+            </button>
+          ))}
 
-            {selectableParsers.length === 0 && (
-              <span className="text-xs text-slate-600">Loading parsers...</span>
-            )}
-          </div>
-        )}
+          {selectableParsers.length === 0 && (
+            <span className="text-xs text-slate-600">Loading parsers...</span>
+          )}
+        </div>
 
         <div className="flex justify-end gap-3 pt-2 border-t border-slate-800">
           <button
@@ -790,7 +641,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
           <button
             onClick={handleSubmit}
-            disabled={!name.trim() || saving || (isFileTransport && !filePath.trim())}
+            disabled={!name.trim() || saving}
             className="px-4 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-100 rounded transition-colors"
           >
             {saving ? 'Saving...' : isEdit ? 'Update' : 'Create'}

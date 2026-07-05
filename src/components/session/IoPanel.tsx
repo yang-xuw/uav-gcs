@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ListEnd, Pause, Play, Trash2 } from 'lucide-react';
+import { ListEnd, Pause, Play, Trash2, WrapText } from 'lucide-react';
 import {
   DEFAULT_MAX_RAW_FRAMES,
   EMPTY_RAW_FRAMES,
@@ -33,11 +33,14 @@ const MAX_COLUMN_PERCENT = 70;
 const DEFAULT_LEFT_PERCENT = 55;
 const MIN_TWO_COLUMN_WIDTH = 860;
 const TOOLBAR_SCROLL_CLASS_NAME =
-  'plot-scrollbar-horizontal flex h-full items-start gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap px-3 pb-2.5 pt-1.5';
+  'plot-scrollbar-horizontal flex h-full items-center gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap px-3';
 const TOOLBAR_WHEEL_ANIMATION_MS = 150;
 const WHEEL_DELTA_LINE = 1;
 const WHEEL_DELTA_PAGE = 2;
 const WHEEL_LINE_DELTA_PX = 32;
+const DEFAULT_RX_LINE_TIMEOUT_MS = 100;
+const MIN_RX_LINE_TIMEOUT_MS = 1;
+const MAX_RX_LINE_TIMEOUT_MS = 60_000;
 
 type DisplayMode = 'text' | 'hex';
 
@@ -180,6 +183,7 @@ interface PaneToolbarProps {
   displayMode: DisplayMode;
   onDisplayModeChange: (mode: DisplayMode) => void;
   frameLimitControl: ReactNode;
+  lineTimeoutControl?: ReactNode;
 }
 
 function PaneToolbar({
@@ -191,9 +195,12 @@ function PaneToolbar({
   displayMode,
   onDisplayModeChange,
   frameLimitControl,
+  lineTimeoutControl,
 }: PaneToolbarProps) {
   return (
     <div className="inline-flex h-7 shrink-0 items-center gap-2 text-[10px]">
+      {lineTimeoutControl}
+
       {frameLimitControl}
 
       <button
@@ -230,6 +237,62 @@ function PaneToolbar({
         value={displayMode}
         onChange={onDisplayModeChange}
       />
+    </div>
+  );
+}
+
+interface LineTimeoutControlProps {
+  enabled: boolean;
+  timeoutMs: number;
+  onToggle: () => void;
+  onCommit: (input: HTMLInputElement) => void;
+}
+
+function LineTimeoutControl({
+  enabled,
+  timeoutMs,
+  onToggle,
+  onCommit,
+}: LineTimeoutControlProps) {
+  return (
+    <div
+      className={`inline-flex h-6 items-center overflow-hidden rounded border transition-colors ${
+        enabled
+          ? 'border-cyan-800 bg-cyan-950/40'
+          : 'border-slate-700 bg-slate-950'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label="RX timeout line break"
+        aria-pressed={enabled}
+        title={enabled ? 'Disable RX timeout line break' : 'Enable RX timeout line break'}
+        className={`flex h-full w-6 items-center justify-center transition-colors ${
+          enabled
+            ? 'text-cyan-300'
+            : 'text-slate-500 hover:text-slate-300'
+        }`}
+      >
+        <WrapText size={12} />
+      </button>
+      <input
+        key={timeoutMs}
+        type="number"
+        min={MIN_RX_LINE_TIMEOUT_MS}
+        max={MAX_RX_LINE_TIMEOUT_MS}
+        step={10}
+        defaultValue={timeoutMs}
+        disabled={!enabled}
+        onBlur={(event) => onCommit(event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+        }}
+        className="h-full w-12 appearance-none border-l border-slate-700 bg-transparent px-1 text-right font-mono text-[10px] text-slate-300 outline-none disabled:text-slate-600 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        aria-label="RX line timeout in milliseconds"
+        title="Start a new text line after this receive idle time"
+      />
+      <span className="pr-1 text-[9px] text-slate-500">ms</span>
     </div>
   );
 }
@@ -376,6 +439,8 @@ export default function IoPanel({ sessionId }: Props) {
   const [rxAutoScroll, setRxAutoScroll] = useState(true);
   const [rxDisplayMode, setRxDisplayMode] = useState<DisplayMode>('text');
   const [rxSnapshot, setRxSnapshot] = useState<RawFrameEvent[] | null>(null);
+  const [rxLineTimeoutEnabled, setRxLineTimeoutEnabled] = useState(false);
+  const [rxLineTimeoutMs, setRxLineTimeoutMs] = useState(DEFAULT_RX_LINE_TIMEOUT_MS);
 
   const [txAutoScroll, setTxAutoScroll] = useState(true);
   const [txDisplayMode, setTxDisplayMode] = useState<DisplayMode>('text');
@@ -507,6 +572,19 @@ export default function IoPanel({ sessionId }: Props) {
     [sessionId, setRawFrameLimit, rawFrameLimit],
   );
 
+  const commitRxLineTimeout = useCallback((input: HTMLInputElement) => {
+    const rawValue = Number(input.value);
+    const nextValue = Number.isFinite(rawValue)
+      ? clamp(
+          Math.trunc(rawValue),
+          MIN_RX_LINE_TIMEOUT_MS,
+          MAX_RX_LINE_TIMEOUT_MS,
+        )
+      : DEFAULT_RX_LINE_TIMEOUT_MS;
+    input.value = String(nextValue);
+    setRxLineTimeoutMs(nextValue);
+  }, []);
+
   // --- Pane render helpers ---
 
   const rxPane = (
@@ -518,6 +596,7 @@ export default function IoPanel({ sessionId }: Props) {
           displayMode={rxDisplayMode}
           paused={rxPaused}
           autoScroll={rxAutoScroll}
+          lineTimeoutMs={rxLineTimeoutEnabled ? rxLineTimeoutMs : null}
           emptyLabel={isLive ? 'No RX data observed yet.' : 'Connect to observe traffic.'}
         />
       </div>
@@ -578,6 +657,14 @@ export default function IoPanel({ sessionId }: Props) {
           onCommitLimit={commitRawFrameLimit}
         />
       )}
+      lineTimeoutControl={rxDisplayMode === 'text' ? (
+        <LineTimeoutControl
+          enabled={rxLineTimeoutEnabled}
+          timeoutMs={rxLineTimeoutMs}
+          onToggle={() => setRxLineTimeoutEnabled((enabled) => !enabled)}
+          onCommit={commitRxLineTimeout}
+        />
+      ) : undefined}
     />
   );
 
@@ -603,7 +690,7 @@ export default function IoPanel({ sessionId }: Props) {
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
-      <div className="h-11 shrink-0 border-b border-slate-800 bg-slate-900 text-xs">
+      <div className="h-9 shrink-0 border-b border-slate-800 bg-slate-900 text-xs">
         {showTwoColumns ? (
           <div className="flex h-full items-stretch">
             <div className="min-w-0 basis-0" style={{ flexGrow: leftPercent }}>

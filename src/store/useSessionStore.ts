@@ -415,6 +415,7 @@ export interface PlotPanelUiState {
   clearEpoch: number;
   layoutMode: PlotLayoutMode;
   columnSplitPercent: number;
+  flightOverviewApplied?: boolean;
 }
 
 export const EMPTY_PLOT_PANEL_UI_STATE: PlotPanelUiState = {
@@ -422,6 +423,7 @@ export const EMPTY_PLOT_PANEL_UI_STATE: PlotPanelUiState = {
   clearEpoch: 0,
   layoutMode: 'list',
   columnSplitPercent: 50,
+  flightOverviewApplied: false,
 };
 
 export function pausePlotUiCharts(ui: PlotPanelUiState): PlotPanelUiState {
@@ -1333,7 +1335,18 @@ export const useSessionStore = create<SessionState>((set) => ({
       }
       const next = { ...s.remoteLogCatalogBySession };
       for (const [sid, entries] of Object.entries(bySession)) {
-        next[sid] = entries; // full snapshot replacement
+        const existing = next[sid] ?? [];
+        next[sid] = entries.map((entry) => {
+          const previous = existing.find(
+            (item) =>
+              item.logId === entry.logId
+              && item.peerId === entry.peerId
+              && item.localPath,
+          );
+          return previous?.localPath
+            ? { ...entry, localPath: previous.localPath }
+            : entry;
+        });
       }
       return { remoteLogCatalogBySession: next };
     }),
@@ -1341,10 +1354,31 @@ export const useSessionStore = create<SessionState>((set) => ({
   applyRemoteLogDownloadProgress: (events) =>
     set((s) => {
       const next = { ...s.remoteLogDownloadBySession };
+      let nextCatalog = s.remoteLogCatalogBySession;
       for (const e of events) {
         next[e.sessionId] = e; // latest progress replaces previous
+        if (
+          e.localPath
+          && (e.state === 'complete' || e.state === 'partial' || e.state === 'cancelled')
+        ) {
+          const catalog = nextCatalog[e.sessionId] ?? [];
+          const updatedCatalog = catalog.map((entry) =>
+            entry.logId === e.logId && entry.peerId === e.peerId
+              ? { ...entry, localPath: e.localPath }
+              : entry,
+          );
+          if (updatedCatalog.some((entry, index) => entry !== catalog[index])) {
+            if (nextCatalog === s.remoteLogCatalogBySession) {
+              nextCatalog = { ...s.remoteLogCatalogBySession };
+            }
+            nextCatalog[e.sessionId] = updatedCatalog;
+          }
+        }
       }
-      return { remoteLogDownloadBySession: next };
+      return {
+        remoteLogCatalogBySession: nextCatalog,
+        remoteLogDownloadBySession: next,
+      };
     }),
 
   clearRemoteLogState: (sessionId) =>

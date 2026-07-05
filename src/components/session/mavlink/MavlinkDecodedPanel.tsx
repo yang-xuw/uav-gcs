@@ -116,13 +116,6 @@ function matchesQuery(group: DecodedMessageGroup, q: string): boolean {
   return haystack.some((value) => value.toLowerCase().includes(q));
 }
 
-function compareNumberOrLast(a: number | null, b: number | null): number {
-  if (a == null && b == null) return 0;
-  if (a == null) return 1;
-  if (b == null) return -1;
-  return a - b;
-}
-
 function sourceStatsLabel(source: MavlinkSourceStats): string {
   return `${source.systemId}/${source.componentId}`;
 }
@@ -299,12 +292,6 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
 
   const sorted = useMemo(() => {
     return Object.values(groups).sort((a, b) => {
-      const sysCmp = compareNumberOrLast(systemId(a), systemId(b));
-      if (sysCmp !== 0) return sysCmp;
-      const compCmp = compareNumberOrLast(componentId(a), componentId(b));
-      if (compCmp !== 0) return compCmp;
-      const idCmp = compareNumberOrLast(messageId(a), messageId(b));
-      if (idCmp !== 0) return idCmp;
       const nameCmp = a.messageName.localeCompare(b.messageName, undefined, { sensitivity: 'base' });
       if (nameCmp !== 0) return nameCmp;
       return a.messageKey.localeCompare(b.messageKey);
@@ -447,7 +434,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
-      <div className="flex items-center gap-3 border-b border-slate-800 bg-slate-900 px-3 py-1.5 text-xs">
+      <div className="flex h-9 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-900 px-3 text-xs">
         <span className="font-semibold text-slate-300">MAVLink Inspector</span>
         <span className="text-slate-500 tabular-nums">
           {sorted.length} messages / {totalCount.toLocaleString()} packets

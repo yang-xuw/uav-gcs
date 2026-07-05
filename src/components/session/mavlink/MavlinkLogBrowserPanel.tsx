@@ -328,6 +328,9 @@ function LogRow({
     (downloadProgress.state === 'complete' ||
       downloadProgress.state === 'partial' ||
       downloadProgress.state === 'cancelled');
+  const downloadedPath =
+    entry.localPath
+    ?? (isThisDone ? downloadProgress?.localPath : undefined);
 
   return (
     <tr className="border-b border-slate-800/50 hover:bg-slate-750">
@@ -339,19 +342,17 @@ function LogRow({
       <td className="py-1 text-right">
         {isThisDownload ? (
           <span className="text-[10px] text-cyan-400">Downloading...</span>
-        ) : isThisDone &&
-          downloadProgress?.localPath &&
-          isOpenableDownloadedLog(downloadProgress.localPath) ? (
+        ) : downloadedPath && isOpenableDownloadedLog(downloadedPath) ? (
           <button
-            onClick={() => onOpen(entry.logId, downloadProgress.localPath!)}
+            onClick={() => onOpen(entry.logId, downloadedPath)}
             className="text-[10px] text-emerald-400 hover:text-emerald-300 transition-colors"
           >
             Open
           </button>
-        ) : isThisDone && downloadProgress?.localPath ? (
+        ) : downloadedPath ? (
           <span
             className="text-[10px] text-emerald-400"
-            title={downloadProgress.localPath}
+            title={downloadedPath}
           >
             Saved
           </span>
