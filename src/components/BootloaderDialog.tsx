@@ -147,7 +147,7 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-6">
-      <div className="flex max-h-[calc(100vh-3rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0f172a] text-slate-100 shadow-2xl">
+      <div className="flex max-h-[calc(100vh-3rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl">
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-700 bg-slate-900 px-4">
           <div className="flex items-center gap-3">
             <Upload className="text-amber-400" size={22} />
@@ -210,7 +210,7 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
               <button
                 onClick={handleStartFlash}
                 disabled={!deviceInfo || !filePath}
-                className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-amber-600 hover:bg-amber-500 text-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 <Upload size={18} />
                 Start Flash
@@ -218,7 +218,7 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
             ) : isFlashing && !isDone ? (
               <button
                 onClick={handleCancel}
-                className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-red-700 hover:bg-red-600 text-white transition-colors"
+                className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-red-700 hover:bg-red-600 text-slate-50 transition-colors"
               >
                 Cancel
               </button>
@@ -226,14 +226,14 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
               <>
                 <button
                   onClick={handleFlashAnother}
-                  className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-amber-600 hover:bg-amber-500 text-white transition-colors"
+                  className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-amber-600 hover:bg-amber-500 text-slate-50 transition-colors"
                 >
                   <Upload size={18} />
                   Flash Another
                 </button>
                 <button
                   onClick={handleClose}
-                  className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-slate-600 hover:bg-slate-500 text-white transition-colors"
+                  className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-slate-600 hover:bg-slate-500 text-slate-50 transition-colors"
                 >
                   Close
                 </button>

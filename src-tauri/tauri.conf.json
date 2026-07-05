@@ -16,6 +16,8 @@
         "width": 1400,
         "height": 900,
         "resizable": true,
+        "decorations": false,
+        "shadow": true,
         "fullscreen": false,
         "devtools": true
       }

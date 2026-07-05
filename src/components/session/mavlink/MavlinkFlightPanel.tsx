@@ -137,7 +137,7 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
                 disabled={!isLive}
                 className={`py-3 rounded flex items-center justify-center gap-2 transition-all font-bold tracking-widest text-sm ${
                   flight.armed
-                    ? 'bg-red-600 hover:bg-red-500 text-white disabled:bg-slate-700 disabled:text-slate-500'
+                    ? 'bg-red-600 hover:bg-red-500 text-slate-50 disabled:bg-slate-700 disabled:text-slate-500'
                     : 'bg-slate-700 hover:bg-slate-600 text-slate-300 disabled:bg-slate-700 disabled:text-slate-500'
                 }`}
               >

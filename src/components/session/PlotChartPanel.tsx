@@ -3,6 +3,7 @@ import { Check, ChevronDown, Move, Pause, Play, Trash2, X, ZoomIn } from 'lucide
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import type { ChannelSample } from '../../services/SessionBridge';
+import { THEME_CHANGE_EVENT } from '../../services/theme';
 import {
   MAX_SAMPLES_PER_CHANNEL,
   MIN_SAMPLES_PER_CHANNEL,
@@ -151,7 +152,22 @@ const unorderedXYPathBuilder: uPlot.Series.PathBuilder = (
     },
   );
 
-const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#a78bfa', '#f472b6', '#60a5fa'];
+const FALLBACK_SERIES_COLORS = [
+  '#22d3ee',
+  '#f59e0b',
+  '#34d399',
+  '#a78bfa',
+  '#f472b6',
+  '#60a5fa',
+];
+const PLOT_SERIES_COLOR_VARIABLES = [
+  '--plot-series-1',
+  '--plot-series-2',
+  '--plot-series-3',
+  '--plot-series-4',
+  '--plot-series-5',
+  '--plot-series-6',
+];
 const PLOT_TARGET_FPS = 60;
 const PLOT_FRAME_INTERVAL_MS = 1000 / PLOT_TARGET_FPS;
 const LIVE_WINDOW_S = 5;
@@ -180,6 +196,18 @@ const NUMERIC_AXIS_INCREMENTS = (() => {
 const TIME_AXIS_INCREMENTS_S = NUMERIC_AXIS_INCREMENTS.filter(
   (increment) => increment >= 0.001,
 );
+
+function readPlotTheme() {
+  const styles = getComputedStyle(document.documentElement);
+  return {
+    axis: styles.getPropertyValue('--plot-axis').trim() || '#475569',
+    grid: styles.getPropertyValue('--plot-grid').trim() || '#1e293b',
+    series: PLOT_SERIES_COLOR_VARIABLES.map(
+      (variable, index) =>
+        styles.getPropertyValue(variable).trim() || FALLBACK_SERIES_COLORS[index],
+    ),
+  };
+}
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -711,7 +739,19 @@ export default function PlotChartPanel({
   const [tooltipWidth, setTooltipWidth] = useState(0);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [messageMenuOpen, setMessageMenuOpen] = useState(false);
+  const [plotTheme, setPlotTheme] = useState(readPlotTheme);
   const hiddenChannelKeys = config.hiddenChannelKeys ?? EMPTY_HIDDEN_CHANNEL_KEYS;
+  const plotThemeRef = useRef(plotTheme);
+
+  useLayoutEffect(() => {
+    plotThemeRef.current = plotTheme;
+  }, [plotTheme]);
+
+  useEffect(() => {
+    const handleThemeChange = () => setPlotTheme(readPlotTheme());
+    window.addEventListener(THEME_CHANGE_EVENT, handleThemeChange);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, handleThemeChange);
+  }, []);
 
   useEffect(() => {
     if (!messageMenuOpen) return undefined;
@@ -1006,7 +1046,10 @@ export default function PlotChartPanel({
           key: field.channelKey,
           label: field.displayName,
           unit: field.unit,
-          color: SERIES_COLORS[seriesIndex % SERIES_COLORS.length],
+          color:
+            plotThemeRef.current.series[
+              seriesIndex % plotThemeRef.current.series.length
+            ],
           value: point.value,
           markerLeft: overOffsetLeft + markerLeft,
           markerTop: overOffsetTop + markerTop,
@@ -1528,9 +1571,9 @@ export default function PlotChartPanel({
       },
       axes: [
         {
-          stroke: '#475569',
-          grid: { stroke: '#1e293b', width: 1 },
-          ticks: { stroke: '#475569', width: 1, size: 3 },
+          stroke: plotTheme.axis,
+          grid: { stroke: plotTheme.grid, width: 1 },
+          ticks: { stroke: plotTheme.axis, width: 1, size: 3 },
           font: '10px monospace',
           size: 28,
           gap: 4,
@@ -1551,9 +1594,9 @@ export default function PlotChartPanel({
             ),
         },
         {
-          stroke: '#475569',
-          grid: { stroke: '#1e293b', width: 1 },
-          ticks: { stroke: '#475569', width: 1, size: 4 },
+          stroke: plotTheme.axis,
+          grid: { stroke: plotTheme.grid, width: 1 },
+          ticks: { stroke: plotTheme.axis, width: 1, size: 4 },
           font: '10px monospace',
           size: (_plot, values) => {
             const labels: unknown[] = Array.isArray(values) ? values : [];
@@ -1578,7 +1621,7 @@ export default function PlotChartPanel({
         {},
         ...fields.map((field, index) => ({
           label: field.displayName,
-          stroke: SERIES_COLORS[index % SERIES_COLORS.length],
+          stroke: plotTheme.series[index % plotTheme.series.length],
           width: 1.6,
           points: { show: false },
           spanGaps: true,
@@ -1655,6 +1698,7 @@ export default function PlotChartPanel({
     commitScaleRanges,
     destroyPlot,
     maxDataPoints,
+    plotTheme,
     selectedFieldKeySignature,
     sessionStartedAtMs,
     syncCursorToLatest,
@@ -2347,7 +2391,8 @@ export default function PlotChartPanel({
                     <span
                       className="inline-block h-0.5 w-4 rounded"
                       style={{
-                        backgroundColor: SERIES_COLORS[index % SERIES_COLORS.length],
+                        backgroundColor:
+                          plotTheme.series[index % plotTheme.series.length],
                         opacity: hidden ? 0.35 : 1,
                       }}
                     />

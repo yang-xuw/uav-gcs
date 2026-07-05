@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Layers } from 'lucide-react';
 import AppLogPanel from './components/AppLogPanel';
+import AppTitleBar from './components/AppTitleBar';
 import BootloaderDialog from './components/BootloaderDialog';
 import SessionCreateDialog from './components/session/SessionCreateDialog';
 import SessionSidebar from './components/session/SessionSidebar';
 import SessionWorkspace from './components/session/SessionWorkspace';
+import { applyTheme, getStoredTheme, type AppTheme } from './services/theme';
 import { useAppLogCapture } from './services/useAppLogCapture';
 import { useSessionEvents } from './services/useSessionEvents';
 
@@ -17,6 +18,7 @@ function GroundStationApp() {
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [showAppLogPanel, setShowAppLogPanel] = useState(false);
   const [editSessionId, setEditSessionId] = useState<string | undefined>(undefined);
+  const [theme, setTheme] = useState<AppTheme>(getStoredTheme);
 
   useSessionEvents();
   useAppLogCapture();
@@ -33,26 +35,21 @@ function GroundStationApp() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  return (
-    <div className="fixed inset-0 p-4 flex flex-col gap-4 bg-[#0f172a] text-white overflow-hidden">
-      <header className="bg-slate-800 h-16 shrink-0 rounded-xl border border-slate-700 flex items-center justify-between px-6 shadow-lg">
-        <div className="flex items-center gap-3 text-violet-400 font-bold text-xl tracking-widest">
-          <Layers size={28} />
-          <span>
-            UAV GCS{' '}
-            <button
-              type="button"
-              onClick={() => setShowAppLogPanel((open) => !open)}
-              className="text-slate-500 text-sm"
-            >
-              v2.0
-            </button>
-          </span>
-        </div>
-        <div />
-      </header>
+  const toggleTheme = () => {
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    applyTheme(nextTheme);
+    setTheme(nextTheme);
+  };
 
-      <main className="flex-1 flex gap-4 min-h-0">
+  return (
+    <div className="fixed inset-0 flex flex-col bg-slate-900 text-slate-50 overflow-hidden">
+      <AppTitleBar
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onToggleAppLog={() => setShowAppLogPanel((open) => !open)}
+      />
+
+      <main className="flex min-h-0 flex-1 gap-4 p-4 pt-3">
         <div className="w-56 shrink-0">
           <SessionSidebar
             onCreate={() => {

@@ -319,9 +319,23 @@ and reboot.
 
 ## UI Conventions
 
-- The shell and session panels are dark-only today.
-- Base surfaces use `slate-950`, `slate-900`, and `slate-800`.
+- The shell supports persisted dark and light themes. Dark remains the default.
+- Theme state and initialization live in `src/services/theme.ts`; initialize it
+  before React mounts to avoid a theme flash.
+- Tailwind color families are backed by CSS variables from `src/index.css`.
+  Keep component colors on the mapped Tailwind palettes instead of adding
+  fixed hexadecimal surface or text colors.
+- Base surfaces use `slate-950`, `slate-900`, and `slate-800`; the light theme
+  remaps those semantic levels without changing component class names.
 - Status accents use cyan, emerald, amber, and red.
+- Canvas-based views must read their colors from theme variables and refresh
+  when `uav-gcs-theme-change` fires. uPlot follows this convention.
+- The main window is undecorated. The existing application header is the custom
+  title bar: keep non-interactive space draggable with
+  `data-tauri-drag-region`, and keep interactive controls outside drag targets.
+- Title-bar controls use Tauri window APIs for minimize, maximize/restore, and
+  close. Keep their matching `core:window` permissions in the default
+  capability.
 - Base panel toolbars are 36px high.
 - Use Lucide icons for familiar actions.
 - Use custom dropdowns when a native control cannot provide themed scrollbars.
@@ -353,6 +367,7 @@ sandbox.
 
 - Product/window title: `UAV GCS`.
 - Default window: 1400 x 900.
+- Native decorations are disabled; `AppTitleBar.tsx` owns the custom title bar.
 - Dev URL: `http://localhost:5173`.
 - Capabilities live in `src-tauri/capabilities/default.json`.
 - App startup creates document storage directories. React schedules idle panel
