@@ -587,9 +587,8 @@ interface SessionState {
   remoteLogDownloadBySession: Record<string, RemoteLogDownloadProgress | null>;
 
   // Errors are scoped to the resource that produced them. App-shell failures
-  // such as opening a document live separately from session failures.
+  // are surfaced through the toast and diagnostics stores.
   workspaceErrorsBySession: Record<string, string>;
-  appError: string | null;
 
   // --- Actions ---
 
@@ -615,7 +614,6 @@ interface SessionState {
 
   // Error handling
   setSessionWorkspaceError: (sessionId: string, msg: string | null) => void;
-  setAppError: (msg: string | null) => void;
 
   // Event appliers
   applySessionStatus: (event: SessionStatusEvent) => void;
@@ -854,7 +852,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   remoteLogCatalogBySession: {},
   remoteLogDownloadBySession: {},
   workspaceErrorsBySession: {},
-  appError: null,
 
   // --- Parser descriptors ---
 
@@ -1023,17 +1020,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ? { ...s.workspaceErrorsBySession, [sessionId]: msg }
         : withoutKey(s.workspaceErrorsBySession, sessionId),
     }));
-  },
-
-  setAppError: (msg) => {
-    if (msg) {
-      appendAppLog({
-        level: 'error',
-        scope: 'app',
-        message: msg,
-      });
-    }
-    set({ appError: msg });
   },
 
   // --- Event appliers ---

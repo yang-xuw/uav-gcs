@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
+import { useConfirmDialogStore } from '../../store/useConfirmDialogStore';
 
 interface Props {
   open: boolean;
@@ -21,7 +22,7 @@ export default function Modal({
   useEffect(() => {
     if (!open) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !useConfirmDialogStore.getState().current) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -61,4 +62,3 @@ export default function Modal({
     </div>
   );
 }
-

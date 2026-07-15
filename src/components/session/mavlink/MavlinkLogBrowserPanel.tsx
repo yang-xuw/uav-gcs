@@ -14,6 +14,7 @@ import {
   type RemoteLogEntry,
   type RemoteLogDownloadProgress,
 } from '../../../services/SessionBridge';
+import { showToast } from '../../../store/useToastStore';
 
 interface Props {
   sessionId: string;
@@ -116,10 +117,12 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
       addSession(config);
       setActiveSession(id);
       await connectSession(id);
+      showToast({ tone: 'success', title: 'Downloaded log opened', message: name });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Failed to open downloaded log:', e);
       setSessionWorkspaceError(sessionId, `Failed to open downloaded log: ${msg}`);
+      showToast({ tone: 'error', title: 'Could not open downloaded log', message: msg });
     }
   };
 

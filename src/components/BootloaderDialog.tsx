@@ -12,6 +12,7 @@ import {
   type BootloaderFound,
 } from '../services/TauriBridge';
 import { appendAppLog } from '../store/useAppLogStore';
+import { showToast } from '../store/useToastStore';
 import Button from './ui/Button';
 import PageHeader from './ui/PageHeader';
 
@@ -73,6 +74,12 @@ export default function BootloaderPanel({
             scope: 'bootloader',
             message: data.message,
           });
+          showToast({
+            tone: data.stage === 'error' ? 'error' : 'success',
+            title: data.stage === 'error' ? 'Firmware flash failed' : 'Firmware flash complete',
+            message: data.message,
+            durationMs: data.stage === 'error' ? 8000 : 6000,
+          });
         }
         if (data.stage === 'done' || data.stage === 'error') {
           setIsFlashing(false);
@@ -129,17 +136,25 @@ export default function BootloaderPanel({
       setProgress({ stage: 'error', percent: 0, message });
       addLog(`[error] ${message}`);
       appendAppLog({ level: 'error', scope: 'bootloader', message });
+      showToast({ tone: 'error', title: 'Could not start firmware flash', message });
     }
   };
 
   const handleCancel = async () => {
-    await cancelBootloaderFlash();
-    addLog('Cancelling...');
-    appendAppLog({
-      level: 'warn',
-      scope: 'bootloader',
-      message: 'Firmware flashing cancelled by user',
-    });
+    try {
+      await cancelBootloaderFlash();
+      addLog('Cancelling...');
+      appendAppLog({
+        level: 'warn',
+        scope: 'bootloader',
+        message: 'Firmware flashing cancelled by user',
+      });
+      showToast({ tone: 'warning', title: 'Cancelling firmware flash' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendAppLog({ level: 'error', scope: 'bootloader', message });
+      showToast({ tone: 'error', title: 'Could not cancel firmware flash', message });
+    }
   };
 
   const handleFlashAnother = () => {
@@ -169,7 +184,7 @@ export default function BootloaderPanel({
         ) : undefined}
       />
 
-      <div className="plot-scrollbar min-h-0 flex-1 overflow-y-auto p-6">
+      <div className="plot-scrollbar min-h-0 flex-1 overflow-y-auto p-6 max-[640px]:p-4">
         <main className="mx-auto flex min-h-full w-full max-w-5xl flex-col gap-4">
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
             <div className="mb-3 text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">Device</div>
@@ -180,7 +195,7 @@ export default function BootloaderPanel({
                   <span className="text-sm font-medium text-emerald-300">Bootloader detected</span>
                   <span className="font-mono text-xs text-slate-500">{deviceInfo.port}</span>
                 </div>
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-4 gap-3 max-[900px]:grid-cols-2 max-[560px]:grid-cols-1">
                   {[
                     ['BL revision', deviceInfo.blRev],
                     ['Board ID', deviceInfo.boardId],

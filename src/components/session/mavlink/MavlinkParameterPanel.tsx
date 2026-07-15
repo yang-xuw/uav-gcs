@@ -7,6 +7,7 @@ import {
   mavlinkParamKey,
   useSessionStore,
 } from '../../../store/useSessionStore';
+import { requestConfirmation } from '../../../store/useConfirmDialogStore';
 import {
   refreshMavlinkParams,
   setMavlinkParam,
@@ -301,9 +302,12 @@ function MavlinkParameterPanelContent({
       return;
     }
     if (
-      !window.confirm(
-        `Set ${param.name} from ${fmtValue(param.value)} to ${fmtValue(nextValue)}?`,
-      )
+      !await requestConfirmation({
+        title: `Write ${param.name}?`,
+        message: `Change the vehicle parameter from ${fmtValue(param.value)} to ${fmtValue(nextValue)}.`,
+        confirmLabel: 'Write Parameter',
+        tone: 'warning',
+      })
     ) {
       return;
     }

@@ -14,7 +14,6 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
 import {
   disconnectSession,
   removeSession,
@@ -22,6 +21,9 @@ import {
 } from '../services/SessionBridge';
 import { isSessionArchiveConfig } from '../services/SessionArchive';
 import { useSessionStore } from '../store/useSessionStore';
+import { requestConfirmation } from '../store/useConfirmDialogStore';
+import { appendAppLog } from '../store/useAppLogStore';
+import { showToast } from '../store/useToastStore';
 import type { ToolView } from './ToolsWorkspace';
 import OpenFileButton from './session/OpenFileButton';
 
@@ -172,7 +174,6 @@ export default function WorkspaceSidebar({
   );
   const setActiveSession = useSessionStore((state) => state.setActiveSession);
   const removeSessionDef = useSessionStore((state) => state.removeSessionDef);
-  const [error, setError] = useState<string | null>(null);
 
   const resources = sessionOrder
     .map((id) => sessionsById[id])
@@ -183,12 +184,16 @@ export default function WorkspaceSidebar({
   const handleRemove = async (session: SessionConfig) => {
     if (
       useSessionStore.getState().repeatSendActiveBySession[session.id]
-      && !window.confirm(`A repeat send is running in ${session.name}. Stop it and remove the connection?`)
+      && !await requestConfirmation({
+        title: 'Remove connection?',
+        message: `A repeat send is running in ${session.name}. Removing this connection will stop the repeated transmission.`,
+        confirmLabel: 'Remove Connection',
+        tone: 'danger',
+      })
     ) {
       return;
     }
 
-    setError(null);
     const isArchive = isSessionArchiveConfig(session);
     const status = sessionStatusById[session.id];
     const isBusy = status && status !== 'idle' && status !== 'error';
@@ -200,19 +205,29 @@ export default function WorkspaceSidebar({
         await removeSession(session.id);
       }
       removeSessionDef(session.id);
+      showToast({
+        tone: 'success',
+        title: session.transport.kind === 'file' ? 'Document closed' : 'Connection removed',
+        message: session.name,
+      });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      const message = caught instanceof Error ? caught.message : String(caught);
+      appendAppLog({ level: 'error', scope: `session:${session.id}`, message });
+      showToast({ tone: 'error', title: 'Could not remove resource', message });
     }
   };
 
-  const selectResource = (sessionId: string) => {
+  const selectResource = async (sessionId: string) => {
     if (
       activeSessionId
       && activeSessionId !== sessionId
       && useSessionStore.getState().repeatSendActiveBySession[activeSessionId]
-      && !window.confirm(
-        'A repeat send is running in Console. Switch sessions and stop sending?',
-      )
+      && !await requestConfirmation({
+        title: 'Switch sessions?',
+        message: 'A repeat send is running in Console. Switching sessions will stop the repeated transmission.',
+        confirmLabel: 'Switch Session',
+        tone: 'warning',
+      })
     ) {
       return;
     }
@@ -249,15 +264,6 @@ export default function WorkspaceSidebar({
                 className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 text-[13px] font-medium text-slate-300 transition-colors hover:border-emerald-700 hover:bg-slate-800 hover:text-emerald-300"
               />
             )}
-          </div>
-        )}
-
-        {error && (
-          <div className="m-3 flex items-start justify-between gap-2 rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-[11px] text-red-300">
-            <span>{error}</span>
-            <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">
-              <X size={13} />
-            </button>
           </div>
         )}
 
@@ -337,7 +343,7 @@ export default function WorkspaceSidebar({
                   >
                     <button
                       type="button"
-                      onClick={() => selectResource(session.id)}
+                      onClick={() => void selectResource(session.id)}
                       className={`flex w-full items-start gap-3 border-l-2 px-3 py-3 pr-16 text-left ${
                         selected ? 'border-l-emerald-400' : 'border-l-transparent'
                       }`}

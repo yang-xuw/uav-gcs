@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Copy, Layers, Minus, Square, X } from 'lucide-react';
+import { requestConfirmation } from '../store/useConfirmDialogStore';
 
 interface Props {
   closeWarning?: string;
@@ -11,6 +12,7 @@ export default function AppTitleBar({
   closeWarning,
 }: Props) {
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const closeApprovedRef = useRef(false);
 
   useEffect(() => {
     if (!isTauri()) return undefined;
@@ -53,9 +55,21 @@ export default function AppTitleBar({
     let unlistenClose: (() => void) | undefined;
     void getCurrentWindow()
       .onCloseRequested((event) => {
-        if (!window.confirm(`${closeWarning}\n\nClose anyway?`)) {
-          event.preventDefault();
-        }
+        if (closeApprovedRef.current) return;
+        event.preventDefault();
+        void requestConfirmation({
+          title: 'Interrupt firmware flashing?',
+          message: closeWarning,
+          confirmLabel: 'Close Application',
+          tone: 'danger',
+        }).then((confirmed) => {
+          if (!confirmed) return;
+          closeApprovedRef.current = true;
+          void getCurrentWindow().close().catch((error) => {
+            closeApprovedRef.current = false;
+            console.error('Failed to close window', error);
+          });
+        });
       })
       .then((unlisten) => {
         if (disposed) {

@@ -361,7 +361,6 @@ export async function openSessionArchivePath(path: string): Promise<OpenSessionA
     workspaceErrorsBySession: {
       ...state.workspaceErrorsBySession,
     },
-    appError: null,
   }));
 
   return {

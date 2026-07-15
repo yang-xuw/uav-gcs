@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import AppTitleBar from './components/AppTitleBar';
 import SettingsDialog from './components/SettingsDialog';
+import ConfirmDialogHost from './components/ui/ConfirmDialogHost';
+import ToastHost from './components/ui/ToastHost';
 import ToolsWorkspace, { type ToolView } from './components/ToolsWorkspace';
 import WorkspaceSidebar, { type WorkspaceSection } from './components/WorkspaceSidebar';
 import SessionCreateDialog from './components/session/SessionCreateDialog';
@@ -10,6 +12,7 @@ import { useAppLogCapture } from './services/useAppLogCapture';
 import { useSessionEvents } from './services/useSessionEvents';
 import { useAppLogStore } from './store/useAppLogStore';
 import { useAppPreferencesStore } from './store/useAppPreferencesStore';
+import { requestConfirmation } from './store/useConfirmDialogStore';
 import { useSessionStore } from './store/useSessionStore';
 
 interface LastWorkspace {
@@ -59,8 +62,6 @@ function GroundStationApp() {
   const sessionOrder = useSessionStore((state) => state.sessionOrder);
   const activeSessionId = useSessionStore((state) => state.activeSessionId);
   const setActiveSession = useSessionStore((state) => state.setActiveSession);
-  const appError = useSessionStore((state) => state.appError);
-  const setAppError = useSessionStore((state) => state.setAppError);
 
   useSessionEvents();
   useAppLogCapture();
@@ -89,7 +90,7 @@ function GroundStationApp() {
   }, [activeTool, workspaceSection]);
 
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
+    const handleKeyDown = async (event: KeyboardEvent) => {
       if (event.ctrlKey && event.altKey && event.key.toLowerCase() === 'l') {
         event.preventDefault();
         const sessionState = useSessionStore.getState();
@@ -97,9 +98,12 @@ function GroundStationApp() {
         if (
           currentSessionId
           && sessionState.repeatSendActiveBySession[currentSessionId]
-          && !window.confirm(
-            'A repeat send is running in Console. Open Diagnostics and stop sending?',
-          )
+          && !await requestConfirmation({
+            title: 'Leave Console?',
+            message: 'A repeat send is running. Opening Diagnostics will stop the repeated transmission.',
+            confirmLabel: 'Open Diagnostics',
+            tone: 'warning',
+          })
         ) {
           return;
         }
@@ -125,15 +129,18 @@ function GroundStationApp() {
     setShowCreateDialog(true);
   };
 
-  const selectWorkspaceSection = (nextSection: WorkspaceSection) => {
+  const selectWorkspaceSection = async (nextSection: WorkspaceSection) => {
     const leavingActiveSession = nextSection === 'tools' || nextSection !== activeResourceSection;
     if (
       leavingActiveSession
       && activeSessionId
       && useSessionStore.getState().repeatSendActiveBySession[activeSessionId]
-      && !window.confirm(
-        'A repeat send is running in Console. Leave this workspace and stop sending?',
-      )
+      && !await requestConfirmation({
+        title: 'Leave current workspace?',
+        message: 'A repeat send is running in Console. Leaving this workspace will stop the repeated transmission.',
+        confirmLabel: 'Leave Workspace',
+        tone: 'warning',
+      })
     ) {
       return;
     }
@@ -193,19 +200,6 @@ function GroundStationApp() {
         />
 
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-950">
-          {appError && (
-            <div className="flex items-center justify-between gap-3 border-b border-red-800 bg-red-950/50 px-4 py-2 text-xs text-red-200">
-              <span>{appError}</span>
-              <button
-                type="button"
-                onClick={() => setAppError(null)}
-                className="rounded px-2 py-1 text-red-400 transition-colors hover:bg-red-900/50 hover:text-red-200"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
           <div className="min-h-0 flex-1 overflow-hidden">
             <div className={visibleSection === 'tools' ? 'h-full' : 'hidden'}>
               <ToolsWorkspace
@@ -242,6 +236,8 @@ function GroundStationApp() {
       ) : null}
 
       <SettingsDialog open={showSettings} onClose={() => setShowSettings(false)} />
+      <ConfirmDialogHost />
+      <ToastHost />
 
     </div>
   );

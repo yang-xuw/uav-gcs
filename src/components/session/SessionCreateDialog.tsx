@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, ChevronDown, RefreshCw } from 'lucide-react';
 import { useSessionStore } from '../../store/useSessionStore';
+import { requestConfirmation } from '../../store/useConfirmDialogStore';
+import { showToast } from '../../store/useToastStore';
+import Button from '../ui/Button';
+import AnchoredPopover from '../ui/AnchoredPopover';
+import Modal from '../ui/Modal';
 import {
   connectSession,
   createSession,
@@ -32,6 +38,9 @@ const SERIAL_BAUD_OPTIONS = [
   '1000000',
   '2000000',
 ];
+
+const INPUT_CLASS = 'h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-200 outline-none transition-colors placeholder:text-slate-700 hover:border-slate-600 focus:border-emerald-500';
+const LABEL_CLASS = 'mb-1.5 block text-xs font-medium text-slate-400';
 
 function describeSerialPort(port: SerialPortInfo): string {
   return port.port_type;
@@ -143,6 +152,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog' && p.id !== 'ulg');
   const serialMenuRef = useRef<HTMLDivElement | null>(null);
   const baudMenuRef = useRef<HTMLDivElement | null>(null);
+  const serialPopoverRef = useRef<HTMLDivElement | null>(null);
+  const baudPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const refreshSerialPorts = useCallback(async () => {
     setSerialPortsLoading(true);
@@ -180,11 +191,19 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
 
-      if (serialPortMenuOpen && serialMenuRef.current && !serialMenuRef.current.contains(target)) {
+      if (
+        serialPortMenuOpen
+        && !serialMenuRef.current?.contains(target)
+        && !serialPopoverRef.current?.contains(target)
+      ) {
         setSerialPortMenuOpen(false);
       }
 
-      if (baudMenuOpen && baudMenuRef.current && !baudMenuRef.current.contains(target)) {
+      if (
+        baudMenuOpen
+        && !baudMenuRef.current?.contains(target)
+        && !baudPopoverRef.current?.contains(target)
+      ) {
         setBaudMenuOpen(false);
       }
     };
@@ -242,9 +261,12 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       !isEdit
       && currentSessionId
       && sessionState.repeatSendActiveBySession[currentSessionId]
-      && !window.confirm(
-        'A repeat send is running in Console. Create this session and stop sending?',
-      )
+      && !await requestConfirmation({
+        title: 'Create another connection?',
+        message: 'A repeat send is running in Console. Creating this connection will stop the repeated transmission.',
+        confirmLabel: 'Create Connection',
+        tone: 'warning',
+      })
     ) {
       return;
     }
@@ -313,6 +335,11 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       }
 
       setActiveSession(config.id);
+      showToast({
+        tone: 'success',
+        title: isEdit ? 'Connection updated' : 'Connection created',
+        message: config.name,
+      });
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -322,323 +349,259 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   };
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/50">
-      <div className="bg-slate-900 border border-slate-700 rounded-lg w-[480px] p-6 shadow-xl">
-        <h2 className="text-sm font-semibold text-slate-200 mb-4">
-          {isEdit ? 'Edit Session' : 'Create Session'}
-        </h2>
-
+    <Modal
+      open={open}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+      title={isEdit ? 'Edit Connection' : 'New Connection'}
+      description={isEdit
+        ? 'Update the transport or parser used by this connection.'
+        : 'Configure a live serial, TCP, or UDP connection.'}
+      widthClassName="w-[680px]"
+    >
+      <div className="space-y-5 p-6">
         {error && (
-          <div className="mb-4 bg-red-900/40 border border-red-700 rounded px-3 py-2 text-xs text-red-300">
-            {error}
+          <div className="flex items-start gap-2.5 rounded-lg border border-red-800 bg-red-950/30 px-3 py-2.5 text-xs leading-5 text-red-300">
+            <AlertCircle size={15} className="mt-0.5 shrink-0" />
+            <span>{error}</span>
           </div>
         )}
 
-        <label className="block text-xs text-slate-400 mb-1">Session Name</label>
-        <input
-          type="text"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="My Session"
-          className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 mb-4 focus:outline-none focus:border-emerald-500"
-          autoFocus
-          onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
-        />
-
-        <label className="block text-xs text-slate-400 mb-1">Transport</label>
-        <div className="flex gap-2 mb-3">
-          {TRANSPORT_KINDS.map((tk) => (
-            <button
-              key={tk.id}
-              onClick={() => setTransportKind(tk.id)}
-              className={`px-3 py-1 text-xs rounded border ${
-                transportKind === tk.id
-                  ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
-                  : 'border-slate-700 text-slate-500 hover:border-slate-600'
-              }`}
-            >
-              {tk.label}
-            </button>
-          ))}
+        <div>
+          <label className={LABEL_CLASS}>Connection name</label>
+          <input
+            type="text"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Vehicle link"
+            className={INPUT_CLASS}
+            autoFocus
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void handleSubmit();
+            }}
+          />
         </div>
 
-        {transportKind === 'serial' && (
-          <div className="grid grid-cols-2 gap-3 mb-4">
-            <div className="min-w-0">
-              <label className="block text-xs text-slate-500 mb-1">Port</label>
-              <div ref={serialMenuRef} className="relative">
-                <div className="flex gap-2">
+        <section>
+          <label className={LABEL_CLASS}>Transport</label>
+          <div className="grid grid-cols-4 gap-2 max-[640px]:grid-cols-2">
+            {TRANSPORT_KINDS.map((transport) => (
+              <button
+                key={transport.id}
+                type="button"
+                onClick={() => setTransportKind(transport.id)}
+                className={`h-9 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                  transportKind === transport.id
+                    ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
+                }`}
+              >
+                {transport.label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-950/40 p-4">
+          {transportKind === 'serial' && (
+            <div className="grid grid-cols-2 gap-4 max-[640px]:grid-cols-1">
+              <div className="min-w-0">
+                <label className={LABEL_CLASS}>Serial port</label>
+                <div ref={serialMenuRef} className="relative">
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (serialPortsLoading) return;
+                        setSerialPortMenuOpen((menuOpen) => !menuOpen);
+                        setBaudMenuOpen(false);
+                      }}
+                      disabled={serialPortsLoading}
+                      className="flex h-9 min-w-0 flex-1 items-center rounded-lg border border-slate-700 bg-slate-950 px-3 text-left text-sm text-slate-200 transition-colors hover:border-slate-600 focus:border-emerald-500 focus:outline-none disabled:text-slate-600"
+                    >
+                      <span className="truncate">
+                        {serialPortsLoading ? 'Scanning serial ports…' : serialPort || 'Select a serial port'}
+                      </span>
+                      <ChevronDown size={14} className="ml-auto shrink-0 text-slate-600" />
+                    </button>
+                    <Button
+                      size="sm"
+                      onClick={() => void refreshSerialPorts()}
+                      disabled={serialPortsLoading || saving}
+                      icon={<RefreshCw size={13} className={serialPortsLoading ? 'animate-spin' : ''} />}
+                    >
+                      Refresh
+                    </Button>
+                  </div>
+
+                  <AnchoredPopover
+                    ref={serialPopoverRef}
+                    open={serialPortMenuOpen && !serialPortsLoading}
+                    anchorRef={serialMenuRef}
+                    width={512}
+                    maxHeight={288}
+                    className="rounded-lg border border-slate-700 bg-slate-900 shadow-2xl shadow-black/40"
+                  >
+                    {serialPort && !serialPorts.some((port) => port.name === serialPort) && (
+                      <button
+                        type="button"
+                        onClick={() => setSerialPortMenuOpen(false)}
+                        className="flex w-full items-center gap-3 border-b border-slate-800 bg-slate-800/70 px-3 py-2.5 text-left"
+                      >
+                        <span className="shrink-0 font-mono text-sm text-slate-200">{serialPort}</span>
+                        <span className="truncate text-[11px] text-amber-400">Saved port not currently detected</span>
+                      </button>
+                    )}
+                    {serialPorts.length === 0 ? (
+                      <div className="px-3 py-3 text-xs text-slate-500">No serial ports detected.</div>
+                    ) : serialPorts.map((port) => (
+                      <button
+                        key={port.name}
+                        type="button"
+                        onClick={() => {
+                          setSerialPort(port.name);
+                          setSerialPortMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-3 border-b border-slate-800 px-3 py-2.5 text-left transition-colors last:border-b-0 hover:bg-slate-800 ${
+                          serialPort === port.name ? 'bg-emerald-950/30' : ''
+                        }`}
+                      >
+                        <span className="shrink-0 font-mono text-sm text-slate-200">{port.name}</span>
+                        <span className="truncate text-[11px] text-slate-500">{describeSerialPort(port)}</span>
+                      </button>
+                    ))}
+                  </AnchoredPopover>
+                </div>
+              </div>
+
+              <div className="min-w-0">
+                <label className={LABEL_CLASS}>Baud rate</label>
+                <div ref={baudMenuRef} className="relative">
+                  <input
+                    type="text"
+                    value={serialBaud}
+                    onChange={(event) => setSerialBaud(event.target.value)}
+                    placeholder="115200"
+                    className={`${INPUT_CLASS} pr-10 font-mono`}
+                  />
                   <button
                     type="button"
                     onClick={() => {
-                      if (serialPortsLoading) return;
-                      setSerialPortMenuOpen((menuOpen) => !menuOpen);
-                      setBaudMenuOpen(false);
+                      setBaudMenuOpen((menuOpen) => !menuOpen);
+                      setSerialPortMenuOpen(false);
                     }}
-                    className="min-w-0 h-9 flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 text-left focus:outline-none focus:border-emerald-500 hover:border-slate-600 transition-colors"
-                    disabled={serialPortsLoading}
+                    className="absolute inset-y-px right-px flex w-9 items-center justify-center rounded-r-lg text-slate-600 transition-colors hover:bg-slate-800 hover:text-slate-300"
+                    aria-label="Select baud rate"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="truncate">
-                        {serialPortsLoading
-                          ? 'Scanning serial ports...'
-                          : serialPort || 'Select serial port'}
-                      </span>
-                      <span className="ml-auto shrink-0 text-slate-500">▾</span>
-                    </div>
+                    <ChevronDown size={14} />
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void refreshSerialPorts()}
-                    disabled={serialPortsLoading || saving}
-                    className="h-9 px-3 text-xs rounded border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600 disabled:text-slate-600 disabled:border-slate-800 transition-colors"
+                  <AnchoredPopover
+                    ref={baudPopoverRef}
+                    open={baudMenuOpen}
+                    anchorRef={baudMenuRef}
+                    maxHeight={256}
+                    className="rounded-lg border border-slate-700 bg-slate-900 shadow-2xl shadow-black/40"
                   >
-                    {serialPortsLoading ? '...' : 'Refresh'}
-                  </button>
+                    {SERIAL_BAUD_OPTIONS.map((baud) => (
+                      <button
+                        key={baud}
+                        type="button"
+                        onClick={() => {
+                          setSerialBaud(baud);
+                          setBaudMenuOpen(false);
+                        }}
+                        className={`w-full border-b border-slate-800 px-3 py-2 text-left font-mono text-xs transition-colors last:border-b-0 hover:bg-slate-800 ${
+                          serialBaud === baud ? 'bg-emerald-950/30 text-emerald-300' : 'text-slate-300'
+                        }`}
+                      >
+                        {baud}
+                      </button>
+                    ))}
+                  </AnchoredPopover>
                 </div>
-
-                {serialPortMenuOpen && !serialPortsLoading && (
-                  <div className="absolute left-0 top-full mt-1 z-30 min-w-[26rem] max-w-[32rem] bg-slate-900 border border-slate-700 rounded-lg shadow-2xl overflow-hidden">
-                    <div className="max-h-96 overflow-y-auto [&::-webkit-scrollbar]:hidden">
-                      {serialPort && !serialPorts.some((port) => port.name === serialPort) && (
-                        <button
-                          type="button"
-                          onClick={() => setSerialPortMenuOpen(false)}
-                          className="w-full text-left px-3 py-2.5 border-b border-slate-800 bg-slate-800/70"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <span className="shrink-0 text-sm text-slate-200 font-mono">
-                              {serialPort}
-                            </span>
-                            <span className="truncate text-[11px] text-amber-400">
-                              Saved port not currently detected
-                            </span>
-                          </div>
-                        </button>
-                      )}
-
-                      {serialPorts.length === 0 ? (
-                        <div className="px-3 py-3 text-xs text-slate-500">
-                          No serial ports detected.
-                        </div>
-                      ) : (
-                        serialPorts.map((port) => (
-                          <button
-                            key={port.name}
-                            type="button"
-                            onClick={() => {
-                              setSerialPort(port.name);
-                              setSerialPortMenuOpen(false);
-                            }}
-                            className={`w-full text-left px-3 py-2.5 border-b border-slate-800 last:border-b-0 hover:bg-slate-800 transition-colors ${
-                              serialPort === port.name ? 'bg-emerald-900/30' : ''
-                            }`}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <span className="shrink-0 text-sm text-slate-200 font-mono">
-                                {port.name}
-                              </span>
-                              <span className="truncate text-[11px] text-slate-500">
-                                {describeSerialPort(port)}
-                              </span>
-                            </div>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
-
-            <div className="min-w-0">
-              <label className="block text-xs text-slate-500 mb-1">Baud Rate</label>
-              <div
-                ref={baudMenuRef}
-                className="relative h-9 rounded border border-slate-700 bg-slate-800 focus-within:border-emerald-500"
-              >
-                <input
-                  type="text"
-                  value={serialBaud}
-                  onChange={(e) => setSerialBaud(e.target.value)}
-                  placeholder="115200"
-                  className="h-full w-full bg-transparent rounded px-3 py-1.5 pr-11 text-sm text-slate-200 focus:outline-none"
-                />
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBaudMenuOpen((menuOpen) => !menuOpen);
-                    setSerialPortMenuOpen(false);
-                  }}
-                  className="absolute inset-y-0 right-0 w-10 border-l border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-700/40 transition-colors rounded-r"
-                >
-                  ▾
-                </button>
-
-                {baudMenuOpen && (
-                  <div className="absolute left-0 top-full mt-1 z-30 w-full bg-slate-900 border border-slate-700 rounded-lg shadow-2xl overflow-hidden">
-                    <div className="max-h-96 overflow-y-auto [&::-webkit-scrollbar]:hidden">
-                      {SERIAL_BAUD_OPTIONS.map((baud) => (
-                        <button
-                          key={baud}
-                          type="button"
-                          onClick={() => {
-                            setSerialBaud(baud);
-                            setBaudMenuOpen(false);
-                          }}
-                          className={`w-full text-left px-3 py-2.5 text-sm font-mono border-b border-slate-800 last:border-b-0 hover:bg-slate-800 transition-colors ${
-                            serialBaud === baud
-                              ? 'bg-emerald-900/30 text-emerald-300'
-                              : 'text-slate-200'
-                          }`}
-                        >
-                          {baud}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {transportKind === 'tcp-client' && (
-          <div className="grid grid-cols-2 gap-3 mb-4">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Host</label>
-              <input
-                type="text"
-                value={tcpHost}
-                onChange={(e) => setTcpHost(e.target.value)}
-                placeholder="127.0.0.1"
-                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Port</label>
-              <input
-                type="text"
-                value={tcpPort}
-                onChange={(e) => setTcpPort(e.target.value)}
-                placeholder="8080"
-                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-          </div>
-        )}
-
-        {transportKind === 'tcp-server' && (
-          <div className="grid grid-cols-2 gap-3 mb-4">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Bind Host</label>
-              <input
-                type="text"
-                value={tcpServerHost}
-                onChange={(e) => setTcpServerHost(e.target.value)}
-                placeholder="0.0.0.0"
-                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Bind Port</label>
-              <input
-                type="text"
-                value={tcpServerPort}
-                onChange={(e) => setTcpServerPort(e.target.value)}
-                placeholder="8080"
-                className="h-9 w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-          </div>
-        )}
-
-        {transportKind === 'udp' && (
-          <div className="grid grid-cols-2 gap-3 mb-4">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Local</label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={udpLocalHost}
-                  onChange={(e) => setUdpLocalHost(e.target.value)}
-                  placeholder="0.0.0.0"
-                  className="h-9 min-w-0 flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-                <input
-                  type="text"
-                  value={udpLocalPort}
-                  onChange={(e) => setUdpLocalPort(e.target.value)}
-                  placeholder="14550"
-                  className="h-9 w-20 bg-slate-800 border border-slate-700 rounded px-2 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Remote</label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={udpRemoteHost}
-                  onChange={(e) => setUdpRemoteHost(e.target.value)}
-                  placeholder="192.168.1.50"
-                  className="h-9 min-w-0 flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-                <input
-                  type="text"
-                  value={udpRemotePort}
-                  onChange={(e) => setUdpRemotePort(e.target.value)}
-                  placeholder="14550"
-                  className="h-9 w-20 bg-slate-800 border border-slate-700 rounded px-2 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        <label className="block text-xs text-slate-400 mb-1">Parser</label>
-        <div className="flex gap-2 mb-4">
-          {selectableParsers.map((p) => (
-            <button
-              key={p.id}
-              onClick={() => setParserId(p.id)}
-              className={`px-3 py-1 text-xs rounded border uppercase ${
-                parserId === p.id
-                  ? 'bg-emerald-900/40 border-emerald-600 text-emerald-300'
-                  : 'border-slate-700 text-slate-500 hover:border-slate-600'
-              }`}
-            >
-              {p.displayName}
-            </button>
-          ))}
-
-          {selectableParsers.length === 0 && (
-            <span className="text-xs text-slate-600">Loading parsers...</span>
           )}
-        </div>
 
-        <div className="flex justify-end gap-3 pt-2 border-t border-slate-800">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs text-slate-400 hover:text-slate-200 transition-colors"
-          >
-            Cancel
-          </button>
+          {transportKind === 'tcp-client' && (
+            <div className="grid grid-cols-[minmax(0,1fr)_140px] gap-4 max-[640px]:grid-cols-1">
+              <div>
+                <label className={LABEL_CLASS}>Remote host</label>
+                <input type="text" value={tcpHost} onChange={(event) => setTcpHost(event.target.value)} placeholder="127.0.0.1" className={INPUT_CLASS} />
+              </div>
+              <div>
+                <label className={LABEL_CLASS}>Remote port</label>
+                <input type="text" value={tcpPort} onChange={(event) => setTcpPort(event.target.value)} placeholder="8080" className={`${INPUT_CLASS} font-mono`} />
+              </div>
+            </div>
+          )}
 
-          <button
-            onClick={handleSubmit}
-            disabled={!name.trim() || saving}
-            className="px-4 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-100 rounded transition-colors"
-          >
-            {saving ? 'Saving...' : isEdit ? 'Update' : 'Create'}
-          </button>
-        </div>
+          {transportKind === 'tcp-server' && (
+            <div className="grid grid-cols-[minmax(0,1fr)_140px] gap-4 max-[640px]:grid-cols-1">
+              <div>
+                <label className={LABEL_CLASS}>Bind host</label>
+                <input type="text" value={tcpServerHost} onChange={(event) => setTcpServerHost(event.target.value)} placeholder="0.0.0.0" className={INPUT_CLASS} />
+              </div>
+              <div>
+                <label className={LABEL_CLASS}>Bind port</label>
+                <input type="text" value={tcpServerPort} onChange={(event) => setTcpServerPort(event.target.value)} placeholder="8080" className={`${INPUT_CLASS} font-mono`} />
+              </div>
+            </div>
+          )}
+
+          {transportKind === 'udp' && (
+            <div className="grid grid-cols-2 gap-4 max-[640px]:grid-cols-1">
+              <div>
+                <label className={LABEL_CLASS}>Local endpoint</label>
+                <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
+                  <input type="text" value={udpLocalHost} onChange={(event) => setUdpLocalHost(event.target.value)} placeholder="0.0.0.0" className={INPUT_CLASS} />
+                  <input type="text" value={udpLocalPort} onChange={(event) => setUdpLocalPort(event.target.value)} placeholder="14550" className={`${INPUT_CLASS} font-mono`} />
+                </div>
+              </div>
+              <div>
+                <label className={LABEL_CLASS}>Remote endpoint (optional)</label>
+                <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
+                  <input type="text" value={udpRemoteHost} onChange={(event) => setUdpRemoteHost(event.target.value)} placeholder="192.168.1.50" className={INPUT_CLASS} />
+                  <input type="text" value={udpRemotePort} onChange={(event) => setUdpRemotePort(event.target.value)} placeholder="14550" className={`${INPUT_CLASS} font-mono`} />
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section>
+          <label className={LABEL_CLASS}>Parser</label>
+          <div className="flex flex-wrap gap-2">
+            {selectableParsers.map((parser) => (
+              <button
+                key={parser.id}
+                type="button"
+                onClick={() => setParserId(parser.id)}
+                className={`h-8 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                  parserId === parser.id
+                    ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
+                }`}
+              >
+                {parser.displayName}
+              </button>
+            ))}
+            {selectableParsers.length === 0 && <span className="text-xs text-slate-600">Loading parsers…</span>}
+          </div>
+        </section>
       </div>
-    </div>
+
+      <footer className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/40 px-6 py-4">
+        <Button onClick={onClose} disabled={saving}>Cancel</Button>
+        <Button
+          variant="primary"
+          onClick={() => void handleSubmit()}
+          disabled={!name.trim() || saving}
+        >
+          {saving ? 'Saving…' : isEdit ? 'Save Changes' : 'Create & Connect'}
+        </Button>
+      </footer>
+    </Modal>
   );
 }

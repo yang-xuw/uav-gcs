@@ -8,6 +8,7 @@ import {
 } from '../../services/SessionBridge';
 import { appendAppLog } from '../../store/useAppLogStore';
 import { useSessionStore } from '../../store/useSessionStore';
+import { showToast } from '../../store/useToastStore';
 
 type SupportedFileKind = 'ugs' | 'hlog' | 'ulg';
 
@@ -33,11 +34,8 @@ export default function OpenFileButton({
   const addSession = useSessionStore((s) => s.addSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
-  const setAppError = useSessionStore((s) => s.setAppError);
 
   const handleOpen = async () => {
-    setAppError(null);
-
     try {
       const selected = await open({
         title: 'Open',
@@ -64,6 +62,11 @@ export default function OpenFileButton({
           message: `Opened UGS: ${result.name}`,
         });
         onOpened?.(result.sessionId);
+        showToast({
+          tone: 'success',
+          title: 'Session archive opened',
+          message: result.name,
+        });
         return;
       }
 
@@ -91,10 +94,16 @@ export default function OpenFileButton({
         scope: kind,
         message: `Opened ${kind.toUpperCase()} file: ${name}`,
       });
+      showToast({
+        tone: 'success',
+        title: `${kind.toUpperCase()} document opened`,
+        message: name,
+      });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       console.error('Failed to open file:', e);
-      setAppError(`Failed to open file: ${message}`);
+      appendAppLog({ level: 'error', scope: 'file', message: `Failed to open file: ${message}` });
+      showToast({ tone: 'error', title: 'Could not open file', message });
     }
   };
 

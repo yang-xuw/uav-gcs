@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 
 type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
 type ButtonSize = 'sm' | 'md' | 'lg';
@@ -22,7 +22,7 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
   lg: 'h-11 gap-2 rounded-lg px-5 text-sm',
 };
 
-export default function Button({
+const Button = forwardRef<HTMLButtonElement, Props>(function Button({
   variant = 'secondary',
   size = 'md',
   icon,
@@ -30,9 +30,10 @@ export default function Button({
   children,
   type = 'button',
   ...props
-}: Props) {
+}, ref) {
   return (
     <button
+      ref={ref}
       type={type}
       className={`inline-flex shrink-0 items-center justify-center font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...props}
@@ -41,5 +42,6 @@ export default function Button({
       {children}
     </button>
   );
-}
+});
 
+export default Button;

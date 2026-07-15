@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore';
 import { isSessionArchiveConfig } from '../../services/SessionArchive';
 import { EMPTY_DYNAMIC_SESSION_PANELS } from '../../models/sessionWorkspace';
+import { requestConfirmation } from '../../store/useConfirmDialogStore';
 import PanelErrorBoundary from './PanelErrorBoundary';
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
@@ -120,20 +121,23 @@ export default function SessionWorkspace({
     ? requestedTab
     : availableBaseTabs[0]?.id ?? 'logs';
 
-  const canLeaveConsole = (nextTab: SessionPanelTabId): boolean => {
+  const canLeaveConsole = async (nextTab: SessionPanelTabId): Promise<boolean> => {
     if (activeTab !== 'io' || nextTab === 'io' || !repeatSendActive) return true;
-    return window.confirm(
-      'A repeat send is running in Console. Leave Console and stop sending?',
-    );
+    return requestConfirmation({
+      title: 'Leave Console?',
+      message: 'A repeat send is running. Leaving Console will stop the repeated transmission.',
+      confirmLabel: 'Leave Console',
+      tone: 'warning',
+    });
   };
 
-  const setActiveTab = (tab: SessionPanelTabId) => {
-    if (!canLeaveConsole(tab)) return;
+  const setActiveTab = async (tab: SessionPanelTabId) => {
+    if (!await canLeaveConsole(tab)) return;
     preloadSessionPanel(tab);
     setSessionActivePanel(activeSessionId, tab);
   };
-  const openDynamicTab = (tab: MavlinkToolPanelTabId) => {
-    if (!canLeaveConsole(tab)) return;
+  const openDynamicTab = async (tab: MavlinkToolPanelTabId) => {
+    if (!await canLeaveConsole(tab)) return;
     preloadSessionPanel(tab);
     openSessionDynamicPanel(activeSessionId, tab);
   };
@@ -187,7 +191,7 @@ export default function SessionWorkspace({
       <div
         role="tablist"
         aria-label={`${config.name} views`}
-        className="flex h-11 shrink-0 items-end gap-1 border-b border-slate-800 bg-slate-950 px-4"
+        className="plot-scrollbar-horizontal flex h-11 shrink-0 items-end gap-1 overflow-x-auto overflow-y-hidden border-b border-slate-800 bg-slate-950 px-4"
       >
         {availableBaseTabs.map((tab) => (
           <button
@@ -195,10 +199,10 @@ export default function SessionWorkspace({
             type="button"
             role="tab"
             aria-selected={activeTab === tab.id}
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => void setActiveTab(tab.id)}
             onFocus={() => preloadSessionPanel(tab.id)}
             onMouseEnter={() => preloadSessionPanel(tab.id)}
-            className={`flex h-10 items-center border-b-2 px-3 text-[13px] font-medium transition-colors ${
+            className={`flex h-10 shrink-0 items-center border-b-2 px-3 text-[13px] font-medium transition-colors ${
               activeTab === tab.id
                 ? 'border-emerald-400 text-slate-100'
                 : 'border-transparent text-slate-500 hover:border-slate-700 hover:text-slate-300'
@@ -214,7 +218,7 @@ export default function SessionWorkspace({
             <div
               key={tab}
               role="presentation"
-              className={`group inline-flex h-10 items-center border-b-2 text-[13px] font-medium transition-colors ${
+              className={`group inline-flex h-10 shrink-0 items-center border-b-2 text-[13px] font-medium transition-colors ${
                 isActive
                   ? 'border-emerald-400 text-slate-200'
                   : 'border-transparent text-slate-500 hover:text-slate-300'
@@ -224,7 +228,7 @@ export default function SessionWorkspace({
                 type="button"
                 role="tab"
                 aria-selected={isActive}
-                onClick={() => setActiveTab(tab)}
+                onClick={() => void setActiveTab(tab)}
                 onFocus={() => preloadSessionPanel(tab)}
                 onMouseEnter={() => preloadSessionPanel(tab)}
                 className="flex h-full items-center px-3"

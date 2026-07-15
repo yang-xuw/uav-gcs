@@ -19,7 +19,7 @@ interface SettingSectionProps {
 
 function SettingSection({ icon: Icon, title, description, children }: SettingSectionProps) {
   return (
-    <section className="grid grid-cols-[180px_minmax(0,1fr)] gap-8 border-b border-slate-800 px-6 py-5 last:border-b-0">
+    <section className="grid grid-cols-[180px_minmax(0,1fr)] gap-8 border-b border-slate-800 px-6 py-5 last:border-b-0 max-[760px]:grid-cols-1 max-[760px]:gap-4 max-[760px]:px-4">
       <div>
         <div className="flex items-center gap-2 text-sm font-medium text-slate-200">
           <Icon size={15} className="text-slate-500" />
@@ -42,7 +42,7 @@ function SettingRow({
   children: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-6">
+    <div className="flex items-center justify-between gap-6 max-[560px]:items-start max-[560px]:gap-3">
       <div className="min-w-0">
         <div className="text-sm text-slate-300">{label}</div>
         <div className="mt-0.5 text-[11px] leading-5 text-slate-600">{description}</div>
@@ -197,7 +197,7 @@ export default function SettingsDialog({ open, onClose }: Props) {
         </SettingRow>
       </SettingSection>
 
-      <footer className="flex items-center justify-between border-t border-slate-800 bg-slate-950/50 px-6 py-4">
+      <footer className="flex items-center justify-between gap-4 border-t border-slate-800 bg-slate-950/50 px-6 py-4 max-[560px]:items-start max-[560px]:px-4">
         <span className="text-[11px] text-slate-600">Safety confirmations remain enabled for flight controls.</span>
         <Button
           size="sm"

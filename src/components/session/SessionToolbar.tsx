@@ -4,6 +4,8 @@ import { EMPTY_SESSION_PEERS, useSessionStore } from '../../store/useSessionStor
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
 import { isSessionArchiveConfig, saveSessionArchiveForSession } from '../../services/SessionArchive';
 import { appendAppLog } from '../../store/useAppLogStore';
+import { requestConfirmation } from '../../store/useConfirmDialogStore';
+import { showToast } from '../../store/useToastStore';
 import type { SessionPeerInfo, TransportConfig } from '../../services/SessionBridge';
 
 interface Props {
@@ -70,14 +72,14 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
   };
 
   return (
-    <div className="relative flex items-center gap-2" ref={rootRef}>
+    <div className="relative flex items-center gap-2 max-[1000px]:gap-1" ref={rootRef}>
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         title={buttonTitle}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="inline-flex h-7 max-w-56 items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-300 transition-colors hover:border-slate-600 hover:text-slate-100"
+        className="inline-flex h-7 max-w-56 items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-300 transition-colors hover:border-slate-600 hover:text-slate-100 max-[1000px]:max-w-36"
       >
         <Users size={12} className="shrink-0 text-slate-500" />
         <span className="truncate">{buttonLabel}</span>
@@ -85,7 +87,7 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
       </button>
 
       <span
-        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[10px] tabular-nums ${
+        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[10px] tabular-nums max-[950px]:hidden ${
           connectedCount > 0
             ? 'border-emerald-800/70 text-emerald-300'
             : 'border-slate-800 text-slate-500'
@@ -210,13 +212,19 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       console.error('Connect failed:', e);
       setSessionStatusLocally(sessionId, 'error');
       setSessionWorkspaceError(sessionId, `Connect failed: ${msg}`);
+      showToast({ tone: 'error', title: 'Connection failed', message: msg });
     }
   };
 
   const handleDisconnect = async () => {
     if (
       repeatSendActive
-      && !window.confirm('A repeat send is running in Console. Disconnect and stop sending?')
+      && !await requestConfirmation({
+        title: isFile ? 'Close document?' : 'Disconnect session?',
+        message: 'A repeat send is running in Console. Continuing will stop the repeated transmission.',
+        confirmLabel: isFile ? 'Close Document' : 'Disconnect',
+        tone: 'danger',
+      })
     ) {
       return;
     }
@@ -224,11 +232,17 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
     setSessionStatusLocally(sessionId, 'disconnecting');
     try {
       await disconnectSession(sessionId);
+      showToast({
+        tone: 'success',
+        title: isFile ? 'Document closed' : 'Session disconnected',
+        message: config?.name,
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Disconnect failed:', e);
       setSessionStatusLocally(sessionId, 'error');
       setSessionWorkspaceError(sessionId, `Disconnect failed: ${msg}`);
+      showToast({ tone: 'error', title: 'Disconnect failed', message: msg });
     }
   };
 
@@ -244,11 +258,17 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
           scope: `session:${sessionId}`,
           message: `Saved session archive: ${result.path}`,
         });
+        showToast({
+          tone: 'success',
+          title: 'Session archive saved',
+          message: result.path,
+        });
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Save session archive failed:', e);
       setSessionWorkspaceError(sessionId, `Save session archive failed: ${msg}`);
+      showToast({ tone: 'error', title: 'Could not save archive', message: msg });
     } finally {
       setSavingArchive(false);
     }
@@ -275,9 +295,9 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
     : status.charAt(0).toUpperCase() + status.slice(1);
 
   return (
-    <div className="flex h-14 shrink-0 items-center gap-4 border-b border-slate-800 bg-slate-900 px-4">
+    <div className="flex h-14 shrink-0 items-center gap-4 border-b border-slate-800 bg-slate-900 px-4 max-[1000px]:gap-2 max-[1000px]:px-3">
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-950 text-slate-400">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-950 text-slate-400 max-[850px]:hidden">
           <ResourceIcon size={15} />
         </span>
         <span className="min-w-0">
@@ -287,26 +307,26 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
           </span>
         </span>
 
-        <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-xs text-slate-400">
+        <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-xs text-slate-400" title={statusLabel}>
           <span className={`h-2 w-2 rounded-full ${statusTone}`} />
-          {statusLabel}
+          <span className="max-[900px]:hidden">{statusLabel}</span>
         </span>
 
         {isArchive && (
-          <span className="rounded-md bg-cyan-950/60 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-cyan-300">
+          <span className="rounded-md bg-cyan-950/60 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-cyan-300 max-[1050px]:hidden">
             Archive
           </span>
         )}
 
         {isFile && !isArchive && (
-          <span className="rounded-md bg-amber-950/50 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-amber-400">
+          <span className="rounded-md bg-amber-950/50 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-amber-400 max-[1050px]:hidden">
             Read-only
           </span>
         )}
 
         {isFile && !isArchive && completenessLabel && (
           <span
-            className={`rounded-md px-2 py-1 text-[10px] font-medium uppercase tracking-wide ${
+            className={`rounded-md px-2 py-1 text-[10px] font-medium uppercase tracking-wide max-[1120px]:hidden ${
               completenessLabel === 'COMPLETE'
                 ? 'bg-emerald-950/50 text-emerald-400'
                 : 'bg-amber-950/50 text-amber-400'

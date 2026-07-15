@@ -45,49 +45,50 @@ export default function AppLogPanel() {
         tone="cyan"
         actions={(
           <>
-          <span className="text-xs tabular-nums text-slate-500">{entries.length} entries</span>
-          <Button
-            size="sm"
-            onClick={clear}
-            disabled={entries.length === 0}
-            icon={<Trash2 size={13} />}
-            className="hover:border-red-800 hover:bg-red-950/20 hover:text-red-300"
-          >
-            Clear
-          </Button>
+            <span className="text-xs tabular-nums text-slate-500">{entries.length} entries</span>
+            <Button
+              size="sm"
+              onClick={clear}
+              disabled={entries.length === 0}
+              icon={<Trash2 size={13} />}
+              className="hover:border-red-800 hover:bg-red-950/20 hover:text-red-300"
+            >
+              Clear
+            </Button>
           </>
         )}
       />
 
-      <div className="grid shrink-0 grid-cols-[96px_64px_120px_minmax(0,1fr)] gap-3 border-b border-slate-800 bg-slate-900/70 px-6 py-2 text-[10px] font-medium uppercase tracking-wide text-slate-600">
-        <span>Time</span>
-        <span>Level</span>
-        <span>Scope</span>
-        <span>Message</span>
-      </div>
-
-      <div ref={listRef} className="plot-scrollbar min-h-0 flex-1 overflow-y-auto px-6 py-3">
-        {entries.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-sm text-slate-600">
-            No application events have been collected yet.
+      <div ref={listRef} className="plot-scrollbar min-h-0 flex-1 overflow-auto">
+        <div className="flex min-h-full min-w-[680px] flex-col">
+          <div className="sticky top-0 z-10 grid shrink-0 grid-cols-[96px_64px_120px_minmax(0,1fr)] gap-3 border-b border-slate-800 bg-slate-900/95 px-6 py-2 text-[10px] font-medium uppercase tracking-wide text-slate-600 backdrop-blur">
+            <span>Time</span>
+            <span>Level</span>
+            <span>Scope</span>
+            <span>Message</span>
           </div>
-        ) : (
-          <div className="space-y-1">
-            {entries.map((entry) => (
-              <div
-                key={entry.id}
-                className="grid grid-cols-[96px_64px_120px_minmax(0,1fr)] items-start gap-3 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 font-mono text-[11px]"
-              >
-                <span className="text-slate-500">{formatTimestamp(entry.timestampMs)}</span>
-                <span className={`rounded px-1.5 py-0.5 text-center text-[10px] uppercase ${levelClass(entry.level)}`}>
-                  {entry.level}
-                </span>
-                <span className="truncate text-slate-500" title={entry.scope}>{entry.scope}</span>
-                <span className="break-words text-slate-200">{entry.message}</span>
-              </div>
-            ))}
-          </div>
-        )}
+          {entries.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center text-sm text-slate-600">
+              No application events have been collected yet.
+            </div>
+          ) : (
+            <div className="space-y-1 px-6 py-3">
+              {entries.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="grid grid-cols-[96px_64px_120px_minmax(0,1fr)] items-start gap-3 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 font-mono text-[11px]"
+                >
+                  <span className="text-slate-500">{formatTimestamp(entry.timestampMs)}</span>
+                  <span className={`rounded px-1.5 py-0.5 text-center text-[10px] uppercase ${levelClass(entry.level)}`}>
+                    {entry.level}
+                  </span>
+                  <span className="truncate text-slate-500" title={entry.scope}>{entry.scope}</span>
+                  <span className="break-words text-slate-200">{entry.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
