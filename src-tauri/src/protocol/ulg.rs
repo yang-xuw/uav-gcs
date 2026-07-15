@@ -96,6 +96,12 @@ struct ParsedNumericField {
     timestamp_us: Option<u64>,
 }
 
+struct FormatParseContext<'a> {
+    data: &'a [u8],
+    visiting: &'a mut HashSet<String>,
+    fields: &'a mut Vec<ParsedNumericField>,
+}
+
 enum UlgState {
     ReadingHeader,
     Messages,
@@ -278,15 +284,12 @@ impl UlgAdapter {
         let data = &payload[2..];
         let mut fields = Vec::new();
         let mut visiting = HashSet::new();
-        let consumed = match self.parse_format_values(
-            &format,
+        let mut context = FormatParseContext {
             data,
-            0,
-            "",
-            &mut visiting,
-            &mut fields,
-            true,
-        ) {
+            visiting: &mut visiting,
+            fields: &mut fields,
+        };
+        let consumed = match self.parse_format_values(&format, 0, "", &mut context, true) {
             Ok(consumed) => consumed,
             Err(error) => {
                 Self::push_log(
@@ -335,15 +338,7 @@ impl UlgAdapter {
                 unit: field.unit.map(str::to_string),
             });
 
-            self.record_channel(
-                output,
-                &message_key,
-                &field.local_key,
-                channel_key,
-                field.value,
-                field.unit,
-                timestamp_ms,
-            );
+            self.record_channel(output, &message_key, channel_key, &field, timestamp_ms);
         }
 
         self.latest_messages.insert(
@@ -365,10 +360,8 @@ impl UlgAdapter {
         &mut self,
         output: &mut ProtocolOutput,
         message_name: &str,
-        field_key: &str,
         channel_key: String,
-        value: f64,
-        unit: Option<&'static str>,
+        field: &ParsedNumericField,
         timestamp_ms: u64,
     ) {
         if self.known_channels.insert(channel_key.clone()) {
@@ -377,10 +370,10 @@ impl UlgAdapter {
                 peer_id: None,
                 peer_addr: None,
                 channel_key: channel_key.clone(),
-                display_name: field_key.to_string(),
-                unit: unit.map(str::to_string),
+                display_name: field.local_key.clone(),
+                unit: field.unit.map(str::to_string),
                 source_message_name: Some(message_name.to_string()),
-                source_field_key: Some(field_key.to_string()),
+                source_field_key: Some(field.local_key.clone()),
                 tags: Some(vec!["ulg".into()]),
             });
         }
@@ -388,31 +381,29 @@ impl UlgAdapter {
         let samples = self.sample_buffers.entry(channel_key.clone()).or_default();
         samples.push(UlgSamplePoint {
             timestamp_ms,
-            value,
+            value: field.value,
         });
     }
 
     fn parse_format_values(
         &self,
         format: &UlgFormatDef,
-        data: &[u8],
         mut offset: usize,
         prefix: &str,
-        visiting: &mut HashSet<String>,
-        fields: &mut Vec<ParsedNumericField>,
+        context: &mut FormatParseContext<'_>,
         allow_omitted_trailing_padding: bool,
     ) -> Result<usize, String> {
         for (field_index, field) in format.fields.iter().enumerate() {
             let field_prefix = join_key(prefix, &field.name);
-            let field_size = self.field_size(field, visiting)?;
+            let field_size = self.field_size(field, context.visiting)?;
 
             if field.name.starts_with("_padding") {
                 let is_trailing_field = field_index + 1 == format.fields.len();
                 if allow_omitted_trailing_padding
                     && is_trailing_field
-                    && offset.saturating_add(field_size) > data.len()
+                    && offset.saturating_add(field_size) > context.data.len()
                 {
-                    offset = data.len();
+                    offset = context.data.len();
                 } else {
                     offset = offset.saturating_add(field_size);
                 }
@@ -422,12 +413,12 @@ impl UlgAdapter {
             if let Some(primitive) = UlgPrimitive::from_type_name(&field.type_name) {
                 let primitive_size = primitive.size();
                 for index in 0..field.array_len {
-                    if offset + primitive_size > data.len() {
+                    if offset + primitive_size > context.data.len() {
                         return Err(format!("Unexpected end of payload at {}", field_prefix));
                     }
 
                     if !matches!(primitive, UlgPrimitive::Char) {
-                        let read = read_primitive(data, offset, primitive)?;
+                        let read = read_primitive(context.data, offset, primitive)?;
                         let local_key = if field.array_len > 1 {
                             format!("{}.{}", field_prefix, index + 1)
                         } else {
@@ -435,7 +426,7 @@ impl UlgAdapter {
                         };
                         let leaf = field.name.as_str();
                         let is_timestamp = is_timestamp_field(leaf);
-                        fields.push(ParsedNumericField {
+                        context.fields.push(ParsedNumericField {
                             local_key,
                             value: if is_timestamp {
                                 read.value / 1_000_000.0
@@ -464,19 +455,17 @@ impl UlgAdapter {
                     } else {
                         field_prefix.clone()
                     };
-                    if !visiting.insert(field.type_name.clone()) {
+                    if !context.visiting.insert(field.type_name.clone()) {
                         return Err(format!("Recursive ULG type {}", field.type_name));
                     }
                     offset = self.parse_format_values(
                         nested_format,
-                        data,
                         offset,
                         &nested_prefix,
-                        visiting,
-                        fields,
+                        context,
                         false,
                     )?;
-                    visiting.remove(&field.type_name);
+                    context.visiting.remove(&field.type_name);
                 }
             }
         }

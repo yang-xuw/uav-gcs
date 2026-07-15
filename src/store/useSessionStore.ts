@@ -91,7 +91,7 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 function decodedMessageCountDelta(message: DecodedMessage): number {
   const hlogRecordCount = message.meta?.hlogRecordCount;
   if (
-    message.messageKey.endsWith('hlog.flight_sample')
+    message.messageKey.startsWith('hlog.')
     && typeof hlogRecordCount === 'number'
     && Number.isFinite(hlogRecordCount)
   ) {
