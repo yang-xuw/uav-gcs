@@ -1,6 +1,8 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo } from 'react';
 import { X } from 'lucide-react';
 import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore';
+import { isSessionArchiveConfig } from '../../services/SessionArchive';
+import { EMPTY_DYNAMIC_SESSION_PANELS } from '../../models/sessionWorkspace';
 import PanelErrorBoundary from './PanelErrorBoundary';
 import SessionToolbar from './SessionToolbar';
 import SessionEmptyState from './SessionEmptyState';
@@ -34,32 +36,75 @@ const MavlinkLogBrowserPanel = lazy(loadMavlinkLogBrowserPanel);
 
 interface Props {
   onEditSession?: (sessionId: string) => void;
+  resourceKind: 'live' | 'logs';
+  onCreateSession?: () => void;
 }
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
-export default function SessionWorkspace({ onEditSession }: Props) {
+export default function SessionWorkspace({
+  onEditSession,
+  resourceKind,
+  onCreateSession,
+}: Props) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const config = useSessionStore(selectActiveConfig);
-  const workspaceError = useSessionStore((s) => s.workspaceError);
-  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
-  const [tabState, setTabState] = useState<{ sessionId: string | null; tab: SessionPanelTabId }>({
-    sessionId: null,
-    tab: 'io',
+  const caps = useSessionStore((s) => {
+    if (!config) return null;
+    return s.parserDescriptors.find((descriptor) => descriptor.id === config.parser.id)?.capabilities ?? null;
   });
-  const [dynamicTabsBySession, setDynamicTabsBySession] = useState<
-    Record<string, MavlinkToolPanelTabId[]>
-  >({});
+  const workspaceError = useSessionStore((s) => (
+    activeSessionId ? s.workspaceErrorsBySession[activeSessionId] ?? null : null
+  ));
+  const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
+  const requestedTab = useSessionStore((s) => (
+    activeSessionId ? s.activePanelBySession[activeSessionId] : undefined
+  ));
+  const dynamicTabs = useSessionStore((s) => (
+    activeSessionId
+      ? s.dynamicPanelsBySession[activeSessionId] ?? EMPTY_DYNAMIC_SESSION_PANELS
+      : EMPTY_DYNAMIC_SESSION_PANELS
+  ));
+  const repeatSendActive = useSessionStore((s) => (
+    activeSessionId ? Boolean(s.repeatSendActiveBySession[activeSessionId]) : false
+  ));
+  const setSessionActivePanel = useSessionStore((s) => s.setSessionActivePanel);
+  const openSessionDynamicPanel = useSessionStore((s) => s.openSessionDynamicPanel);
+  const closeSessionDynamicPanel = useSessionStore((s) => s.closeSessionDynamicPanel);
 
   useEffect(() => {
     if (!activeSessionId) return undefined;
     return scheduleSessionPanelPreload();
   }, [activeSessionId]);
 
+  const availableBaseTabs = useMemo(() => {
+    if (!config) return [];
+    const isArchive = isSessionArchiveConfig(config);
+    return SESSION_PANEL_TABS.filter((tab) => {
+      switch (tab.availability) {
+        case 'always':
+          return true;
+        case 'console':
+          return config.transport.kind !== 'file' || isArchive;
+        case 'decoded':
+          return Boolean(caps?.decodedView);
+        case 'numeric':
+          return Boolean(caps?.numericChannels);
+        case 'protocol':
+          return Boolean(caps?.protocolPanel);
+      }
+    });
+  }, [caps, config]);
+
   if (!activeSessionId || !config) {
-    return <SessionEmptyState />;
+    return (
+      <SessionEmptyState
+        resourceKind={resourceKind}
+        onCreateSession={onCreateSession}
+      />
+    );
   }
 
   const tabFallback = (
@@ -67,29 +112,36 @@ export default function SessionWorkspace({ onEditSession }: Props) {
       Loading panel...
     </div>
   );
-  const activeTab = tabState.sessionId === activeSessionId ? tabState.tab : 'io';
-  const dynamicTabs = dynamicTabsBySession[activeSessionId] ?? [];
+  const availableDynamicTabs = config.parser.id === 'mavlink' ? dynamicTabs : [];
+  const activeTab = requestedTab && (
+    availableDynamicTabs.includes(requestedTab as MavlinkToolPanelTabId)
+    || availableBaseTabs.some((tab) => tab.id === requestedTab)
+  )
+    ? requestedTab
+    : availableBaseTabs[0]?.id ?? 'logs';
+
+  const canLeaveConsole = (nextTab: SessionPanelTabId): boolean => {
+    if (activeTab !== 'io' || nextTab === 'io' || !repeatSendActive) return true;
+    return window.confirm(
+      'A repeat send is running in Console. Leave Console and stop sending?',
+    );
+  };
+
   const setActiveTab = (tab: SessionPanelTabId) => {
+    if (!canLeaveConsole(tab)) return;
     preloadSessionPanel(tab);
-    setTabState({ sessionId: activeSessionId, tab });
+    setSessionActivePanel(activeSessionId, tab);
   };
   const openDynamicTab = (tab: MavlinkToolPanelTabId) => {
+    if (!canLeaveConsole(tab)) return;
     preloadSessionPanel(tab);
-    setDynamicTabsBySession((current) => {
-      const currentTabs = current[activeSessionId] ?? [];
-      if (currentTabs.includes(tab)) return current;
-      return { ...current, [activeSessionId]: [...currentTabs, tab] };
-    });
-    setTabState({ sessionId: activeSessionId, tab });
+    openSessionDynamicPanel(activeSessionId, tab);
   };
   const closeDynamicTab = (tab: MavlinkToolPanelTabId) => {
-    setDynamicTabsBySession((current) => {
-      const currentTabs = current[activeSessionId] ?? [];
-      const nextTabs = currentTabs.filter((item) => item !== tab);
-      return { ...current, [activeSessionId]: nextTabs };
-    });
+    closeSessionDynamicPanel(activeSessionId, tab);
     if (activeTab === tab) {
-      setTabState({ sessionId: activeSessionId, tab: 'protocol' });
+      const fallbackTab = availableBaseTabs[0]?.id ?? 'logs';
+      setSessionActivePanel(activeSessionId, fallbackTab);
     }
   };
 
@@ -123,7 +175,7 @@ export default function SessionWorkspace({ onEditSession }: Props) {
         <div className="mx-3 mt-2 bg-red-900/40 border border-red-700 rounded px-3 py-2 text-xs text-red-300 flex items-center justify-between">
           <span className="truncate">{workspaceError}</span>
           <button
-            onClick={() => setWorkspaceError(null)}
+            onClick={() => setSessionWorkspaceError(activeSessionId, null)}
             className="ml-2 shrink-0 text-red-400 hover:text-red-200"
             title="Dismiss error"
           >
@@ -132,30 +184,37 @@ export default function SessionWorkspace({ onEditSession }: Props) {
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex items-center gap-0 bg-slate-950 border-b border-slate-800 px-3">
-        {SESSION_PANEL_TABS.map((tab) => (
+      <div
+        role="tablist"
+        aria-label={`${config.name} views`}
+        className="flex h-11 shrink-0 items-end gap-1 border-b border-slate-800 bg-slate-950 px-4"
+      >
+        {availableBaseTabs.map((tab) => (
           <button
             key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
             onClick={() => setActiveTab(tab.id)}
             onFocus={() => preloadSessionPanel(tab.id)}
             onMouseEnter={() => preloadSessionPanel(tab.id)}
-            className={`px-3 py-1.5 text-xs border-b-2 transition-colors ${
+            className={`flex h-10 items-center border-b-2 px-3 text-[13px] font-medium transition-colors ${
               activeTab === tab.id
-                ? 'border-emerald-400 text-slate-200'
-                : 'border-transparent text-slate-500 hover:text-slate-300'
+                ? 'border-emerald-400 text-slate-100'
+                : 'border-transparent text-slate-500 hover:border-slate-700 hover:text-slate-300'
             }`}
           >
             {tab.label}
           </button>
         ))}
-        {dynamicTabs.map((tab) => {
+        {availableDynamicTabs.map((tab) => {
           const label = MAVLINK_TOOL_PANEL_TABS[tab].label;
           const isActive = activeTab === tab;
           return (
             <div
               key={tab}
-              className={`group inline-flex items-center border-b-2 text-xs transition-colors ${
+              role="presentation"
+              className={`group inline-flex h-10 items-center border-b-2 text-[13px] font-medium transition-colors ${
                 isActive
                   ? 'border-emerald-400 text-slate-200'
                   : 'border-transparent text-slate-500 hover:text-slate-300'
@@ -163,10 +222,12 @@ export default function SessionWorkspace({ onEditSession }: Props) {
             >
               <button
                 type="button"
+                role="tab"
+                aria-selected={isActive}
                 onClick={() => setActiveTab(tab)}
                 onFocus={() => preloadSessionPanel(tab)}
                 onMouseEnter={() => preloadSessionPanel(tab)}
-                className="px-3 py-1.5"
+                className="flex h-full items-center px-3"
               >
                 {label}
               </button>

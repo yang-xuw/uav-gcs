@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Pencil, RefreshCw, X } from 'lucide-react';
 import {
+  EMPTY_PENDING_MAVLINK_PARAM_WRITES,
   EMPTY_MAVLINK_PARAMS,
   filterMavlinkParamsByPeer,
+  mavlinkParamKey,
   useSessionStore,
 } from '../../../store/useSessionStore';
 import {
@@ -25,12 +27,6 @@ interface Props {
   sessionId: string;
 }
 
-interface PendingWrite {
-  name: string;
-  value: number;
-  sentAtMs: number;
-}
-
 interface GroupedParams {
   group: string;
   params: MavlinkParameterValue[];
@@ -48,10 +44,6 @@ function fmtValue(value: number): string {
   if (!Number.isFinite(value)) return String(value);
   if (Number.isInteger(value)) return value.toString();
   return Number(value.toPrecision(8)).toString();
-}
-
-function paramKey(param: MavlinkParameterValue): string {
-  return `${param.peerId ?? 'local'}:${param.systemId}/${param.componentId}:${param.name}`;
 }
 
 function isIntegerParam(paramType: string): boolean {
@@ -162,19 +154,40 @@ function groupParams(
 }
 
 export default function MavlinkParameterPanel({ sessionId }: Props) {
+  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
+
+  return (
+    <MavlinkParameterPanelContent
+      key={`${sessionId}:${selectedPeerId ?? 'all'}`}
+      sessionId={sessionId}
+      selectedPeerId={selectedPeerId}
+    />
+  );
+}
+
+function MavlinkParameterPanelContent({
+  sessionId,
+  selectedPeerId,
+}: Props & { selectedPeerId: string | null }) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const rawParams = useSessionStore(
     (s) => s.mavlinkParamsBySession[sessionId] ?? EMPTY_MAVLINK_PARAMS,
   );
-  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const clearMavlinkParams = useSessionStore((s) => s.clearMavlinkParams);
-  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+  const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
+  const pendingWrites = useSessionStore(
+    (s) => s.pendingMavlinkParamWritesBySession[sessionId]
+      ?? EMPTY_PENDING_MAVLINK_PARAM_WRITES,
+  );
+  const trackMavlinkParameterWrite = useSessionStore((s) => s.trackMavlinkParameterWrite);
+  const clearPendingMavlinkParameterWrites = useSessionStore(
+    (s) => s.clearPendingMavlinkParameterWrites,
+  );
   const [query, setQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftValue, setDraftValue] = useState('');
   const [settingKey, setSettingKey] = useState<string | null>(null);
-  const [pendingWrites, setPendingWrites] = useState<Record<string, PendingWrite>>({});
   const [metadataPackId, setMetadataPackId] = useState('auto');
   const [metadataPacks, setMetadataPacks] = useState<Px4ParameterMetadataPack[]>(
     EMPTY_PX4_PARAMETER_METADATA_PACKS,
@@ -227,13 +240,6 @@ export default function MavlinkParameterPanel({ sessionId }: Props) {
     params.length > 0 ? Math.round((metadataSelection.matched / params.length) * 100) : 0;
 
   useEffect(() => {
-    setEditingKey(null);
-    setDraftValue('');
-    setSettingKey(null);
-    setPendingWrites({});
-  }, [sessionId, selectedPeerId]);
-
-  useEffect(() => {
     let disposed = false;
     void loadPx4ParameterMetadataPacks()
       .then((packs) => {
@@ -242,61 +248,33 @@ export default function MavlinkParameterPanel({ sessionId }: Props) {
       .catch((error) => {
         if (!disposed) {
           const msg = error instanceof Error ? error.message : String(error);
-          setWorkspaceError(`PX4 metadata load failed: ${msg}`);
+          setSessionWorkspaceError(sessionId, `PX4 metadata load failed: ${msg}`);
         }
       });
     return () => {
       disposed = true;
     };
-  }, [setWorkspaceError]);
-
-  useEffect(() => {
-    const entries = Object.entries(pendingWrites);
-    if (entries.length === 0) return;
-
-    const byKey = new Map(params.map((param) => [paramKey(param), param]));
-    const nextWrites = { ...pendingWrites };
-    const rejected: string[] = [];
-    let changed = false;
-
-    for (const [key, pending] of entries) {
-      const param = byKey.get(key);
-      if (!param || param.timestampMs < pending.sentAtMs) continue;
-
-      delete nextWrites[key];
-      changed = true;
-      if (!valuesClose(param.value, pending.value)) {
-        rejected.push(`${pending.name}: ${fmtValue(param.value)}`);
-      }
-    }
-
-    if (changed) {
-      setPendingWrites(nextWrites);
-    }
-    if (rejected.length > 0) {
-      setWorkspaceError(`Parameter write was not accepted: ${rejected.join(', ')}`);
-    }
-  }, [params, pendingWrites, setWorkspaceError]);
+  }, [sessionId, setSessionWorkspaceError]);
 
   const handleRefresh = async () => {
-    setWorkspaceError(null);
+    setSessionWorkspaceError(sessionId, null);
     cancelEdit();
-    setPendingWrites({});
+    clearPendingMavlinkParameterWrites(sessionId);
     setRefreshing(true);
     clearMavlinkParams(sessionId, selectedPeerId);
     try {
       await refreshMavlinkParams(sessionId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setWorkspaceError(`Parameter refresh failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Parameter refresh failed: ${msg}`);
     } finally {
       setRefreshing(false);
     }
   };
 
   const startEdit = (param: MavlinkParameterValue) => {
-    setWorkspaceError(null);
-    setEditingKey(paramKey(param));
+    setSessionWorkspaceError(sessionId, null);
+    setEditingKey(mavlinkParamKey(param));
     setDraftValue(fmtValue(param.value));
   };
 
@@ -306,16 +284,16 @@ export default function MavlinkParameterPanel({ sessionId }: Props) {
   };
 
   const commitEdit = async (param: MavlinkParameterValue) => {
-    const key = paramKey(param);
+    const key = mavlinkParamKey(param);
     const raw = draftValue.trim();
     const nextValue = Number(raw);
 
     if (!raw || !Number.isFinite(nextValue)) {
-      setWorkspaceError(`Invalid value for ${param.name}`);
+      setSessionWorkspaceError(sessionId, `Invalid value for ${param.name}`);
       return;
     }
     if (isIntegerParam(param.paramType) && !Number.isInteger(nextValue)) {
-      setWorkspaceError(`${param.name} requires an integer value`);
+      setSessionWorkspaceError(sessionId, `${param.name} requires an integer value`);
       return;
     }
     if (valuesClose(nextValue, param.value)) {
@@ -330,7 +308,7 @@ export default function MavlinkParameterPanel({ sessionId }: Props) {
       return;
     }
 
-    setWorkspaceError(null);
+    setSessionWorkspaceError(sessionId, null);
     setSettingKey(key);
     try {
       await setMavlinkParam(sessionId, {
@@ -341,29 +319,17 @@ export default function MavlinkParameterPanel({ sessionId }: Props) {
         componentId: param.componentId,
       });
 
-      const sentAtMs = Date.now();
-      setPendingWrites((current) => ({
-        ...current,
-        [key]: { name: param.name, value: nextValue, sentAtMs },
-      }));
-      window.setTimeout(() => {
-        let timedOut = false;
-        setPendingWrites((current) => {
-          const pending = current[key];
-          if (!pending || pending.sentAtMs !== sentAtMs) return current;
-          const next = { ...current };
-          delete next[key];
-          timedOut = true;
-          return next;
-        });
-        if (timedOut) {
-          setWorkspaceError(`Parameter write timed out: ${param.name}`);
-        }
-      }, 5000);
+      const baselineTimestampMs = param.timestampMs;
+      trackMavlinkParameterWrite(sessionId, key, {
+        requestId: crypto.randomUUID(),
+        name: param.name,
+        value: nextValue,
+        baselineTimestampMs,
+      });
       cancelEdit();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setWorkspaceError(`Parameter write failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Parameter write failed: ${msg}`);
     } finally {
       setSettingKey((current) => (current === key ? null : current));
     }
@@ -469,7 +435,7 @@ export default function MavlinkParameterPanel({ sessionId }: Props) {
                 </span>
               </div>
               {group.params.map((param) => {
-                const key = paramKey(param);
+                const key = mavlinkParamKey(param);
                 const metadata = metadataByName[param.name];
                 const isEditing = editingKey === key;
                 const isSetting = settingKey === key;

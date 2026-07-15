@@ -1,23 +1,36 @@
 import { preloadProtocolPanels } from './protocolPanelPreload';
+import type {
+  BaseSessionPanelTabId,
+  MavlinkToolPanelTabId,
+  SessionPanelTabId,
+} from '../../models/sessionWorkspace';
+
+export type {
+  BaseSessionPanelTabId,
+  MavlinkToolPanelTabId,
+  SessionPanelTabId,
+} from '../../models/sessionWorkspace';
 
 const PANEL_PRELOAD_TIMEOUT_MS = 1500;
 const PANEL_PRELOAD_FALLBACK_DELAY_MS = 120;
 
-export type BaseSessionPanelTabId = 'io' | 'decoded' | 'plot' | 'protocol' | 'logs';
-export type MavlinkToolPanelTabId = 'mavlink-params' | 'mavlink-sdlogs';
-export type SessionPanelTabId = BaseSessionPanelTabId | MavlinkToolPanelTabId;
+export type SessionPanelAvailability = 'always' | 'console' | 'decoded' | 'numeric' | 'protocol';
 
-export const SESSION_PANEL_TABS: { id: BaseSessionPanelTabId; label: string }[] = [
-  { id: 'io', label: 'I/O' },
-  { id: 'decoded', label: 'Decoded' },
-  { id: 'plot', label: 'Plot' },
-  { id: 'protocol', label: 'Protocol' },
-  { id: 'logs', label: 'Logs' },
+export const SESSION_PANEL_TABS: Array<{
+  id: BaseSessionPanelTabId;
+  label: string;
+  availability: SessionPanelAvailability;
+}> = [
+  { id: 'protocol', label: 'Overview', availability: 'protocol' },
+  { id: 'decoded', label: 'Messages', availability: 'decoded' },
+  { id: 'plot', label: 'Plots', availability: 'numeric' },
+  { id: 'io', label: 'Console', availability: 'console' },
+  { id: 'logs', label: 'Events', availability: 'always' },
 ];
 
 export const MAVLINK_TOOL_PANEL_TABS: Record<MavlinkToolPanelTabId, { label: string }> = {
   'mavlink-params': { label: 'Parameters' },
-  'mavlink-sdlogs': { label: 'SD Logs' },
+  'mavlink-sdlogs': { label: 'Vehicle Logs' },
 };
 
 export const loadIoPanel = (() => {

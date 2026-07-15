@@ -82,24 +82,6 @@ export default function RawConsolePanel({ sessionId }: Props) {
     [allRawFrames, selectedPeerId],
   );
 
-  // Reset local state when session changes.
-  useEffect(() => {
-    setPaused(false);
-    setAutoScroll(true);
-    setDirection('all');
-    setSnapshot(null);
-  }, [sessionId]);
-
-  // Pause: capture unfiltered snapshot. Resume: discard.
-  useEffect(() => {
-    if (paused && snapshot === null) {
-      setSnapshot(rawFrames);
-    }
-    if (!paused && snapshot !== null) {
-      setSnapshot(null);
-    }
-  }, [paused]);
-
   // Auto-scroll.
   useEffect(() => {
     if (!autoScroll || paused) return;
@@ -118,7 +100,9 @@ export default function RawConsolePanel({ sessionId }: Props) {
   const handlePause = () => {
     if (paused) {
       setPaused(false);
+      setSnapshot(null);
     } else {
+      setSnapshot(rawFrames);
       setPaused(true);
     }
   };

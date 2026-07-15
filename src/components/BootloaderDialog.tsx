@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Upload, X, RefreshCw } from 'lucide-react';
+import { Upload, RefreshCw } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   startBootloaderDetection,
@@ -13,12 +13,16 @@ import {
 } from '../services/TauriBridge';
 import { appendAppLog } from '../store/useAppLogStore';
 
-export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
+export default function BootloaderPanel({
+  onFlashingChange,
+}: {
+  onFlashingChange: (flashing: boolean) => void;
+}) {
   const [deviceInfo, setDeviceInfo] = useState<BootloaderFound | null>(null);
   const [filePath, setFilePath] = useState<string | null>(null);
   const [isFlashing, setIsFlashing] = useState(false);
   const [progress, setProgress] = useState<FlashProgress | null>(null);
-  const [logs, setLogs] = useState<string[]>([]);
+  const [logs, setLogs] = useState<string[]>(['Scanning for PX4 bootloader...']);
   const logsEndRef = useRef<HTMLDivElement>(null);
 
   const addLog = useCallback((msg: string) => {
@@ -29,10 +33,10 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
     logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [logs]);
 
-  // Start detection when dialog opens, stop on close
+  // Detection and progress listeners remain active while the application is
+  // open, even when the user switches to another workspace.
   useEffect(() => {
-    startBootloaderDetection();
-    addLog('Scanning for PX4 bootloader...');
+    void startBootloaderDetection();
 
     const setupListener = async () => {
       const unsub = await onBootloaderFound((info) => {
@@ -51,15 +55,12 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
     setupListener().then((fn) => { cleanup = fn; });
 
     return () => {
-      stopBootloaderDetection();
+      void stopBootloaderDetection();
       if (cleanup) cleanup();
     };
   }, [addLog]);
 
-  // Listen for flash progress
   useEffect(() => {
-    if (!isFlashing) return;
-
     const setup = async () => {
       const unsub = await onFlashProgress((data) => {
         setProgress(data);
@@ -73,6 +74,7 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
         }
         if (data.stage === 'done' || data.stage === 'error') {
           setIsFlashing(false);
+          onFlashingChange(false);
         }
       });
       return unsub;
@@ -84,7 +86,7 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
     return () => {
       if (cleanup) cleanup();
     };
-  }, [isFlashing]);
+  }, [onFlashingChange]);
 
   const handleBrowse = async () => {
     const selected = await open({
@@ -105,8 +107,9 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
   const handleStartFlash = async () => {
     if (!deviceInfo || !filePath) return;
 
-    stopBootloaderDetection();
+    void stopBootloaderDetection();
     setIsFlashing(true);
+    onFlashingChange(true);
     setProgress({ stage: 'starting', percent: 0, message: `Flashing ${deviceInfo.port}...` });
     addLog(`[info] Starting flash on ${deviceInfo.port}`);
     appendAppLog({
@@ -115,7 +118,16 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
       message: `Starting flash on ${deviceInfo.port}`,
     });
 
-    flashBootloaderFirmware(deviceInfo.port, filePath);
+    try {
+      await flashBootloaderFirmware(deviceInfo.port, filePath);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setIsFlashing(false);
+      onFlashingChange(false);
+      setProgress({ stage: 'error', percent: 0, message });
+      addLog(`[error] ${message}`);
+      appendAppLog({ level: 'error', scope: 'bootloader', message });
+    }
   };
 
   const handleCancel = async () => {
@@ -132,37 +144,32 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
     setProgress(null);
     setDeviceInfo(null);
     setIsFlashing(false);
+    onFlashingChange(false);
     setLogs([]);
     addLog('Scanning for PX4 bootloader...');
-    startBootloaderDetection();
-  };
-
-  const handleClose = () => {
-    stopBootloaderDetection();
-    if (isFlashing) cancelBootloaderFlash();
-    onClose();
+    void startBootloaderDetection();
   };
 
   const isDone = progress?.stage === 'done' || progress?.stage === 'error';
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-6">
-      <div className="flex max-h-[calc(100vh-3rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-700 bg-slate-900 px-4">
+    <div className="plot-scrollbar h-full overflow-y-auto bg-slate-950 p-6">
+      <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col text-slate-100">
+        <header className="mb-5 flex shrink-0 items-center gap-4">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-950/50 text-amber-300">
+            <Upload size={20} />
+          </span>
           <div className="flex items-center gap-3">
-            <Upload className="text-amber-400" size={22} />
-            <h1 className="text-sm font-bold tracking-wider text-slate-200">FIRMWARE FLASH</h1>
+            <div>
+              <h1 className="text-lg font-semibold text-slate-100">Firmware Flash</h1>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Detect a PX4 bootloader, program a firmware image, and verify the result.
+              </p>
+            </div>
           </div>
-          <button
-            onClick={handleClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded border border-slate-700 bg-slate-800 hover:bg-slate-700"
-            title="Close"
-          >
-            <X size={15} />
-          </button>
         </header>
 
-        <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
+        <main className="flex min-h-0 flex-1 flex-col gap-4">
           <section className="bg-slate-800 rounded-lg border border-slate-700 p-4">
           {deviceInfo ? (
             <div className="space-y-2">
@@ -223,21 +230,13 @@ export default function BootloaderDialog({ onClose }: { onClose: () => void }) {
                 Cancel
               </button>
             ) : (
-              <>
-                <button
-                  onClick={handleFlashAnother}
-                  className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-amber-600 hover:bg-amber-500 text-slate-50 transition-colors"
-                >
-                  <Upload size={18} />
-                  Flash Another
-                </button>
-                <button
-                  onClick={handleClose}
-                  className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-slate-600 hover:bg-slate-500 text-slate-50 transition-colors"
-                >
-                  Close
-                </button>
-              </>
+              <button
+                onClick={handleFlashAnother}
+                className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-amber-600 hover:bg-amber-500 text-slate-50 transition-colors"
+              >
+                <Upload size={18} />
+                Flash Another
+              </button>
             )}
           </section>
 

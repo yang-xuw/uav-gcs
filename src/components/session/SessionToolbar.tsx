@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Save, Users } from 'lucide-react';
+import { ChevronDown, FileText, Pencil, Radio, Save, Users } from 'lucide-react';
 import { EMPTY_SESSION_PEERS, useSessionStore } from '../../store/useSessionStore';
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
 import { isSessionArchiveConfig, saveSessionArchiveForSession } from '../../services/SessionArchive';
@@ -176,8 +176,11 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const statusMessage = useSessionStore((s) => s.sessionStatusMessageById[sessionId] ?? null);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
   const hasArchivePeers = useSessionStore((s) => (s.peersBySession[sessionId]?.length ?? 0) > 0);
-  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+  const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
+  const repeatSendActive = useSessionStore(
+    (s) => Boolean(s.repeatSendActiveBySession[sessionId]),
+  );
   const [savingArchive, setSavingArchive] = useState(false);
 
   const isArchive = config ? isSessionArchiveConfig(config) : false;
@@ -187,7 +190,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const isBusy = isConnected || isConnecting || status === 'disconnecting';
 
   const handleConnect = async () => {
-    setWorkspaceError(null);
+    setSessionWorkspaceError(sessionId, null);
     setSessionStatusLocally(sessionId, config?.transport.kind === 'file' ? 'loading' : 'connecting');
     try {
       await connectSession(sessionId);
@@ -195,12 +198,18 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Connect failed:', e);
       setSessionStatusLocally(sessionId, 'error');
-      setWorkspaceError(`Connect failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Connect failed: ${msg}`);
     }
   };
 
   const handleDisconnect = async () => {
-    setWorkspaceError(null);
+    if (
+      repeatSendActive
+      && !window.confirm('A repeat send is running in Console. Disconnect and stop sending?')
+    ) {
+      return;
+    }
+    setSessionWorkspaceError(sessionId, null);
     setSessionStatusLocally(sessionId, 'disconnecting');
     try {
       await disconnectSession(sessionId);
@@ -208,13 +217,13 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Disconnect failed:', e);
       setSessionStatusLocally(sessionId, 'error');
-      setWorkspaceError(`Disconnect failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Disconnect failed: ${msg}`);
     }
   };
 
   const handleSaveArchive = async () => {
     if (savingArchive) return;
-    setWorkspaceError(null);
+    setSessionWorkspaceError(sessionId, null);
     setSavingArchive(true);
     try {
       const result = await saveSessionArchiveForSession(sessionId);
@@ -228,7 +237,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Save session archive failed:', e);
-      setWorkspaceError(`Save session archive failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Save session archive failed: ${msg}`);
     } finally {
       setSavingArchive(false);
     }
@@ -242,66 +251,60 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         ? 'COMPLETE'
         : 'PARTIAL'
       : null;
+  const ResourceIcon = isFile ? FileText : Radio;
+  const statusTone = isConnected
+    ? 'bg-emerald-400'
+    : isConnecting || status === 'disconnecting'
+      ? 'bg-amber-400'
+      : status === 'error'
+        ? 'bg-red-500'
+        : 'bg-slate-600';
+  const statusLabel = status === 'idle'
+    ? isFile ? 'Closed' : 'Disconnected'
+    : status.charAt(0).toUpperCase() + status.slice(1);
 
   return (
-    <div className="flex items-center gap-3 px-3 py-1.5 bg-slate-900 border-b border-slate-800">
-      {/* Session name */}
-      <span className="text-sm font-medium text-slate-200">{config.name}</span>
-
-      {/* Transport info */}
-      <span className="text-[10px] text-slate-500 uppercase">
-        {config.transport.kind}
-      </span>
-
-      {/* Parser */}
-      <span className="text-[10px] text-slate-500 uppercase bg-slate-800 px-1.5 py-0.5 rounded">
-        {config.parser.id}
-      </span>
-
-      {/* Status */}
-      <span
-        className={`text-[10px] px-1.5 py-0.5 rounded uppercase ${
-          isConnected
-            ? 'bg-emerald-900/40 text-emerald-400'
-            : isConnecting
-              ? 'bg-amber-900/40 text-amber-400'
-              : status === 'disconnecting'
-                ? 'bg-orange-900/40 text-orange-400'
-                : status === 'error'
-                  ? 'bg-red-900/40 text-red-400'
-                  : 'bg-slate-800 text-slate-500'
-        }`}
-      >
-        {status}
-      </span>
-
-      {/* Read-only badge for file sessions */}
-      {isArchive && (
-        <span className="text-[10px] text-cyan-300 bg-cyan-900/30 px-1.5 py-0.5 rounded">
-          ARCHIVE
+    <div className="flex h-14 shrink-0 items-center gap-4 border-b border-slate-800 bg-slate-900 px-4">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-950 text-slate-400">
+          <ResourceIcon size={15} />
         </span>
-      )}
-
-      {isFile && !isArchive && (
-        <span className="text-[10px] text-amber-500 bg-amber-900/30 px-1.5 py-0.5 rounded">
-          READ-ONLY
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold text-slate-100">{config.name}</span>
+          <span className="mt-0.5 block text-[11px] text-slate-500">
+            {config.transport.kind.replace('-', ' ')} · {config.parser.id.toUpperCase()}
+          </span>
         </span>
-      )}
 
-      {/* Completeness badge for file sessions */}
-      {isFile && !isArchive && completenessLabel && (
-        <span
-          className={`text-[10px] px-1.5 py-0.5 rounded ${
-            completenessLabel === 'COMPLETE'
-              ? 'bg-emerald-900/30 text-emerald-400'
-              : 'bg-amber-900/30 text-amber-400'
-          }`}
-        >
-          {completenessLabel}
+        <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-xs text-slate-400">
+          <span className={`h-2 w-2 rounded-full ${statusTone}`} />
+          {statusLabel}
         </span>
-      )}
 
-      <div className="flex-1" />
+        {isArchive && (
+          <span className="rounded-md bg-cyan-950/60 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-cyan-300">
+            Archive
+          </span>
+        )}
+
+        {isFile && !isArchive && (
+          <span className="rounded-md bg-amber-950/50 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-amber-400">
+            Read-only
+          </span>
+        )}
+
+        {isFile && !isArchive && completenessLabel && (
+          <span
+            className={`rounded-md px-2 py-1 text-[10px] font-medium uppercase tracking-wide ${
+              completenessLabel === 'COMPLETE'
+                ? 'bg-emerald-950/50 text-emerald-400'
+                : 'bg-amber-950/50 text-amber-400'
+            }`}
+          >
+            {completenessLabel}
+          </span>
+        )}
+      </div>
 
       {(transportUsesPeers(config.transport) || (isArchive && hasArchivePeers)) && (
         <PeerSelector sessionId={sessionId} transport={config.transport} />
@@ -312,15 +315,15 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         onClick={handleSaveArchive}
         disabled={savingArchive}
         title="Save session archive"
-        className="inline-flex items-center gap-1 px-2 py-1 text-[10px] text-slate-500 transition-colors hover:text-cyan-300 disabled:text-slate-700"
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-slate-400 transition-colors hover:bg-slate-800 hover:text-cyan-300 disabled:text-slate-700"
       >
-        <Save size={12} />
+        <Save size={14} />
         <span>{savingArchive ? 'Saving...' : 'Save'}</span>
       </button>
 
-      {/* Edit */}
       {onEdit && (
         <button
+          type="button"
           onClick={onEdit}
           disabled={isBusy || isArchive}
           title={
@@ -330,46 +333,50 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
                 ? 'Disconnect before editing'
                 : 'Edit session'
           }
-          className="px-2 py-1 text-[10px] text-slate-500 hover:text-emerald-400 disabled:text-slate-700 transition-colors"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-slate-400 transition-colors hover:bg-slate-800 hover:text-emerald-300 disabled:text-slate-700"
         >
+          <Pencil size={13} />
           Edit
         </button>
       )}
 
-      {/* Connect / Disconnect — file sessions use Open/Close labels */}
       {isArchive ? (
-        <span className="px-3 py-1 text-xs rounded bg-slate-800 text-slate-500">
+        <span className="inline-flex h-8 items-center rounded-lg border border-slate-800 px-3 text-xs text-slate-500">
           Read-only
         </span>
       ) : isFile ? (
         isConnected ? (
           <button
+            type="button"
             onClick={handleDisconnect}
-            className="px-3 py-1 text-xs bg-red-800 hover:bg-red-700 text-red-200 rounded transition-colors"
+            className="h-8 rounded-lg bg-red-900/70 px-3 text-xs font-medium text-red-200 transition-colors hover:bg-red-800"
           >
             Close
           </button>
         ) : (
           <button
+            type="button"
             onClick={handleConnect}
             disabled={isConnecting}
-            className="px-3 py-1 text-xs bg-emerald-800 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-200 rounded transition-colors"
+            className="h-8 rounded-lg bg-emerald-800 px-3 text-xs font-medium text-emerald-100 transition-colors hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500"
           >
             {isConnecting ? 'Opening...' : 'Open'}
           </button>
         )
       ) : isConnected ? (
         <button
+          type="button"
           onClick={handleDisconnect}
-          className="px-3 py-1 text-xs bg-red-800 hover:bg-red-700 text-red-200 rounded transition-colors"
+          className="h-8 rounded-lg bg-red-900/70 px-3 text-xs font-medium text-red-200 transition-colors hover:bg-red-800"
         >
           Disconnect
         </button>
       ) : (
         <button
+          type="button"
           onClick={handleConnect}
           disabled={isConnecting}
-          className="px-3 py-1 text-xs bg-emerald-800 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-200 rounded transition-colors"
+          className="h-8 rounded-lg bg-emerald-800 px-3 text-xs font-medium text-emerald-100 transition-colors hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500"
         >
           {isConnecting ? 'Connecting...' : 'Connect'}
         </button>

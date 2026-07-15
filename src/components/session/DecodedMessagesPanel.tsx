@@ -71,21 +71,12 @@ function GenericDecodedMessagesPanel({ sessionId }: Props) {
   const [captureTimeMs, setCaptureTimeMs] = useState<number>(0);
 
   // Local refresh tick for rate decay.
-  const [tick, setTick] = useState(0);
+  const [liveNow, setLiveNow] = useState(0);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const rawGroups = useMemo(
     () => filterDecodedGroupsByPeer(unfilteredGroups, selectedPeerId),
     [unfilteredGroups, selectedPeerId],
   );
-
-  // Reset on session change.
-  useEffect(() => {
-    setQuery('');
-    setSelectedKey(null);
-    setPaused(false);
-    setSnapshot(null);
-    setCaptureTimeMs(0);
-  }, [sessionId]);
 
   // Rate decay timer.
   useEffect(() => {
@@ -93,30 +84,22 @@ function GenericDecodedMessagesPanel({ sessionId }: Props) {
       if (tickRef.current) { clearInterval(tickRef.current); tickRef.current = null; }
       return;
     }
-    tickRef.current = setInterval(() => setTick((t) => t + 1), RATE_DECAY_REFRESH_MS);
+    tickRef.current = setInterval(() => setLiveNow(Date.now()), RATE_DECAY_REFRESH_MS);
     return () => {
       if (tickRef.current) { clearInterval(tickRef.current); tickRef.current = null; }
     };
   }, [paused]);
 
-  // Pause: capture groups. Resume: discard.
-  useEffect(() => {
-    if (paused && snapshot === null) {
-      setSnapshot(rawGroups);
-      setCaptureTimeMs(Date.now());
-    }
-    if (!paused && snapshot !== null) {
-      setSnapshot(null);
-      setCaptureTimeMs(0);
-    }
-  }, [paused]);
-
-  // Current data source.  `tick` drives re-renders for rate decay.
-  const liveNow = Date.now();
-  void tick;
+  const latestMessageTimeMs = useMemo(
+    () => Object.values(rawGroups).reduce(
+      (latest, group) => Math.max(latest, group.lastMessage.timestampMs),
+      0,
+    ),
+    [rawGroups],
+  );
 
   const groups = snapshot ?? rawGroups;
-  const effectiveNow = snapshot ? captureTimeMs : liveNow;
+  const effectiveNow = snapshot ? captureTimeMs : liveNow || latestMessageTimeMs;
 
   // Sorted group list.
   const sorted = useMemo(() => {
@@ -160,7 +143,18 @@ function GenericDecodedMessagesPanel({ sessionId }: Props) {
 
   // --- Handlers ---
 
-  const handlePause = () => setPaused((v) => !v);
+  const handlePause = () => {
+    if (paused) {
+      setPaused(false);
+      setSnapshot(null);
+      setCaptureTimeMs(0);
+      return;
+    }
+
+    setSnapshot(rawGroups);
+    setCaptureTimeMs(liveNow || latestMessageTimeMs);
+    setPaused(true);
+  };
 
   const handleClear = () => {
     clearDecodedGroups(sessionId, selectedPeerId);

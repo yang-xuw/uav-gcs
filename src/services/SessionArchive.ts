@@ -69,7 +69,8 @@ export interface SessionArchiveV1 {
 function sanitizeFilenamePart(value: string): string {
   const cleaned = value
     .trim()
-    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+    .replace(/[<>:"/\\|?*]/g, '_')
+    .replace(/\p{Cc}/gu, '_')
     .replace(/\s+/g, '_')
     .replace(/_+/g, '_');
   return cleaned || 'session';
@@ -357,7 +358,10 @@ export async function openSessionArchivePath(path: string): Promise<OpenSessionA
       ...state.remoteLogDownloadBySession,
       [sessionId]: remoteDownload,
     },
-    workspaceError: null,
+    workspaceErrorsBySession: {
+      ...state.workspaceErrorsBySession,
+    },
+    appError: null,
   }));
 
   return {

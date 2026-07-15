@@ -16,6 +16,10 @@ import type {
   SessionStatusEvent,
 } from '../services/SessionBridge';
 import type { PlotChartConfig } from '../components/session/PlotChartPanel';
+import type {
+  MavlinkToolPanelTabId,
+  SessionPanelTabId,
+} from '../models/sessionWorkspace';
 import { appendAppLog } from './useAppLogStore';
 
 // ---------------------------------------------------------------------------
@@ -165,7 +169,7 @@ function mavlinkSourceKey(
   return `${message.peerId ?? 'local'}:${systemId}/${componentId}`;
 }
 
-function mavlinkParamKey(param: MavlinkParameterValue): string {
+export function mavlinkParamKey(param: MavlinkParameterValue): string {
   return `${param.peerId ?? 'local'}:${param.systemId}/${param.componentId}:${param.name}`;
 }
 
@@ -513,6 +517,28 @@ export interface MavlinkProtocolStats {
   totalSequenceResets: number;
 }
 
+export interface PendingMavlinkParameterWrite {
+  requestId: string;
+  name: string;
+  value: number;
+  baselineTimestampMs: number;
+}
+
+export const EMPTY_PENDING_MAVLINK_PARAM_WRITES: Record<
+  string,
+  PendingMavlinkParameterWrite
+> = {};
+
+function mavlinkParamValuesClose(a: number, b: number): boolean {
+  return Math.abs(a - b) <= Math.max(1e-6, Math.abs(b) * 1e-6);
+}
+
+function formatMavlinkParamValue(value: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  if (Number.isInteger(value)) return value.toString();
+  return Number(value.toPrecision(8)).toString();
+}
+
 // ---------------------------------------------------------------------------
 // Session store state
 // ---------------------------------------------------------------------------
@@ -542,6 +568,13 @@ interface SessionState {
   peersBySession: Record<string, SessionPeerInfo[]>;
   selectedPeerBySession: Record<string, string | null>;
   plotUiBySession: Record<string, PlotPanelUiState>;
+  activePanelBySession: Record<string, SessionPanelTabId>;
+  dynamicPanelsBySession: Record<string, MavlinkToolPanelTabId[]>;
+  repeatSendActiveBySession: Record<string, boolean>;
+  pendingMavlinkParamWritesBySession: Record<
+    string,
+    Record<string, PendingMavlinkParameterWrite>
+  >;
 
   // Session start timestamps (for X-axis offset)
   sessionStartedAtMsById: Record<string, number>;
@@ -553,8 +586,10 @@ interface SessionState {
   remoteLogCatalogBySession: Record<string, RemoteLogEntry[]>;
   remoteLogDownloadBySession: Record<string, RemoteLogDownloadProgress | null>;
 
-  // Workspace error (shared across session shell)
-  workspaceError: string | null;
+  // Errors are scoped to the resource that produced them. App-shell failures
+  // such as opening a document live separately from session failures.
+  workspaceErrorsBySession: Record<string, string>;
+  appError: string | null;
 
   // --- Actions ---
 
@@ -567,9 +602,20 @@ interface SessionState {
   setActiveSession: (sessionId: string | null) => void;
   setSessionStatusLocally: (sessionId: string, status: SessionStatus) => void;
   setSelectedPeer: (sessionId: string, peerId: string | null) => void;
+  setSessionActivePanel: (sessionId: string, panel: SessionPanelTabId) => void;
+  openSessionDynamicPanel: (sessionId: string, panel: MavlinkToolPanelTabId) => void;
+  closeSessionDynamicPanel: (sessionId: string, panel: MavlinkToolPanelTabId) => void;
+  setRepeatSendActive: (sessionId: string, active: boolean) => void;
+  trackMavlinkParameterWrite: (
+    sessionId: string,
+    key: string,
+    write: PendingMavlinkParameterWrite,
+  ) => void;
+  clearPendingMavlinkParameterWrites: (sessionId: string) => void;
 
   // Error handling
-  setWorkspaceError: (msg: string | null) => void;
+  setSessionWorkspaceError: (sessionId: string, msg: string | null) => void;
+  setAppError: (msg: string | null) => void;
 
   // Event appliers
   applySessionStatus: (event: SessionStatusEvent) => void;
@@ -781,7 +827,7 @@ export function filterRemoteLogDownloadByPeer(
 // Store
 // ---------------------------------------------------------------------------
 
-export const useSessionStore = create<SessionState>((set) => ({
+export const useSessionStore = create<SessionState>((set, get) => ({
   sessionsById: {},
   sessionOrder: [],
   activeSessionId: null,
@@ -799,11 +845,16 @@ export const useSessionStore = create<SessionState>((set) => ({
   peersBySession: {},
   selectedPeerBySession: {},
   plotUiBySession: {},
+  activePanelBySession: {},
+  dynamicPanelsBySession: {},
+  repeatSendActiveBySession: {},
+  pendingMavlinkParamWritesBySession: {},
   sessionStartedAtMsById: {},
   sessionStatusMessageById: {},
   remoteLogCatalogBySession: {},
   remoteLogDownloadBySession: {},
-  workspaceError: null,
+  workspaceErrorsBySession: {},
+  appError: null,
 
   // --- Parser descriptors ---
 
@@ -850,6 +901,14 @@ export const useSessionStore = create<SessionState>((set) => ({
         peersBySession: withoutKey(s.peersBySession, sessionId),
         selectedPeerBySession: withoutKey(s.selectedPeerBySession, sessionId),
         plotUiBySession: withoutKey(s.plotUiBySession, sessionId),
+        activePanelBySession: withoutKey(s.activePanelBySession, sessionId),
+        dynamicPanelsBySession: withoutKey(s.dynamicPanelsBySession, sessionId),
+        repeatSendActiveBySession: withoutKey(s.repeatSendActiveBySession, sessionId),
+        pendingMavlinkParamWritesBySession: withoutKey(
+          s.pendingMavlinkParamWritesBySession,
+          sessionId,
+        ),
+        workspaceErrorsBySession: withoutKey(s.workspaceErrorsBySession, sessionId),
       };
     }),
 
@@ -868,15 +927,113 @@ export const useSessionStore = create<SessionState>((set) => ({
       },
     })),
 
-  setWorkspaceError: (msg) => {
+  setSessionActivePanel: (sessionId, panel) =>
+    set((s) => ({
+      activePanelBySession: { ...s.activePanelBySession, [sessionId]: panel },
+    })),
+
+  openSessionDynamicPanel: (sessionId, panel) =>
+    set((s) => {
+      const current = s.dynamicPanelsBySession[sessionId] ?? [];
+      return {
+        dynamicPanelsBySession: current.includes(panel)
+          ? s.dynamicPanelsBySession
+          : {
+              ...s.dynamicPanelsBySession,
+              [sessionId]: [...current, panel],
+            },
+        activePanelBySession: { ...s.activePanelBySession, [sessionId]: panel },
+      };
+    }),
+
+  closeSessionDynamicPanel: (sessionId, panel) =>
+    set((s) => ({
+      dynamicPanelsBySession: {
+        ...s.dynamicPanelsBySession,
+        [sessionId]: (s.dynamicPanelsBySession[sessionId] ?? []).filter(
+          (item) => item !== panel,
+        ),
+      },
+    })),
+
+  setRepeatSendActive: (sessionId, active) =>
+    set((s) => ({
+      repeatSendActiveBySession: active
+        ? { ...s.repeatSendActiveBySession, [sessionId]: true }
+        : withoutKey(s.repeatSendActiveBySession, sessionId),
+    })),
+
+  trackMavlinkParameterWrite: (sessionId, key, write) => {
+    const latestParam = get().mavlinkParamsBySession[sessionId]?.[key];
+    if (latestParam && latestParam.timestampMs > write.baselineTimestampMs) {
+      if (!mavlinkParamValuesClose(latestParam.value, write.value)) {
+        get().setSessionWorkspaceError(
+          sessionId,
+          `Parameter write was not accepted: ${write.name}: ${formatMavlinkParamValue(latestParam.value)}`,
+        );
+      }
+      return;
+    }
+
+    set((s) => ({
+      pendingMavlinkParamWritesBySession: {
+        ...s.pendingMavlinkParamWritesBySession,
+        [sessionId]: {
+          ...(s.pendingMavlinkParamWritesBySession[sessionId] ?? {}),
+          [key]: write,
+        },
+      },
+    }));
+
+    globalThis.setTimeout(() => {
+      const current = get().pendingMavlinkParamWritesBySession[sessionId]?.[key];
+      if (current?.requestId !== write.requestId) return;
+
+      set((s) => {
+        const sessionWrites = { ...(s.pendingMavlinkParamWritesBySession[sessionId] ?? {}) };
+        delete sessionWrites[key];
+        return {
+          pendingMavlinkParamWritesBySession: Object.keys(sessionWrites).length > 0
+            ? { ...s.pendingMavlinkParamWritesBySession, [sessionId]: sessionWrites }
+            : withoutKey(s.pendingMavlinkParamWritesBySession, sessionId),
+        };
+      });
+      get().setSessionWorkspaceError(sessionId, `Parameter write timed out: ${write.name}`);
+    }, 5000);
+  },
+
+  clearPendingMavlinkParameterWrites: (sessionId) =>
+    set((s) => ({
+      pendingMavlinkParamWritesBySession: withoutKey(
+        s.pendingMavlinkParamWritesBySession,
+        sessionId,
+      ),
+    })),
+
+  setSessionWorkspaceError: (sessionId, msg) => {
     if (msg) {
       appendAppLog({
         level: 'error',
-        scope: 'workspace',
+        scope: `session:${sessionId}`,
         message: msg,
       });
     }
-    set({ workspaceError: msg });
+    set((s) => ({
+      workspaceErrorsBySession: msg
+        ? { ...s.workspaceErrorsBySession, [sessionId]: msg }
+        : withoutKey(s.workspaceErrorsBySession, sessionId),
+    }));
+  },
+
+  setAppError: (msg) => {
+    if (msg) {
+      appendAppLog({
+        level: 'error',
+        scope: 'app',
+        message: msg,
+      });
+    }
+    set({ appError: msg });
   },
 
   // --- Event appliers ---
@@ -918,6 +1075,14 @@ export const useSessionStore = create<SessionState>((set) => ({
         event.status === 'connecting' || event.status === 'loading'
           ? { ...s.mavlinkParamsBySession, [sid]: {} }
           : s.mavlinkParamsBySession;
+      const clearPendingMavlinkWrites =
+        event.status === 'connecting' || event.status === 'loading' || event.status === 'idle'
+          ? withoutKey(s.pendingMavlinkParamWritesBySession, sid)
+          : s.pendingMavlinkParamWritesBySession;
+      const nextRepeatSendState =
+        event.status === 'idle' || event.status === 'error'
+          ? withoutKey(s.repeatSendActiveBySession, sid)
+          : s.repeatSendActiveBySession;
 
       const clearChannelDescriptors = isFileReload
         ? { ...s.channelDescriptorsBySession, [sid]: [] }
@@ -964,6 +1129,13 @@ export const useSessionStore = create<SessionState>((set) => ({
         });
       }
 
+      const nextWorkspaceErrors =
+        event.status === 'error' && event.message
+          ? { ...s.workspaceErrorsBySession, [sid]: event.message }
+          : event.status === 'connected' || event.status === 'ready' || event.status === 'idle'
+            ? withoutKey(s.workspaceErrorsBySession, sid)
+            : s.workspaceErrorsBySession;
+
       return {
         sessionStatusById: { ...s.sessionStatusById, [sid]: event.status },
         sessionStartedAtMsById:
@@ -976,6 +1148,8 @@ export const useSessionStore = create<SessionState>((set) => ({
         rawFramesBySession: clearRawFrames,
         decodedGroupsBySession: clearDecodedGroups,
         mavlinkParamsBySession: clearMavlinkParams,
+        pendingMavlinkParamWritesBySession: clearPendingMavlinkWrites,
+        repeatSendActiveBySession: nextRepeatSendState,
         mavlinkProtocolStatsBySession: clearMavlinkStats,
         channelDescriptorsBySession: clearChannelDescriptors,
         channelSamplesBySession: clearSamples,
@@ -985,12 +1159,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         plotUiBySession: nextPlotUiBySession,
         remoteLogCatalogBySession: nextRemoteLogCatalog,
         remoteLogDownloadBySession: nextRemoteLogDownload,
-        workspaceError:
-          event.status === 'error'
-            ? event.message ?? s.workspaceError
-            : event.status === 'connected' || event.status === 'ready' || event.status === 'idle'
-              ? null
-              : s.workspaceError,
+        workspaceErrorsBySession: nextWorkspaceErrors,
       };
     }),
 
@@ -1088,17 +1257,56 @@ export const useSessionStore = create<SessionState>((set) => ({
       };
     }),
 
-  applyMavlinkParams: (events) =>
+  applyMavlinkParams: (events) => {
+    const rejectedBySession = new Map<string, string[]>();
     set((s) => {
       const next = { ...s.mavlinkParamsBySession };
+      let nextPendingWrites = s.pendingMavlinkParamWritesBySession;
+      let pendingWritesChanged = false;
+
       for (const param of events) {
         const sid = param.sessionId;
+        const key = mavlinkParamKey(param);
         const current = { ...(next[sid] ?? {}) };
-        current[mavlinkParamKey(param)] = param;
+        current[key] = param;
         next[sid] = current;
+
+        const pending = nextPendingWrites[sid]?.[key];
+        if (!pending || param.timestampMs <= pending.baselineTimestampMs) continue;
+
+        if (!pendingWritesChanged) {
+          nextPendingWrites = { ...nextPendingWrites };
+          pendingWritesChanged = true;
+        }
+        const sessionWrites = { ...(nextPendingWrites[sid] ?? {}) };
+        delete sessionWrites[key];
+        if (Object.keys(sessionWrites).length > 0) {
+          nextPendingWrites[sid] = sessionWrites;
+        } else {
+          delete nextPendingWrites[sid];
+        }
+
+        if (!mavlinkParamValuesClose(param.value, pending.value)) {
+          const rejected = rejectedBySession.get(sid) ?? [];
+          rejected.push(`${pending.name}: ${formatMavlinkParamValue(param.value)}`);
+          rejectedBySession.set(sid, rejected);
+        }
       }
-      return { mavlinkParamsBySession: next };
-    }),
+      return {
+        mavlinkParamsBySession: next,
+        ...(pendingWritesChanged
+          ? { pendingMavlinkParamWritesBySession: nextPendingWrites }
+          : {}),
+      };
+    });
+
+    for (const [sessionId, rejected] of rejectedBySession) {
+      get().setSessionWorkspaceError(
+        sessionId,
+        `Parameter write was not accepted: ${rejected.join(', ')}`,
+      );
+    }
+  },
 
   applyChannelDescriptors: (events) =>
     set((s) => {

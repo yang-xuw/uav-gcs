@@ -7,13 +7,13 @@ import type { AppTheme } from '../services/theme';
 interface Props {
   theme: AppTheme;
   onToggleTheme: () => void;
-  onToggleAppLog: () => void;
+  closeWarning?: string;
 }
 
 export default function AppTitleBar({
   theme,
   onToggleTheme,
-  onToggleAppLog,
+  closeWarning,
 }: Props) {
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
 
@@ -50,6 +50,34 @@ export default function AppTitleBar({
       unlistenResize?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isTauri() || !closeWarning) return undefined;
+
+    let disposed = false;
+    let unlistenClose: (() => void) | undefined;
+    void getCurrentWindow()
+      .onCloseRequested((event) => {
+        if (!window.confirm(`${closeWarning}\n\nClose anyway?`)) {
+          event.preventDefault();
+        }
+      })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenClose = unlisten;
+        }
+      })
+      .catch((error) => {
+        console.error('Failed to register window close guard', error);
+      });
+
+    return () => {
+      disposed = true;
+      unlistenClose?.();
+    };
+  }, [closeWarning]);
 
   const minimizeWindow = () => {
     if (!isTauri()) return;
@@ -95,13 +123,7 @@ export default function AppTitleBar({
         <Layers className="pointer-events-none" size={20} />
         <span>
           <span className="pointer-events-none">UAV GCS </span>
-          <button
-            type="button"
-            onClick={onToggleAppLog}
-            className="text-xs text-slate-500 transition-colors hover:text-slate-300"
-          >
-            v2.0
-          </button>
+          <span className="text-xs font-medium text-slate-500">v2.0</span>
         </span>
       </div>
       <div data-tauri-drag-region className="h-full flex-1" />

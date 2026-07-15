@@ -19,14 +19,24 @@ function fileKind(path: string): SupportedFileKind | null {
   return null;
 }
 
-export default function OpenFileButton() {
+interface Props {
+  onOpened?: (sessionId: string) => void;
+  label?: string;
+  className?: string;
+}
+
+export default function OpenFileButton({
+  onOpened,
+  label = 'Open',
+  className = 'flex h-9 w-full items-center gap-2 rounded-md border border-slate-800 px-3 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-900 hover:text-emerald-300',
+}: Props) {
   const addSession = useSessionStore((s) => s.addSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
-  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+  const setAppError = useSessionStore((s) => s.setAppError);
 
   const handleOpen = async () => {
-    setWorkspaceError(null);
+    setAppError(null);
 
     try {
       const selected = await open({
@@ -53,6 +63,7 @@ export default function OpenFileButton() {
           scope: `session:${result.sessionId}`,
           message: `Opened UGS: ${result.name}`,
         });
+        onOpened?.(result.sessionId);
         return;
       }
 
@@ -74,6 +85,7 @@ export default function OpenFileButton() {
       setActiveSession(id);
       setSessionStatusLocally(id, 'loading');
       await connectSession(id);
+      onOpened?.(id);
       appendAppLog({
         level: 'info',
         scope: kind,
@@ -82,7 +94,7 @@ export default function OpenFileButton() {
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       console.error('Failed to open file:', e);
-      setWorkspaceError(`Failed to open file: ${message}`);
+      setAppError(`Failed to open file: ${message}`);
     }
   };
 
@@ -90,11 +102,11 @@ export default function OpenFileButton() {
     <button
       type="button"
       onClick={() => void handleOpen()}
-      className="flex h-9 w-full items-center gap-2 rounded-md border border-slate-800 px-3 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:bg-slate-900 hover:text-emerald-300"
+      className={className}
       title="Open a .ugs, .hlog, or .ulg file"
     >
       <FolderOpen size={14} />
-      Open
+      {label}
     </button>
   );
 }

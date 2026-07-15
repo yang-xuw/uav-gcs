@@ -13,11 +13,14 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Preserve existing session, parser, and store contracts when adding panels.
 - Do not edit `src/data/px4ParameterMetadata.generated.ts` manually.
 - Do not thin ULG samples. The Plot panel must receive all retained ULG data.
-- File sessions are read-only and are opened through the sidebar `Open` button,
-  not through Create Session.
-- The UI currently has one dark theme implemented directly with Tailwind
-  `slate`, `cyan`, `emerald`, `amber`, and `red` utility classes. There is no
-  theme-token abstraction yet.
+- File sessions are read-only and are opened from the Logs workspace, not
+  through Create Session.
+- Keep global resources (Live, Logs, Tools) separate from session-level views.
+- Workspace errors and active tabs are scoped by session; application errors
+  belong to the app shell.
+- Long-running task state must not depend on a panel remaining mounted. Keep
+  task progress and acknowledgements in the session store or Rust worker.
+- Dark and light themes share Tailwind semantic color mappings in `index.css`.
 
 ## Current Features
 
@@ -38,7 +41,14 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Automatic PX4 Flight Overview charts for newly opened ULG files.
 - PX4 bootloader firmware flashing.
 - Lazy panel loading with idle-time preload.
-- Application error/log overlay (`Ctrl+Alt+L`).
+- Live, Logs, and Tools resource workspaces with parser-capability-aware views.
+- Session-scoped view tabs and error reporting.
+- Session-scoped dynamic tabs and MAVLink parameter write acknowledgements.
+- Repeat TX prompts before navigation stops an active send run.
+- Two-step confirmation for ARM, DISARM, and RTL flight commands.
+- Embedded firmware and diagnostics panels under Tools; firmware progress stays
+  active while navigating between workspaces.
+- Application diagnostics are also available with `Ctrl+Alt+L`.
 
 ## Stack
 
@@ -90,11 +100,12 @@ src/
 ├── App.tsx                         # UAV GCS shell and global dialogs
 ├── index.css                       # Tailwind and uPlot/scrollbar overrides
 ├── components/
-│   ├── AppLogPanel.tsx
-│   ├── BootloaderDialog.tsx
+│   ├── AppLogPanel.tsx              # Embedded application diagnostics
+│   ├── BootloaderDialog.tsx         # Persistent embedded firmware panel
+│   ├── ToolsWorkspace.tsx          # Application-level utilities
+│   ├── WorkspaceSidebar.tsx        # Live/Logs/Tools rail and resource list
 │   └── session/
-│       ├── SessionSidebar.tsx      # Session list, Create, Flash, unified Open
-│       ├── OpenFileButton.tsx      # Opens .ugs/.hlog/.ulg
+│       ├── OpenFileButton.tsx      # Opens .ugs/.hlog/.ulg from Logs
 │       ├── SessionCreateDialog.tsx # Live transports and parser selection
 │       ├── SessionToolbar.tsx      # Connect state and peer selector
 │       ├── SessionWorkspace.tsx    # Base and dynamic tabs
@@ -163,7 +174,7 @@ src-tauri/src/
 - `raw`: I/O only.
 - `mavlink`: decoded data, numeric channels, flight tools, parameters, SD logs.
 - `line-csv`: newline-delimited `name: timestamp_ms, value...` records.
-- `hlog`: binary HLOG files.
+- `hlog`: HLOG format v2 files; legacy HLOG formats are intentionally unsupported.
 - `ulg`: PX4 ULog files with complete retained samples.
 
 File transport accepts only HLOG or ULG parsers and must be read-only.

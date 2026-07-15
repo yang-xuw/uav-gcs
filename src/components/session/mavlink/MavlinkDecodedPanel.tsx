@@ -235,7 +235,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
   const [snapshot, setSnapshot] = useState<Record<string, DecodedMessageGroup> | null>(null);
   const [statsSnapshot, setStatsSnapshot] = useState<MavlinkProtocolStats | null>(null);
   const [captureTimeMs, setCaptureTimeMs] = useState(0);
-  const [tick, setTick] = useState(0);
+  const [liveNow, setLiveNow] = useState(0);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const rawGroups = useMemo(
@@ -244,15 +244,6 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
   );
 
   useEffect(() => {
-    setQuery('');
-    setSelectedKey(null);
-    setPaused(false);
-    setSnapshot(null);
-    setStatsSnapshot(null);
-    setCaptureTimeMs(0);
-  }, [sessionId]);
-
-  useEffect(() => {
     if (paused) {
       if (tickRef.current) {
         clearInterval(tickRef.current);
@@ -261,7 +252,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
       return;
     }
 
-    tickRef.current = setInterval(() => setTick((t) => t + 1), RATE_DECAY_REFRESH_MS);
+    tickRef.current = setInterval(() => setLiveNow(Date.now()), RATE_DECAY_REFRESH_MS);
     return () => {
       if (tickRef.current) {
         clearInterval(tickRef.current);
@@ -270,25 +261,17 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
     };
   }, [paused]);
 
-  useEffect(() => {
-    if (paused) {
-      setSnapshot((current) => current ?? rawGroups);
-      setStatsSnapshot((current) => current ?? rawProtocolStats);
-      setCaptureTimeMs((current) => (current === 0 ? Date.now() : current));
-      return;
-    }
-
-    setSnapshot(null);
-    setStatsSnapshot(null);
-    setCaptureTimeMs(0);
-  }, [paused, rawGroups, rawProtocolStats]);
-
-  const liveNow = Date.now();
-  void tick;
+  const latestMessageTimeMs = useMemo(
+    () => Object.values(rawGroups).reduce(
+      (latest, group) => Math.max(latest, group.lastMessage.timestampMs),
+      0,
+    ),
+    [rawGroups],
+  );
 
   const groups = snapshot ?? rawGroups;
   const protocolStats = statsSnapshot ?? rawProtocolStats;
-  const effectiveNow = snapshot ? captureTimeMs : liveNow;
+  const effectiveNow = snapshot ? captureTimeMs : liveNow || latestMessageTimeMs;
 
   const sorted = useMemo(() => {
     return Object.values(groups).sort((a, b) => {
@@ -330,7 +313,20 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
     return buildFallbackSourcesFromGroups(groups);
   }, [protocolStats, selectedPeerId, groups]);
 
-  const handlePause = () => setPaused((value) => !value);
+  const handlePause = () => {
+    if (paused) {
+      setPaused(false);
+      setSnapshot(null);
+      setStatsSnapshot(null);
+      setCaptureTimeMs(0);
+      return;
+    }
+
+    setSnapshot(rawGroups);
+    setStatsSnapshot(rawProtocolStats);
+    setCaptureTimeMs(liveNow || latestMessageTimeMs);
+    setPaused(true);
+  };
 
   const handleClear = () => {
     clearDecodedGroups(sessionId, selectedPeerId);

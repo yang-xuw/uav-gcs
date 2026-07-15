@@ -47,23 +47,6 @@ export default function SessionLogPanel({ sessionId }: Props) {
     [allLogs, selectedPeerId],
   );
 
-  // Reset on session change.
-  useEffect(() => {
-    setPaused(false);
-    setAutoScroll(true);
-    setSnapshot(null);
-  }, [sessionId]);
-
-  // Pause: capture snapshot. Resume: discard.
-  useEffect(() => {
-    if (paused && snapshot === null) {
-      setSnapshot(logs);
-    }
-    if (!paused && snapshot !== null) {
-      setSnapshot(null);
-    }
-  }, [paused, logs.length]);
-
   // Auto-scroll.
   useEffect(() => {
     if (!autoScroll || paused) return;
@@ -75,7 +58,15 @@ export default function SessionLogPanel({ sessionId }: Props) {
   const rendered = snapshot ?? logs;
   const isLive = status === 'connected' || status === 'ready';
 
-  const handlePause = () => setPaused((v) => !v);
+  const handlePause = () => {
+    if (paused) {
+      setPaused(false);
+      setSnapshot(null);
+    } else {
+      setSnapshot(logs);
+      setPaused(true);
+    }
+  };
 
   const handleClear = () => {
     clearLogs(sessionId, selectedPeerId);

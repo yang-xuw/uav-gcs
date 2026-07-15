@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
 import { sendSessionText, sendSessionHex } from '../../services/SessionBridge';
 
@@ -24,16 +24,6 @@ export default function SendPanel({ sessionId }: Props) {
   const [lineEnding, setLineEnding] = useState<'none' | 'lf' | 'crlf'>('none');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Reset local state when session changes.
-  useEffect(() => {
-    setMode('text');
-    setTextDraft('');
-    setHexDraft('');
-    setLineEnding('none');
-    setSending(false);
-    setError(null);
-  }, [sessionId]);
 
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';

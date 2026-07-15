@@ -24,6 +24,7 @@ interface Props {
 export default function SendComposer({ sessionId }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const config = useSessionStore((s) => s.sessionsById[sessionId] ?? null);
+  const setRepeatSendActive = useSessionStore((s) => s.setRepeatSendActive);
 
   const [mode, setMode] = useState<'text' | 'hex'>('text');
   const [textDraft, setTextDraft] = useState('');
@@ -55,12 +56,14 @@ export default function SendComposer({ sessionId }: Props) {
       if (event.status === 'complete' || event.status === 'stopped') {
         sendingRef.current = false;
         setSending(false);
+        setRepeatSendActive(sessionId, false);
         return;
       }
 
       if (event.status === 'error') {
         sendingRef.current = false;
         setSending(false);
+        setRepeatSendActive(sessionId, false);
         setError(event.message ?? 'Repeat send failed');
       }
     }).then((cleanup) => {
@@ -72,7 +75,7 @@ export default function SendComposer({ sessionId }: Props) {
       disposed = true;
       unsubscribe?.();
     };
-  }, [sessionId]);
+  }, [sessionId, setRepeatSendActive]);
 
   useEffect(() => {
     return () => {
@@ -82,8 +85,9 @@ export default function SendComposer({ sessionId }: Props) {
         sendingRef.current = false;
         void stopSessionRepeatSend(sessionId, runId).catch(() => {});
       }
+      setRepeatSendActive(sessionId, false);
     };
-  }, [sessionId]);
+  }, [sessionId, setRepeatSendActive]);
 
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
@@ -163,6 +167,7 @@ export default function SendComposer({ sessionId }: Props) {
 
     sendingRef.current = true;
     setSending(true);
+    setRepeatSendActive(sessionId, true);
     try {
       await startSessionRepeatSend(
         sessionId,
@@ -175,6 +180,7 @@ export default function SendComposer({ sessionId }: Props) {
       if (runIdRef.current === runId) {
         sendingRef.current = false;
         setSending(false);
+        setRepeatSendActive(sessionId, false);
         setError(e instanceof Error ? e.message : String(e));
       }
     }
@@ -185,6 +191,7 @@ export default function SendComposer({ sessionId }: Props) {
     runIdRef.current += 1;
     sendingRef.current = false;
     setSending(false);
+    setRepeatSendActive(sessionId, false);
     void stopSessionRepeatSend(sessionId, runId).catch((e) => {
       setError(e instanceof Error ? e.message : String(e));
     });

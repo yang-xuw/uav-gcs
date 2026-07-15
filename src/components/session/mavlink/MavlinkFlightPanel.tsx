@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { Battery, FileClock, Power, ShieldAlert, Signal, SlidersHorizontal } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet';
 import { useSessionStore } from '../../../store/useSessionStore';
@@ -21,6 +21,7 @@ interface Props {
 
 function SyncMapView({ center }: { center: [number, number] }) {
   const map = useMap();
+  const [latitude, longitude] = center;
 
   useEffect(() => {
     const timer = setTimeout(() => map.invalidateSize(), 100);
@@ -33,8 +34,8 @@ function SyncMapView({ center }: { center: [number, number] }) {
   }, [map]);
 
   useEffect(() => {
-    map.setView(center, map.getZoom(), { animate: false });
-  }, [map, center[0], center[1]]);
+    map.setView([latitude, longitude], map.getZoom(), { animate: false });
+  }, [latitude, longitude, map]);
 
   return null;
 }
@@ -94,9 +95,9 @@ function FlightHud({ roll, pitch, alt }: { roll: number; pitch: number; alt: num
 
 export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
-  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+  const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
   const flight = useMavlinkFlightState(sessionId);
-  const prevSessionIdRef = useRef(sessionId);
+  const [pendingCommandId, setPendingCommandId] = useState<string | null>(null);
 
   const isLive = status === 'connected' || status === 'ready';
   const center: [number, number] = [
@@ -105,21 +106,32 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
   ];
 
   useEffect(() => {
-    if (prevSessionIdRef.current !== sessionId) {
-      setWorkspaceError(null);
-      prevSessionIdRef.current = sessionId;
-    }
-  }, [sessionId, setWorkspaceError]);
+    if (!pendingCommandId) return undefined;
+    const timeoutId = window.setTimeout(() => setPendingCommandId(null), 4000);
+    return () => window.clearTimeout(timeoutId);
+  }, [pendingCommandId]);
 
   const handleCommand = async (commandId: string) => {
-    setWorkspaceError(null);
+    setPendingCommandId(null);
+    setSessionWorkspaceError(sessionId, null);
     try {
       await sendSessionProtocolCommand({ sessionId, commandId });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setWorkspaceError(`Protocol command failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Protocol command failed: ${msg}`);
     }
   };
+
+  const requestCommand = (commandId: string) => {
+    if (pendingCommandId === commandId) {
+      void handleCommand(commandId);
+      return;
+    }
+    setPendingCommandId(commandId);
+  };
+
+  const armCommandId = flight.armed ? 'mavlink.disarm' : 'mavlink.arm';
+  const armCommandLabel = flight.armed ? 'DISARM' : 'ARM';
 
   return (
     <div className="h-full overflow-y-auto [&::-webkit-scrollbar]:hidden">
@@ -133,26 +145,37 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
             <h3 className="text-slate-400 font-semibold mb-3 text-xs tracking-wider">COMMAND</h3>
             <div className="flex flex-col gap-2">
               <button
-                onClick={() => handleCommand(flight.armed ? 'mavlink.disarm' : 'mavlink.arm')}
+                onClick={() => requestCommand(armCommandId)}
                 disabled={!isLive}
                 className={`py-3 rounded flex items-center justify-center gap-2 transition-all font-bold tracking-widest text-sm ${
-                  flight.armed
+                  pendingCommandId === armCommandId
+                    ? 'bg-amber-600 text-slate-950 hover:bg-amber-500'
+                    : flight.armed
                     ? 'bg-red-600 hover:bg-red-500 text-slate-50 disabled:bg-slate-700 disabled:text-slate-500'
                     : 'bg-slate-700 hover:bg-slate-600 text-slate-300 disabled:bg-slate-700 disabled:text-slate-500'
                 }`}
               >
                 <Power size={16} />
-                {flight.armed ? 'DISARM' : 'ARM'}
+                {pendingCommandId === armCommandId ? `CONFIRM ${armCommandLabel}` : armCommandLabel}
               </button>
               <button
-                onClick={() => handleCommand('mavlink.rtl')}
+                onClick={() => requestCommand('mavlink.rtl')}
                 disabled={!isLive}
-                className="bg-slate-700 hover:bg-slate-600 py-3 rounded flex items-center justify-center gap-2 font-bold text-slate-300 text-sm disabled:bg-slate-700 disabled:text-slate-500"
+                className={`py-3 rounded flex items-center justify-center gap-2 font-bold text-sm transition-colors disabled:bg-slate-700 disabled:text-slate-500 ${
+                  pendingCommandId === 'mavlink.rtl'
+                    ? 'bg-amber-600 text-slate-950 hover:bg-amber-500'
+                    : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                }`}
               >
                 <ShieldAlert size={16} />
-                RTL
+                {pendingCommandId === 'mavlink.rtl' ? 'CONFIRM RTL' : 'RTL'}
               </button>
             </div>
+            {pendingCommandId && (
+              <div className="mt-2 text-center text-[10px] text-amber-300">
+                Click the highlighted command again within 4 seconds.
+              </div>
+            )}
             <div className="mt-3 pt-2 border-t border-slate-700">
               <div className="text-[9px] text-slate-500 mb-0.5">FLIGHT MODE</div>
               <div className="text-lg font-mono font-bold text-cyan-400">{flight.flightMode}</div>

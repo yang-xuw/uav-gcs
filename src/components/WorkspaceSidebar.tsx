@@ -1,0 +1,347 @@
+import {
+  Activity,
+  FileArchive,
+  FileChartColumn,
+  FolderClock,
+  Pencil,
+  Plus,
+  Radio,
+  ScrollText,
+  Upload,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { useState } from 'react';
+import {
+  disconnectSession,
+  removeSession,
+  type SessionConfig,
+} from '../services/SessionBridge';
+import { isSessionArchiveConfig } from '../services/SessionArchive';
+import { useSessionStore } from '../store/useSessionStore';
+import type { ToolView } from './ToolsWorkspace';
+import OpenFileButton from './session/OpenFileButton';
+
+export type WorkspaceSection = 'live' | 'logs' | 'tools';
+
+interface Props {
+  section: WorkspaceSection;
+  onSelectSection: (section: WorkspaceSection) => void;
+  onCreate: () => void;
+  onEdit: (sessionId: string) => void;
+  activeTool: ToolView;
+  firmwareFlashing: boolean;
+  onSelectTool: (tool: Exclude<ToolView, 'overview'>) => void;
+}
+
+const SECTIONS: Array<{
+  id: WorkspaceSection;
+  label: string;
+  icon: typeof Radio;
+}> = [
+  { id: 'live', label: 'Live', icon: Radio },
+  { id: 'logs', label: 'Logs', icon: FolderClock },
+  { id: 'tools', label: 'Tools', icon: Wrench },
+];
+
+function sessionBelongsToSection(session: SessionConfig, section: WorkspaceSection): boolean {
+  if (section === 'tools') return false;
+  const isDocument = session.transport.kind === 'file';
+  return section === 'logs' ? isDocument : !isDocument;
+}
+
+function statusColor(status: string | undefined): string {
+  if (!status || status === 'idle') return 'bg-slate-600';
+  if (status === 'connecting' || status === 'loading') return 'bg-amber-400';
+  if (status === 'connected' || status === 'ready') return 'bg-emerald-400';
+  if (status === 'disconnecting') return 'bg-amber-600';
+  return 'bg-red-500';
+}
+
+function resourceMeta(session: SessionConfig): string {
+  if (isSessionArchiveConfig(session)) return 'Session archive';
+  switch (session.transport.kind) {
+    case 'serial':
+      return `${session.transport.port} · ${session.parser.id}`;
+    case 'tcp-client':
+      return `${session.transport.host}:${session.transport.port} · ${session.parser.id}`;
+    case 'tcp-server':
+      return `Server :${session.transport.port} · ${session.parser.id}`;
+    case 'udp':
+      return `UDP :${session.transport.localPort} · ${session.parser.id}`;
+    case 'file':
+      return `${session.parser.id.toUpperCase()} document`;
+  }
+}
+
+function SectionRail({
+  section,
+  onSelectSection,
+  firmwareFlashing,
+}: Pick<Props, 'section' | 'onSelectSection' | 'firmwareFlashing'>) {
+  return (
+    <nav className="flex w-[72px] shrink-0 flex-col items-center gap-1 border-r border-slate-800 bg-slate-950 px-2 py-3">
+      {SECTIONS.map((item) => {
+        const Icon = item.icon;
+        const selected = section === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelectSection(item.id)}
+            aria-current={selected ? 'page' : undefined}
+            className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${
+              selected
+                ? 'bg-slate-800 text-emerald-300'
+                : 'text-slate-500 hover:bg-slate-900 hover:text-slate-300'
+            }`}
+          >
+            <Icon size={18} />
+            {item.label}
+            {item.id === 'tools' && firmwareFlashing && (
+              <span
+                className="absolute right-2 top-2 h-2 w-2 animate-pulse rounded-full bg-amber-400"
+                title="Firmware flashing in progress"
+              />
+            )}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+export default function WorkspaceSidebar({
+  section,
+  onSelectSection,
+  onCreate,
+  onEdit,
+  activeTool,
+  firmwareFlashing,
+  onSelectTool,
+}: Props) {
+  const sessionsById = useSessionStore((state) => state.sessionsById);
+  const sessionOrder = useSessionStore((state) => state.sessionOrder);
+  const activeSessionId = useSessionStore((state) => state.activeSessionId);
+  const sessionStatusById = useSessionStore((state) => state.sessionStatusById);
+  const repeatSendActiveBySession = useSessionStore(
+    (state) => state.repeatSendActiveBySession,
+  );
+  const setActiveSession = useSessionStore((state) => state.setActiveSession);
+  const removeSessionDef = useSessionStore((state) => state.removeSessionDef);
+  const [error, setError] = useState<string | null>(null);
+
+  const resources = sessionOrder
+    .map((id) => sessionsById[id])
+    .filter((session): session is SessionConfig => (
+      Boolean(session) && sessionBelongsToSection(session, section)
+    ));
+
+  const handleRemove = async (session: SessionConfig) => {
+    if (
+      useSessionStore.getState().repeatSendActiveBySession[session.id]
+      && !window.confirm(`A repeat send is running in ${session.name}. Stop it and remove the connection?`)
+    ) {
+      return;
+    }
+
+    setError(null);
+    const isArchive = isSessionArchiveConfig(session);
+    const status = sessionStatusById[session.id];
+    const isBusy = status && status !== 'idle' && status !== 'error';
+    try {
+      if (!isArchive && isBusy) {
+        await disconnectSession(session.id);
+      }
+      if (!isArchive) {
+        await removeSession(session.id);
+      }
+      removeSessionDef(session.id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
+  const selectResource = (sessionId: string) => {
+    if (
+      activeSessionId
+      && activeSessionId !== sessionId
+      && useSessionStore.getState().repeatSendActiveBySession[activeSessionId]
+      && !window.confirm(
+        'A repeat send is running in Console. Switch sessions and stop sending?',
+      )
+    ) {
+      return;
+    }
+    setActiveSession(sessionId);
+  };
+
+  return (
+    <aside className="flex h-full shrink-0 border-r border-slate-800 bg-slate-950">
+      <SectionRail
+        section={section}
+        onSelectSection={onSelectSection}
+        firmwareFlashing={firmwareFlashing}
+      />
+
+      <div className="flex w-64 flex-col bg-slate-900/70">
+        {section !== 'tools' && (
+          <div className="border-b border-slate-800 p-3">
+            {section === 'live' ? (
+              <button
+                type="button"
+                onClick={onCreate}
+                className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 text-[13px] font-medium text-slate-300 transition-colors hover:border-emerald-700 hover:bg-slate-800 hover:text-emerald-300"
+                title="New connection"
+              >
+                <Plus size={15} className="text-emerald-400" />
+                New Connection
+              </button>
+            ) : (
+              <OpenFileButton
+                label="Open Log or Archive"
+                className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 text-[13px] font-medium text-slate-300 transition-colors hover:border-emerald-700 hover:bg-slate-800 hover:text-emerald-300"
+              />
+            )}
+          </div>
+        )}
+
+        {error && (
+          <div className="m-3 flex items-start justify-between gap-2 rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-[11px] text-red-300">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        {section === 'tools' ? (
+          <div className="flex flex-col gap-2 p-3">
+            <button
+              type="button"
+              onClick={() => onSelectTool('firmware')}
+              aria-current={activeTool === 'firmware' ? 'page' : undefined}
+              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${
+                activeTool === 'firmware'
+                  ? 'border-amber-800 bg-amber-950/20 text-amber-100'
+                  : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-amber-800 hover:bg-amber-950/20'
+              }`}
+            >
+              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-950/40 text-amber-300">
+                <Upload size={17} />
+              </span>
+              <span>
+                <span className="block text-sm font-medium">Firmware Flash</span>
+                <span className={`mt-0.5 block text-[11px] ${firmwareFlashing ? 'text-amber-400' : 'text-slate-500'}`}>
+                  {firmwareFlashing ? 'Flashing in progress…' : 'PX4 bootloader utility'}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectTool('diagnostics')}
+              aria-current={activeTool === 'diagnostics' ? 'page' : undefined}
+              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${
+                activeTool === 'diagnostics'
+                  ? 'border-cyan-800 bg-cyan-950/20 text-cyan-100'
+                  : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-cyan-800 hover:bg-cyan-950/20'
+              }`}
+            >
+              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-950/40 text-cyan-300">
+                <ScrollText size={17} />
+              </span>
+              <span>
+                <span className="block text-sm font-medium">App Diagnostics</span>
+                <span className="mt-0.5 block text-[11px] text-slate-500">Errors and runtime logs</span>
+              </span>
+            </button>
+          </div>
+        ) : (
+          <div className="plot-scrollbar min-h-0 flex-1 overflow-y-auto">
+            {resources.length === 0 ? (
+              <div className="px-4 py-8 text-center">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-slate-600">
+                  {section === 'live' ? <Activity size={18} /> : <FileChartColumn size={18} />}
+                </div>
+                <div className="mt-3 text-xs font-medium text-slate-400">
+                  {section === 'live' ? 'No live connections' : 'No open documents'}
+                </div>
+                <div className="mt-1 text-[11px] leading-5 text-slate-600">
+                  {section === 'live'
+                    ? 'Create a connection to a vehicle or simulator.'
+                    : 'Open a flight log or saved session archive.'}
+                </div>
+              </div>
+            ) : (
+              resources.map((session) => {
+                const selected = activeSessionId === session.id;
+                const status = sessionStatusById[session.id];
+                const isFile = session.transport.kind === 'file';
+                const isArchive = isSessionArchiveConfig(session);
+                const repeatSendActive = Boolean(
+                  repeatSendActiveBySession[session.id],
+                );
+                return (
+                  <div
+                    key={session.id}
+                    className={`group relative border-b border-slate-800/70 transition-colors ${
+                      selected ? 'bg-slate-800/90' : 'hover:bg-slate-900'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => selectResource(session.id)}
+                      className={`flex w-full items-start gap-3 border-l-2 px-3 py-3 pr-16 text-left ${
+                        selected ? 'border-l-emerald-400' : 'border-l-transparent'
+                      }`}
+                    >
+                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusColor(status)}`} />
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-1.5">
+                          {isArchive && <FileArchive size={12} className="shrink-0 text-cyan-500" />}
+                          <span className="block truncate text-sm font-medium text-slate-200">
+                            {session.name}
+                          </span>
+                        </span>
+                        <span className={`mt-1 block truncate text-[11px] ${
+                          repeatSendActive ? 'text-amber-400' : 'text-slate-500'
+                        }`}>
+                          {repeatSendActive ? 'Repeat send active…' : resourceMeta(session)}
+                        </span>
+                      </span>
+                    </button>
+
+                    <div className="absolute right-2 top-2.5 flex items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100">
+                      {!isFile && (
+                        <button
+                          type="button"
+                          onClick={() => onEdit(session.id)}
+                          disabled={Boolean(status && !['idle', 'error'].includes(status))}
+                          className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-700 hover:text-emerald-300 disabled:pointer-events-none disabled:opacity-30"
+                          title="Edit connection"
+                          aria-label={`Edit ${session.name}`}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleRemove(session)}
+                        className="flex h-7 w-7 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-red-950/50 hover:text-red-300"
+                        title={isFile ? 'Close document' : 'Remove connection'}
+                        aria-label={isFile ? `Close ${session.name}` : `Remove ${session.name}`}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

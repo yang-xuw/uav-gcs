@@ -82,32 +82,65 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
 
-  const [name, setName] = useState('');
-  const [transportKind, setTransportKind] = useState<LiveTransportKind>('serial');
-  const [serialPort, setSerialPort] = useState('');
-  const [serialBaud, setSerialBaud] = useState('115200');
+  const orderedSessions = sessionOrder
+    .map((id) => sessionsById[id])
+    .filter(Boolean) as SessionConfig[];
+  const defaultSessionName = buildDefaultSessionName(orderedSessions);
+  const editConfig = editSessionId ? sessionsById[editSessionId] : undefined;
+  const initialTransport = editConfig?.transport.kind === 'file'
+    ? undefined
+    : editConfig?.transport;
+
+  const [name, setName] = useState(editConfig?.name ?? defaultSessionName);
+  const [transportKind, setTransportKind] = useState<LiveTransportKind>(
+    initialTransport?.kind ?? 'serial',
+  );
+  const [serialPort, setSerialPort] = useState(
+    initialTransport?.kind === 'serial' ? initialTransport.port : '',
+  );
+  const [serialBaud, setSerialBaud] = useState(
+    initialTransport?.kind === 'serial' ? String(initialTransport.baudRate) : '115200',
+  );
   const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
   const [serialPortsLoading, setSerialPortsLoading] = useState(false);
   const [serialPortMenuOpen, setSerialPortMenuOpen] = useState(false);
-  const [tcpHost, setTcpHost] = useState('127.0.0.1');
-  const [tcpPort, setTcpPort] = useState('8080');
-  const [tcpServerHost, setTcpServerHost] = useState('0.0.0.0');
-  const [tcpServerPort, setTcpServerPort] = useState('8080');
-  const [udpLocalHost, setUdpLocalHost] = useState('0.0.0.0');
-  const [udpLocalPort, setUdpLocalPort] = useState('14550');
-  const [udpRemoteHost, setUdpRemoteHost] = useState('');
-  const [udpRemotePort, setUdpRemotePort] = useState('');
-  const [parserId, setParserId] = useState('mavlink');
-  const [error, setError] = useState<string | null>(null);
+  const [tcpHost, setTcpHost] = useState(
+    initialTransport?.kind === 'tcp-client' ? initialTransport.host : '127.0.0.1',
+  );
+  const [tcpPort, setTcpPort] = useState(
+    initialTransport?.kind === 'tcp-client' ? String(initialTransport.port) : '8080',
+  );
+  const [tcpServerHost, setTcpServerHost] = useState(
+    initialTransport?.kind === 'tcp-server' ? initialTransport.host : '0.0.0.0',
+  );
+  const [tcpServerPort, setTcpServerPort] = useState(
+    initialTransport?.kind === 'tcp-server' ? String(initialTransport.port) : '8080',
+  );
+  const [udpLocalHost, setUdpLocalHost] = useState(
+    initialTransport?.kind === 'udp' ? initialTransport.localHost : '0.0.0.0',
+  );
+  const [udpLocalPort, setUdpLocalPort] = useState(
+    initialTransport?.kind === 'udp' ? String(initialTransport.localPort) : '14550',
+  );
+  const [udpRemoteHost, setUdpRemoteHost] = useState(
+    initialTransport?.kind === 'udp' ? initialTransport.remoteHost ?? '' : '',
+  );
+  const [udpRemotePort, setUdpRemotePort] = useState(
+    initialTransport?.kind === 'udp' && initialTransport.remotePort != null
+      ? String(initialTransport.remotePort)
+      : '',
+  );
+  const [parserId, setParserId] = useState(editConfig?.parser.id ?? 'mavlink');
+  const [error, setError] = useState<string | null>(
+    editConfig?.transport.kind === 'file'
+      ? 'File sessions are opened from the sidebar and cannot be edited.'
+      : null,
+  );
   const [saving, setSaving] = useState(false);
   const [baudMenuOpen, setBaudMenuOpen] = useState(false);
 
   const isEdit = !!editSessionId;
   const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog' && p.id !== 'ulg');
-  const orderedSessions = sessionOrder
-    .map((id) => sessionsById[id])
-    .filter(Boolean) as SessionConfig[];
-  const defaultSessionName = buildDefaultSessionName(orderedSessions);
   const serialMenuRef = useRef<HTMLDivElement | null>(null);
   const baudMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -131,67 +164,12 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   }, []);
 
   useEffect(() => {
-    if (!open) return;
-
-    if (!editSessionId) {
-      setName(defaultSessionName);
-      setTransportKind('serial');
-      setSerialPort('');
-      setSerialBaud('115200');
-      setSerialPorts([]);
-      setTcpHost('127.0.0.1');
-      setTcpPort('8080');
-      setTcpServerHost('0.0.0.0');
-      setTcpServerPort('8080');
-      setUdpLocalHost('0.0.0.0');
-      setUdpLocalPort('14550');
-      setUdpRemoteHost('');
-      setUdpRemotePort('');
-      setParserId('mavlink');
-      setError(null);
-      setSerialPortMenuOpen(false);
-      setBaudMenuOpen(false);
-      return;
-    }
-
-    const cfg = sessionsById[editSessionId];
-    if (!cfg) return;
-    if (cfg.transport.kind === 'file') {
-      setError('File sessions are opened from the sidebar and cannot be edited.');
-      return;
-    }
-
-    setName(cfg.name);
-    setTransportKind(cfg.transport.kind);
-    setSerialPortMenuOpen(false);
-    setBaudMenuOpen(false);
-
-    if (cfg.transport.kind === 'serial') {
-      setSerialPort(cfg.transport.port);
-      setSerialBaud(String(cfg.transport.baudRate));
-    } else if (cfg.transport.kind === 'tcp-client') {
-      setTcpHost(cfg.transport.host);
-      setTcpPort(String(cfg.transport.port));
-    } else if (cfg.transport.kind === 'tcp-server') {
-      setTcpServerHost(cfg.transport.host);
-      setTcpServerPort(String(cfg.transport.port));
-    } else if (cfg.transport.kind === 'udp') {
-      setUdpLocalHost(cfg.transport.localHost);
-      setUdpLocalPort(String(cfg.transport.localPort));
-      setUdpRemoteHost(cfg.transport.remoteHost ?? '');
-      setUdpRemotePort(cfg.transport.remotePort == null ? '' : String(cfg.transport.remotePort));
-    }
-
-    setParserId(cfg.parser.id);
-    setError(null);
-  }, [open, editSessionId, sessionsById, sessionOrder, defaultSessionName]);
-
-  useEffect(() => {
     if (!open || transportKind !== 'serial') {
       return;
     }
 
-    void refreshSerialPorts();
+    const timer = window.setTimeout(() => void refreshSerialPorts(), 0);
+    return () => window.clearTimeout(timer);
   }, [open, transportKind, refreshSerialPorts]);
 
   useEffect(() => {
@@ -257,6 +235,19 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
   const handleSubmit = async () => {
     if (!name.trim()) return;
+
+    const sessionState = useSessionStore.getState();
+    const currentSessionId = sessionState.activeSessionId;
+    if (
+      !isEdit
+      && currentSessionId
+      && sessionState.repeatSendActiveBySession[currentSessionId]
+      && !window.confirm(
+        'A repeat send is running in Console. Create this session and stop sending?',
+      )
+    ) {
+      return;
+    }
 
     const transport = buildTransport();
     if (!transport) return;

@@ -51,7 +51,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const addSession = useSessionStore((s) => s.addSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
-  const setWorkspaceError = useSessionStore((s) => s.setWorkspaceError);
+  const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
   const catalog = useMemo(
     () => filterRemoteLogCatalogByPeer(unfilteredCatalog, selectedPeerId),
     [unfilteredCatalog, selectedPeerId],
@@ -69,37 +69,37 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const canStartDownload = isLive && !isListing && !hasActiveDownload;
 
   const handleRefresh = async () => {
-    setWorkspaceError(null);
+    setSessionWorkspaceError(sessionId, null);
     try {
       await refreshMavlinkRemoteLogs(sessionId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setWorkspaceError(`Catalog refresh failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Catalog refresh failed: ${msg}`);
     }
   };
 
   const handleDownload = async (logId: number) => {
-    setWorkspaceError(null);
+    setSessionWorkspaceError(sessionId, null);
     try {
       await downloadMavlinkRemoteLog(sessionId, logId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setWorkspaceError(`Download failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Download failed: ${msg}`);
     }
   };
 
   const handleCancel = async () => {
-    setWorkspaceError(null);
+    setSessionWorkspaceError(sessionId, null);
     try {
       await cancelMavlinkRemoteLogDownload(sessionId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setWorkspaceError(`Cancel failed: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Cancel failed: ${msg}`);
     }
   };
 
   const handleOpenDownloaded = async (logId: number, localPath: string) => {
-    setWorkspaceError(null);
+    setSessionWorkspaceError(sessionId, null);
     const id = crypto.randomUUID();
     const name = localPath.split(/[/\\]/).pop() ?? `LOG${String(logId).padStart(5, '0')}.hlog`;
     const parserId = parserIdForDownloadedLog(localPath);
@@ -119,7 +119,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Failed to open downloaded log:', e);
-      setWorkspaceError(`Failed to open downloaded log: ${msg}`);
+      setSessionWorkspaceError(sessionId, `Failed to open downloaded log: ${msg}`);
     }
   };
 
