@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { ScrollText, Trash2 } from 'lucide-react';
 import { useAppLogStore } from '../store/useAppLogStore';
+import Button from './ui/Button';
+import PageHeader from './ui/PageHeader';
 
 function formatTimestamp(timestampMs: number): string {
   const date = new Date(timestampMs);
@@ -36,32 +38,26 @@ export default function AppLogPanel() {
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
-      <header className="flex shrink-0 items-center justify-between border-b border-slate-800 px-6 py-5">
-        <div className="flex items-center gap-4">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-950/50 text-cyan-300">
-            <ScrollText size={19} />
-          </span>
-          <div>
-            <h1 className="text-lg font-semibold text-slate-100">App Diagnostics</h1>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Frontend, backend, transport, and session events from this run.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
+      <PageHeader
+        icon={ScrollText}
+        title="App Diagnostics"
+        description="Frontend, backend, transport, and session events from this run."
+        tone="cyan"
+        actions={(
+          <>
           <span className="text-xs tabular-nums text-slate-500">{entries.length} entries</span>
-          <button
-            type="button"
+          <Button
+            size="sm"
             onClick={clear}
             disabled={entries.length === 0}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-xs text-slate-400 transition-colors hover:border-red-800 hover:bg-red-950/20 hover:text-red-300 disabled:pointer-events-none disabled:opacity-40"
+            icon={<Trash2 size={13} />}
+            className="hover:border-red-800 hover:bg-red-950/20 hover:text-red-300"
           >
-            <Trash2 size={13} />
             Clear
-          </button>
-        </div>
-      </header>
+          </Button>
+          </>
+        )}
+      />
 
       <div className="grid shrink-0 grid-cols-[96px_64px_120px_minmax(0,1fr)] gap-3 border-b border-slate-800 bg-slate-900/70 px-6 py-2 text-[10px] font-medium uppercase tracking-wide text-slate-600">
         <span>Time</span>

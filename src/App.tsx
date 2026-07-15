@@ -1,26 +1,60 @@
 import { useEffect, useState } from 'react';
 import AppTitleBar from './components/AppTitleBar';
+import SettingsDialog from './components/SettingsDialog';
 import ToolsWorkspace, { type ToolView } from './components/ToolsWorkspace';
 import WorkspaceSidebar, { type WorkspaceSection } from './components/WorkspaceSidebar';
 import SessionCreateDialog from './components/session/SessionCreateDialog';
 import SessionWorkspace from './components/session/SessionWorkspace';
-import { applyTheme, getStoredTheme, type AppTheme } from './services/theme';
+import { applyVisualPreferences } from './services/appPreferences';
 import { useAppLogCapture } from './services/useAppLogCapture';
 import { useSessionEvents } from './services/useSessionEvents';
+import { useAppLogStore } from './store/useAppLogStore';
+import { useAppPreferencesStore } from './store/useAppPreferencesStore';
 import { useSessionStore } from './store/useSessionStore';
+
+interface LastWorkspace {
+  section: WorkspaceSection;
+  activeTool: ToolView;
+}
+
+const LAST_WORKSPACE_STORAGE_KEY = 'uav-gcs-last-workspace';
+
+function loadLastWorkspace(): LastWorkspace {
+  try {
+    const raw = window.localStorage.getItem(LAST_WORKSPACE_STORAGE_KEY);
+    if (!raw) return { section: 'live', activeTool: 'overview' };
+    const parsed = JSON.parse(raw) as Partial<LastWorkspace>;
+    const section = parsed.section === 'logs' || parsed.section === 'tools'
+      ? parsed.section
+      : 'live';
+    const activeTool = parsed.activeTool === 'firmware' || parsed.activeTool === 'diagnostics'
+      ? parsed.activeTool
+      : 'overview';
+    return { section, activeTool };
+  } catch {
+    return { section: 'live', activeTool: 'overview' };
+  }
+}
 
 export default function App() {
   return <GroundStationApp />;
 }
 
 function GroundStationApp() {
+  const initialWorkspace = useState(() => (
+    useAppPreferencesStore.getState().preferences.restoreWorkspace
+      ? loadLastWorkspace()
+      : { section: 'live' as const, activeTool: 'overview' as const }
+  ))[0];
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [editSessionId, setEditSessionId] = useState<string | undefined>(undefined);
-  const [theme, setTheme] = useState<AppTheme>(getStoredTheme);
-  const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('live');
-  const [activeTool, setActiveTool] = useState<ToolView>('overview');
-  const [firmwareOpened, setFirmwareOpened] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>(initialWorkspace.section);
+  const [activeTool, setActiveTool] = useState<ToolView>(initialWorkspace.activeTool);
+  const [firmwareOpened, setFirmwareOpened] = useState(initialWorkspace.activeTool === 'firmware');
   const [firmwareFlashing, setFirmwareFlashing] = useState(false);
+  const preferences = useAppPreferencesStore((state) => state.preferences);
+  const updatePreferences = useAppPreferencesStore((state) => state.updatePreferences);
   const sessionsById = useSessionStore((state) => state.sessionsById);
   const sessionOrder = useSessionStore((state) => state.sessionOrder);
   const activeSessionId = useSessionStore((state) => state.activeSessionId);
@@ -30,6 +64,29 @@ function GroundStationApp() {
 
   useSessionEvents();
   useAppLogCapture();
+
+  useEffect(() => {
+    const applyCurrentVisualPreferences = () => {
+      applyVisualPreferences(useAppPreferencesStore.getState().preferences);
+    };
+    applyCurrentVisualPreferences();
+
+    if (preferences.theme !== 'system') return undefined;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    media.addEventListener('change', applyCurrentVisualPreferences);
+    return () => media.removeEventListener('change', applyCurrentVisualPreferences);
+  }, [preferences.density, preferences.theme]);
+
+  useEffect(() => {
+    useAppLogStore.getState().trimToLimit(preferences.appLogLimit);
+  }, [preferences.appLogLimit]);
+
+  useEffect(() => {
+    window.localStorage.setItem(
+      LAST_WORKSPACE_STORAGE_KEY,
+      JSON.stringify({ section: workspaceSection, activeTool }),
+    );
+  }, [activeTool, workspaceSection]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -63,12 +120,6 @@ function GroundStationApp() {
       ? activeResourceSection
       : workspaceSection;
 
-  const toggleTheme = () => {
-    const nextTheme = theme === 'dark' ? 'light' : 'dark';
-    applyTheme(nextTheme);
-    setTheme(nextTheme);
-  };
-
   const openCreateDialog = () => {
     setEditSessionId(undefined);
     setShowCreateDialog(true);
@@ -89,6 +140,9 @@ function GroundStationApp() {
 
     setWorkspaceSection(nextSection);
     if (nextSection === 'tools') {
+      if (preferences.sidebarCollapsed) {
+        updatePreferences({ sidebarCollapsed: false });
+      }
       setActiveTool(firmwareFlashing ? 'firmware' : 'overview');
       return;
     }
@@ -114,8 +168,6 @@ function GroundStationApp() {
   return (
     <div className="fixed inset-0 flex flex-col bg-slate-900 text-slate-50 overflow-hidden">
       <AppTitleBar
-        theme={theme}
-        onToggleTheme={toggleTheme}
         closeWarning={firmwareFlashing
           ? 'Firmware flashing is still in progress. Closing the application will interrupt it.'
           : undefined}
@@ -133,6 +185,11 @@ function GroundStationApp() {
           activeTool={activeTool}
           firmwareFlashing={firmwareFlashing}
           onSelectTool={selectTool}
+          sidebarCollapsed={preferences.sidebarCollapsed}
+          onToggleSidebar={() => updatePreferences({
+            sidebarCollapsed: !preferences.sidebarCollapsed,
+          })}
+          onOpenSettings={() => setShowSettings(true)}
         />
 
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-950">
@@ -183,6 +240,8 @@ function GroundStationApp() {
           editSessionId={editSessionId}
         />
       ) : null}
+
+      <SettingsDialog open={showSettings} onClose={() => setShowSettings(false)} />
 
     </div>
   );

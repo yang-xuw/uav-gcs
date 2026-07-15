@@ -4,9 +4,12 @@ import {
   FileChartColumn,
   FolderClock,
   Pencil,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Radio,
   ScrollText,
+  Settings,
   Upload,
   Wrench,
   X,
@@ -32,6 +35,9 @@ interface Props {
   activeTool: ToolView;
   firmwareFlashing: boolean;
   onSelectTool: (tool: Exclude<ToolView, 'overview'>) => void;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+  onOpenSettings: () => void;
 }
 
 const SECTIONS: Array<{
@@ -78,35 +84,69 @@ function SectionRail({
   section,
   onSelectSection,
   firmwareFlashing,
-}: Pick<Props, 'section' | 'onSelectSection' | 'firmwareFlashing'>) {
+  sidebarCollapsed,
+  onToggleSidebar,
+  onOpenSettings,
+}: Pick<
+  Props,
+  | 'section'
+  | 'onSelectSection'
+  | 'firmwareFlashing'
+  | 'sidebarCollapsed'
+  | 'onToggleSidebar'
+  | 'onOpenSettings'
+>) {
   return (
-    <nav className="flex w-[72px] shrink-0 flex-col items-center gap-1 border-r border-slate-800 bg-slate-950 px-2 py-3">
-      {SECTIONS.map((item) => {
-        const Icon = item.icon;
-        const selected = section === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onSelectSection(item.id)}
-            aria-current={selected ? 'page' : undefined}
-            className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${
-              selected
-                ? 'bg-slate-800 text-emerald-300'
-                : 'text-slate-500 hover:bg-slate-900 hover:text-slate-300'
-            }`}
-          >
-            <Icon size={18} />
-            {item.label}
-            {item.id === 'tools' && firmwareFlashing && (
-              <span
-                className="absolute right-2 top-2 h-2 w-2 animate-pulse rounded-full bg-amber-400"
-                title="Firmware flashing in progress"
-              />
-            )}
-          </button>
-        );
-      })}
+    <nav className="flex w-[72px] shrink-0 flex-col items-center border-r border-slate-800 bg-slate-950 px-2 py-3">
+      <div className="flex w-full flex-col gap-1">
+        {SECTIONS.map((item) => {
+          const Icon = item.icon;
+          const selected = section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectSection(item.id)}
+              aria-current={selected ? 'page' : undefined}
+              className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${
+                selected
+                  ? 'bg-slate-800 text-emerald-300'
+                  : 'text-slate-500 hover:bg-slate-900 hover:text-slate-300'
+              }`}
+            >
+              <Icon size={18} />
+              {item.label}
+              {item.id === 'tools' && firmwareFlashing && (
+                <span
+                  className="absolute right-2 top-2 h-2 w-2 animate-pulse rounded-full bg-amber-400"
+                  title="Firmware flashing in progress"
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-auto flex w-full flex-col gap-1 border-t border-slate-800 pt-2">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          className="flex h-10 w-full items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-900 hover:text-slate-300"
+          title={sidebarCollapsed ? 'Expand resource sidebar' : 'Collapse resource sidebar'}
+          aria-label={sidebarCollapsed ? 'Expand resource sidebar' : 'Collapse resource sidebar'}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+        </button>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="flex h-10 w-full items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-900 hover:text-slate-300"
+          title="Settings"
+          aria-label="Settings"
+        >
+          <Settings size={17} />
+        </button>
+      </div>
     </nav>
   );
 }
@@ -119,6 +159,9 @@ export default function WorkspaceSidebar({
   activeTool,
   firmwareFlashing,
   onSelectTool,
+  sidebarCollapsed,
+  onToggleSidebar,
+  onOpenSettings,
 }: Props) {
   const sessionsById = useSessionStore((state) => state.sessionsById);
   const sessionOrder = useSessionStore((state) => state.sessionOrder);
@@ -182,9 +225,12 @@ export default function WorkspaceSidebar({
         section={section}
         onSelectSection={onSelectSection}
         firmwareFlashing={firmwareFlashing}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={onToggleSidebar}
+        onOpenSettings={onOpenSettings}
       />
 
-      <div className="flex w-64 flex-col bg-slate-900/70">
+      {!sidebarCollapsed && <div className="flex w-64 flex-col bg-slate-900/70">
         {section !== 'tools' && (
           <div className="border-b border-slate-800 p-3">
             {section === 'live' ? (
@@ -341,7 +387,7 @@ export default function WorkspaceSidebar({
             )}
           </div>
         )}
-      </div>
+      </div>}
     </aside>
   );
 }

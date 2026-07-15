@@ -12,6 +12,8 @@ import {
   type BootloaderFound,
 } from '../services/TauriBridge';
 import { appendAppLog } from '../store/useAppLogStore';
+import Button from './ui/Button';
+import PageHeader from './ui/PageHeader';
 
 export default function BootloaderPanel({
   onFlashingChange,
@@ -153,106 +155,111 @@ export default function BootloaderPanel({
   const isDone = progress?.stage === 'done' || progress?.stage === 'error';
 
   return (
-    <div className="plot-scrollbar h-full overflow-y-auto bg-slate-950 p-6">
-      <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col text-slate-100">
-        <header className="mb-5 flex shrink-0 items-center gap-4">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-950/50 text-amber-300">
-            <Upload size={20} />
+    <div className="flex h-full flex-col bg-slate-950 text-slate-100">
+      <PageHeader
+        icon={Upload}
+        title="Firmware Flash"
+        description="Detect a PX4 bootloader, program a firmware image, and verify the result."
+        tone="amber"
+        actions={isFlashing ? (
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-800/70 bg-amber-950/30 px-2.5 py-1.5 text-xs text-amber-300">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" />
+            Flashing in progress
           </span>
-          <div className="flex items-center gap-3">
-            <div>
-              <h1 className="text-lg font-semibold text-slate-100">Firmware Flash</h1>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Detect a PX4 bootloader, program a firmware image, and verify the result.
-              </p>
-            </div>
-          </div>
-        </header>
+        ) : undefined}
+      />
 
-        <main className="flex min-h-0 flex-1 flex-col gap-4">
-          <section className="bg-slate-800 rounded-lg border border-slate-700 p-4">
-          {deviceInfo ? (
-            <div className="space-y-2">
-              <div className="flex items-center gap-3">
-                <div className="w-3 h-3 rounded-full bg-green-500 animate-pulse" />
-                <span className="text-sm font-mono text-green-300">Bootloader detected: {deviceInfo.port}</span>
+      <div className="plot-scrollbar min-h-0 flex-1 overflow-y-auto p-6">
+        <main className="mx-auto flex min-h-full w-full max-w-5xl flex-col gap-4">
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            <div className="mb-3 text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">Device</div>
+            {deviceInfo ? (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
+                  <span className="text-sm font-medium text-emerald-300">Bootloader detected</span>
+                  <span className="font-mono text-xs text-slate-500">{deviceInfo.port}</span>
+                </div>
+                <div className="grid grid-cols-4 gap-3">
+                  {[
+                    ['BL revision', deviceInfo.blRev],
+                    ['Board ID', deviceInfo.boardId],
+                    ['Board revision', deviceInfo.boardRev],
+                    ['Flash size', `${(deviceInfo.flashSize / 1024).toFixed(0)} KB`],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                      <div className="text-[10px] text-slate-600">{label}</div>
+                      <div className="mt-1 font-mono text-xs text-slate-300">{value}</div>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs font-mono text-slate-400">
-                <div>BL rev: <span className="text-slate-200">{deviceInfo.blRev}</span></div>
-                <div>Board ID: <span className="text-slate-200">{deviceInfo.boardId}</span></div>
-                <div>Board rev: <span className="text-slate-200">{deviceInfo.boardRev}</span></div>
-                <div>Flash size: <span className="text-slate-200">{(deviceInfo.flashSize / 1024).toFixed(0)} KB</span></div>
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-center gap-3">
-              <div className="w-3 h-3 rounded-full bg-slate-500" />
-              <span className="text-sm text-slate-400">Waiting for flight controller...</span>
-              <RefreshCw size={14} className="text-slate-500 animate-spin ml-auto" />
-            </div>
-          )}
-          </section>
-
-          <section className="bg-slate-800 rounded-lg border border-slate-700 p-4">
-            <div className="flex items-center gap-3">
-              <label className="text-xs text-slate-400 uppercase tracking-wider w-16 shrink-0">Firmware</label>
-              <input
-                value={filePath ?? ''}
-                readOnly
-                className="flex-1 bg-slate-900 border border-slate-600 rounded px-3 py-2 text-sm font-mono text-slate-200 outline-none"
-                placeholder="Select .bin firmware file..."
-              />
-              <button
-                onClick={handleBrowse}
-                disabled={isFlashing}
-                className="px-4 h-9 inline-flex items-center justify-center rounded bg-cyan-700 hover:bg-cyan-600 text-sm font-semibold disabled:opacity-50"
-              >
-                Browse
-              </button>
-            </div>
-          </section>
-
-          <section className="flex items-center gap-4">
-            {!isFlashing && !isDone ? (
-              <button
-                onClick={handleStartFlash}
-                disabled={!deviceInfo || !filePath}
-                className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-amber-600 hover:bg-amber-500 text-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                <Upload size={18} />
-                Start Flash
-              </button>
-            ) : isFlashing && !isDone ? (
-              <button
-                onClick={handleCancel}
-                className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-red-700 hover:bg-red-600 text-slate-50 transition-colors"
-              >
-                Cancel
-              </button>
             ) : (
-              <button
-                onClick={handleFlashAnother}
-                className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-bold bg-amber-600 hover:bg-amber-500 text-slate-50 transition-colors"
-              >
-                <Upload size={18} />
-                Flash Another
-              </button>
+              <div className="flex items-center gap-2.5 text-sm text-slate-500">
+                <span className="h-2.5 w-2.5 rounded-full bg-slate-600" />
+                Waiting for a flight controller in bootloader mode…
+                <RefreshCw size={14} className="ml-auto animate-spin text-slate-600" />
+              </div>
             )}
           </section>
 
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            <label className="mb-2 block text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">Firmware image</label>
+            <div className="flex items-center gap-3">
+              <input
+                value={filePath ?? ''}
+                readOnly
+                className="h-9 min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 font-mono text-xs text-slate-300 outline-none"
+                placeholder="Select a .bin firmware image"
+              />
+              <Button onClick={handleBrowse} disabled={isFlashing}>Browse</Button>
+            </div>
+          </section>
+
+          {!isFlashing && !isDone ? (
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={handleStartFlash}
+              disabled={!deviceInfo || !filePath}
+              icon={<Upload size={17} />}
+              className="w-full bg-amber-600 hover:bg-amber-500"
+            >
+              Start Flash
+            </Button>
+          ) : isFlashing && !isDone ? (
+            <Button variant="danger" size="lg" onClick={handleCancel} className="w-full">
+              Cancel Flash
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={handleFlashAnother}
+              icon={<Upload size={17} />}
+              className="w-full bg-amber-600 hover:bg-amber-500"
+            >
+              Flash Another Image
+            </Button>
+          )}
+
           {(progress || isFlashing) && (
-            <section className="bg-slate-800 rounded-lg border border-slate-700 p-4">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs text-slate-400 uppercase tracking-wider">{progress?.stage ?? 'starting'}</span>
+            <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-500">
+                  {progress?.stage ?? 'starting'}
+                </span>
                 {progress?.stage === 'erasing' ? (
-                  <RefreshCw size={14} className="text-cyan-400 animate-spin" />
+                  <RefreshCw size={14} className="animate-spin text-cyan-400" />
                 ) : (
-                  <span className="text-sm font-mono text-cyan-300">{progress?.percent.toFixed(0) ?? 0}%</span>
+                  <span className="font-mono text-xs tabular-nums text-cyan-300">
+                    {progress?.percent.toFixed(0) ?? 0}%
+                  </span>
                 )}
               </div>
-              <div className="w-full h-3 bg-slate-900 rounded-full overflow-hidden">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-950">
                 {progress?.stage === 'erasing' ? (
-                  <div className="h-full bg-cyan-500 animate-pulse rounded-full" style={{ width: '100%' }} />
+                  <div className="h-full w-full animate-pulse rounded-full bg-cyan-500" />
                 ) : (
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${progress?.stage === 'error' ? 'bg-red-500' : 'bg-cyan-500'}`}
@@ -260,23 +267,30 @@ export default function BootloaderPanel({
                   />
                 )}
               </div>
-              <div className="mt-2 text-xs text-slate-400 font-mono">{progress?.message}</div>
+              <div className="mt-2 font-mono text-[11px] text-slate-500">{progress?.message}</div>
             </section>
           )}
 
-          <section className="flex min-h-[240px] flex-1 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-800">
-            <div className="flex items-center justify-between border-b border-slate-700 px-4 py-2">
-              <span className="text-slate-400 text-xs tracking-wider">LOG</span>
-              <button onClick={() => setLogs([])} className="text-slate-600 hover:text-slate-400 text-[10px] transition-colors">
-                CLEAR
+          <section className="flex min-h-[240px] flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
+            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
+              <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">Flash log</span>
+              <button
+                type="button"
+                onClick={() => setLogs([])}
+                disabled={logs.length === 0}
+                className="text-[10px] text-slate-600 transition-colors hover:text-slate-300 disabled:opacity-40"
+              >
+                Clear
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed">
+            <div className="plot-scrollbar min-h-[190px] flex-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed">
               {logs.length === 0 ? (
-                <span className="text-slate-600 italic">Plug in flight controller in bootloader mode to begin.</span>
+                <span className="italic text-slate-600">Plug in a flight controller in bootloader mode to begin.</span>
               ) : (
-                logs.map((msg, i) => (
-                  <div key={i} className="text-slate-400 border-b border-slate-800 last:border-0 py-0.5">{msg}</div>
+                logs.map((message, index) => (
+                  <div key={`${index}:${message}`} className="border-b border-slate-800/60 py-0.5 text-slate-400 last:border-0">
+                    {message}
+                  </div>
                 ))
               )}
               <div ref={logsEndRef} />

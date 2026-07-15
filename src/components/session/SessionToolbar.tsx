@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, FileText, Pencil, Radio, Save, Users } from 'lucide-react';
+import { ChevronDown, FileText, MoreHorizontal, Pencil, Radio, Save, Users } from 'lucide-react';
 import { EMPTY_SESSION_PEERS, useSessionStore } from '../../store/useSessionStore';
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
 import { isSessionArchiveConfig, saveSessionArchiveForSession } from '../../services/SessionArchive';
@@ -182,12 +182,23 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
     (s) => Boolean(s.repeatSendActiveBySession[sessionId]),
   );
   const [savingArchive, setSavingArchive] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
 
   const isArchive = config ? isSessionArchiveConfig(config) : false;
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
   const isConnecting = status === 'connecting' || status === 'loading';
   const isBusy = isConnected || isConnecting || status === 'disconnecting';
+
+  useEffect(() => {
+    if (!actionsOpen) return undefined;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!actionsRef.current?.contains(event.target as Node)) setActionsOpen(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => window.removeEventListener('pointerdown', handlePointerDown);
+  }, [actionsOpen]);
 
   const handleConnect = async () => {
     setSessionWorkspaceError(sessionId, null);
@@ -310,41 +321,63 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         <PeerSelector sessionId={sessionId} transport={config.transport} />
       )}
 
-      <button
-        type="button"
-        onClick={handleSaveArchive}
-        disabled={savingArchive}
-        title="Save session archive"
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-slate-400 transition-colors hover:bg-slate-800 hover:text-cyan-300 disabled:text-slate-700"
-      >
-        <Save size={14} />
-        <span>{savingArchive ? 'Saving...' : 'Save'}</span>
-      </button>
-
-      {onEdit && (
+      <div className="relative" ref={actionsRef}>
         <button
           type="button"
-          onClick={onEdit}
-          disabled={isBusy || isArchive}
-          title={
-            isArchive
-              ? 'Archive sessions are read-only'
-              : isBusy
-                ? 'Disconnect before editing'
-                : 'Edit session'
-          }
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-slate-400 transition-colors hover:bg-slate-800 hover:text-emerald-300 disabled:text-slate-700"
+          onClick={() => setActionsOpen((open) => !open)}
+          aria-haspopup="menu"
+          aria-expanded={actionsOpen}
+          title="Session actions"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-200"
         >
-          <Pencil size={13} />
-          Edit
+          <MoreHorizontal size={17} />
         </button>
-      )}
 
-      {isArchive ? (
-        <span className="inline-flex h-8 items-center rounded-lg border border-slate-800 px-3 text-xs text-slate-500">
-          Read-only
-        </span>
-      ) : isFile ? (
+        {actionsOpen && (
+          <div
+            role="menu"
+            className="absolute right-0 top-9 z-50 w-48 overflow-hidden rounded-lg border border-slate-700 bg-slate-950 py-1 shadow-xl shadow-black/40"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setActionsOpen(false);
+                void handleSaveArchive();
+              }}
+              disabled={savingArchive}
+              className="flex h-9 w-full items-center gap-2.5 px-3 text-left text-xs text-slate-400 transition-colors hover:bg-slate-900 hover:text-cyan-300 disabled:text-slate-700"
+            >
+              <Save size={14} />
+              {savingArchive ? 'Saving archive…' : 'Save session archive'}
+            </button>
+            {onEdit && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setActionsOpen(false);
+                  onEdit();
+                }}
+                disabled={isBusy || isArchive}
+                title={
+                  isArchive
+                    ? 'Archive sessions are read-only'
+                    : isBusy
+                      ? 'Disconnect before editing'
+                      : 'Edit connection'
+                }
+                className="flex h-9 w-full items-center gap-2.5 px-3 text-left text-xs text-slate-400 transition-colors hover:bg-slate-900 hover:text-emerald-300 disabled:text-slate-700"
+              >
+                <Pencil size={14} />
+                Edit connection
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {!isArchive && (isFile ? (
         isConnected ? (
           <button
             type="button"
@@ -380,7 +413,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         >
           {isConnecting ? 'Connecting...' : 'Connect'}
         </button>
-      )}
+      ))}
     </div>
   );
 }

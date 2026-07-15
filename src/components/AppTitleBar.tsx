@@ -1,18 +1,13 @@
 import { useEffect, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Copy, Layers, Minus, Moon, Square, Sun, X } from 'lucide-react';
-import type { AppTheme } from '../services/theme';
+import { Copy, Layers, Minus, Square, X } from 'lucide-react';
 
 interface Props {
-  theme: AppTheme;
-  onToggleTheme: () => void;
   closeWarning?: string;
 }
 
 export default function AppTitleBar({
-  theme,
-  onToggleTheme,
   closeWarning,
 }: Props) {
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
@@ -118,25 +113,15 @@ export default function AppTitleBar({
     >
       <div
         data-tauri-drag-region
-        className="flex h-full items-center gap-2 pl-4 text-sm font-bold text-violet-400"
+        className="flex h-full items-center gap-2 pl-4 text-sm font-bold text-emerald-400"
       >
         <Layers className="pointer-events-none" size={20} />
         <span>
           <span className="pointer-events-none">UAV GCS </span>
-          <span className="text-xs font-medium text-slate-500">v2.0</span>
+          <span className="text-xs font-medium text-slate-500">v1.0</span>
         </span>
       </div>
       <div data-tauri-drag-region className="h-full flex-1" />
-      <button
-        type="button"
-        onClick={onToggleTheme}
-        className="flex h-full w-11 items-center justify-center text-slate-400 transition-colors hover:bg-slate-700 hover:text-slate-100"
-        title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-        aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-      >
-        {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-      </button>
-      <div className="mx-1 h-5 w-px bg-slate-700" />
       <button
         type="button"
         onClick={minimizeWindow}

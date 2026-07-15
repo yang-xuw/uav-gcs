@@ -1,0 +1,213 @@
+import { Monitor, PanelsTopLeft, RotateCcw, ScrollText } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
+import type { AppLogLevel, ThemePreference, UiDensity } from '../services/appPreferences';
+import Button from './ui/Button';
+import Modal from './ui/Modal';
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+}
+
+interface SettingSectionProps {
+  icon: typeof Monitor;
+  title: string;
+  description: string;
+  children: ReactNode;
+}
+
+function SettingSection({ icon: Icon, title, description, children }: SettingSectionProps) {
+  return (
+    <section className="grid grid-cols-[180px_minmax(0,1fr)] gap-8 border-b border-slate-800 px-6 py-5 last:border-b-0">
+      <div>
+        <div className="flex items-center gap-2 text-sm font-medium text-slate-200">
+          <Icon size={15} className="text-slate-500" />
+          {title}
+        </div>
+        <p className="mt-1.5 text-xs leading-5 text-slate-600">{description}</p>
+      </div>
+      <div className="space-y-5">{children}</div>
+    </section>
+  );
+}
+
+function SettingRow({
+  label,
+  description,
+  children,
+}: {
+  label: string;
+  description: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-6">
+      <div className="min-w-0">
+        <div className="text-sm text-slate-300">{label}</div>
+        <div className="mt-0.5 text-[11px] leading-5 text-slate-600">{description}</div>
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+}
+
+function SegmentedControl<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          className={`h-7 rounded-md px-2.5 text-[11px] font-medium transition-colors ${
+            value === option.value
+              ? 'bg-slate-700 text-slate-100'
+              : 'text-slate-500 hover:text-slate-300'
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`relative h-6 w-11 rounded-full border transition-colors ${
+        checked
+          ? 'border-emerald-600 bg-emerald-700'
+          : 'border-slate-700 bg-slate-800'
+      }`}
+    >
+      <span
+        className={`absolute top-0.5 h-4 w-4 rounded-full bg-slate-100 shadow-sm transition-transform ${
+          checked ? 'translate-x-5' : 'translate-x-1'
+        }`}
+      />
+    </button>
+  );
+}
+
+export default function SettingsDialog({ open, onClose }: Props) {
+  const preferences = useAppPreferencesStore((state) => state.preferences);
+  const updatePreferences = useAppPreferencesStore((state) => state.updatePreferences);
+  const resetPreferences = useAppPreferencesStore((state) => state.resetPreferences);
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Settings"
+      description="Application-wide preferences are saved automatically."
+      widthClassName="w-[720px]"
+    >
+      <SettingSection
+        icon={Monitor}
+        title="Appearance"
+        description="Adjust the application theme and information density."
+      >
+        <SettingRow label="Theme" description="Follow the operating system or use a fixed theme.">
+          <SegmentedControl<ThemePreference>
+            value={preferences.theme}
+            onChange={(theme) => updatePreferences({ theme })}
+            options={[
+              { value: 'system', label: 'System' },
+              { value: 'dark', label: 'Dark' },
+              { value: 'light', label: 'Light' },
+            ]}
+          />
+        </SettingRow>
+        <SettingRow label="Interface density" description="Compact mode leaves more room for plots and tables.">
+          <SegmentedControl<UiDensity>
+            value={preferences.density}
+            onChange={(density) => updatePreferences({ density })}
+            options={[
+              { value: 'comfortable', label: 'Comfortable' },
+              { value: 'compact', label: 'Compact' },
+            ]}
+          />
+        </SettingRow>
+      </SettingSection>
+
+      <SettingSection
+        icon={PanelsTopLeft}
+        title="Workspace"
+        description="Control how the application opens and uses screen space."
+      >
+        <SettingRow label="Restore last workspace" description="Return to the last Live, Logs, or Tools view at startup.">
+          <Toggle
+            checked={preferences.restoreWorkspace}
+            onChange={(restoreWorkspace) => updatePreferences({ restoreWorkspace })}
+            label="Restore last workspace"
+          />
+        </SettingRow>
+        <SettingRow label="Collapse resource sidebar" description="Keep only the primary navigation rail visible.">
+          <Toggle
+            checked={preferences.sidebarCollapsed}
+            onChange={(sidebarCollapsed) => updatePreferences({ sidebarCollapsed })}
+            label="Collapse resource sidebar"
+          />
+        </SettingRow>
+      </SettingSection>
+
+      <SettingSection
+        icon={ScrollText}
+        title="Diagnostics"
+        description="Limit application events retained in memory for this run."
+      >
+        <SettingRow label="Minimum log level" description="Events below this level are not collected.">
+          <select
+            value={preferences.appLogLevel}
+            onChange={(event) => updatePreferences({ appLogLevel: event.target.value as AppLogLevel })}
+            className="h-8 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-300 outline-none focus:border-emerald-600"
+          >
+            <option value="debug">Debug</option>
+            <option value="info">Info</option>
+            <option value="warn">Warning</option>
+            <option value="error">Error</option>
+          </select>
+        </SettingRow>
+        <SettingRow label="Retained entries" description="Older diagnostic events are discarded automatically.">
+          <select
+            value={preferences.appLogLimit}
+            onChange={(event) => updatePreferences({ appLogLimit: Number(event.target.value) })}
+            className="h-8 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-300 outline-none focus:border-emerald-600"
+          >
+            <option value={200}>200</option>
+            <option value={500}>500</option>
+            <option value={1000}>1,000</option>
+            <option value={2000}>2,000</option>
+          </select>
+        </SettingRow>
+      </SettingSection>
+
+      <footer className="flex items-center justify-between border-t border-slate-800 bg-slate-950/50 px-6 py-4">
+        <span className="text-[11px] text-slate-600">Safety confirmations remain enabled for flight controls.</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<RotateCcw size={13} />}
+          onClick={resetPreferences}
+        >
+          Restore Defaults
+        </Button>
+      </footer>
+    </Modal>
+  );
+}

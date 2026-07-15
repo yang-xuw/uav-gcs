@@ -1,8 +1,6 @@
 import { create } from 'zustand';
-
-const MAX_APP_LOGS = 500;
-
-export type AppLogLevel = 'debug' | 'info' | 'warn' | 'error';
+import type { AppLogLevel } from '../services/appPreferences';
+import { useAppPreferencesStore } from './useAppPreferencesStore';
 
 export interface AppLogEntry {
   id: string;
@@ -16,12 +14,23 @@ interface AppLogState {
   entries: AppLogEntry[];
   append: (entry: Omit<AppLogEntry, 'id' | 'timestampMs'> & { timestampMs?: number }) => void;
   clear: () => void;
+  trimToLimit: (limit: number) => void;
 }
+
+const LEVEL_RANK: Record<AppLogLevel, number> = {
+  debug: 0,
+  info: 1,
+  warn: 2,
+  error: 3,
+};
 
 export const useAppLogStore = create<AppLogState>((set) => ({
   entries: [],
 
-  append: (entry) =>
+  append: (entry) => {
+    const { appLogLevel, appLogLimit } = useAppPreferencesStore.getState().preferences;
+    if (LEVEL_RANK[entry.level] < LEVEL_RANK[appLogLevel]) return;
+
     set((state) => ({
       entries: [
         ...state.entries,
@@ -32,10 +41,13 @@ export const useAppLogStore = create<AppLogState>((set) => ({
           scope: entry.scope,
           message: entry.message,
         },
-      ].slice(-MAX_APP_LOGS),
-    })),
+      ].slice(-appLogLimit),
+    }));
+  },
 
   clear: () => set({ entries: [] }),
+
+  trimToLimit: (limit) => set((state) => ({ entries: state.entries.slice(-limit) })),
 }));
 
 export function appendAppLog(entry: Omit<AppLogEntry, 'id' | 'timestampMs'> & { timestampMs?: number }) {
