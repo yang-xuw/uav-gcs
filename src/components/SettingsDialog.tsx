@@ -1,7 +1,10 @@
-import { Monitor, PanelsTopLeft, RotateCcw, ScrollText } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Clipboard, Info, Monitor, PanelsTopLeft, RotateCcw, ScrollText } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
 import type { AppLogLevel, ThemePreference, UiDensity } from '../services/appPreferences';
+import { getAppRuntimeInfo, type AppRuntimeInfo } from '../services/SessionBridge';
+import { useAppLogStore } from '../store/useAppLogStore';
+import { showToast } from '../store/useToastStore';
 import Button from './ui/Button';
 import Modal from './ui/Modal';
 
@@ -108,6 +111,37 @@ export default function SettingsDialog({ open, onClose }: Props) {
   const preferences = useAppPreferencesStore((state) => state.preferences);
   const updatePreferences = useAppPreferencesStore((state) => state.updatePreferences);
   const resetPreferences = useAppPreferencesStore((state) => state.resetPreferences);
+  const [runtimeInfo, setRuntimeInfo] = useState<AppRuntimeInfo | null>(null);
+
+  useEffect(() => {
+    if (!open || runtimeInfo) return;
+    void getAppRuntimeInfo()
+      .then(setRuntimeInfo)
+      .catch(() => setRuntimeInfo(null));
+  }, [open, runtimeInfo]);
+
+  const copyDiagnosticInfo = async () => {
+    const info = [
+      'uav-gcs v1.0',
+      `Build: ${runtimeInfo?.packageVersion ?? 'unavailable'}`,
+      `Platform: ${runtimeInfo ? `${runtimeInfo.platform} ${runtimeInfo.architecture}` : 'unavailable'}`,
+      `App data: ${runtimeInfo?.appDataDir ?? 'unavailable'}`,
+      `Documents: ${runtimeInfo?.documentsDir ?? 'unavailable'}`,
+      `User agent: ${navigator.userAgent}`,
+      `Preferences: ${JSON.stringify(preferences)}`,
+      `Diagnostic entries: ${useAppLogStore.getState().entries.length}`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(info);
+      showToast({ tone: 'success', title: 'Diagnostic info copied' });
+    } catch (caught) {
+      showToast({
+        tone: 'error',
+        title: 'Could not copy diagnostic info',
+        message: caught instanceof Error ? caught.message : String(caught),
+      });
+    }
+  };
 
   return (
     <Modal
@@ -157,6 +191,13 @@ export default function SettingsDialog({ open, onClose }: Props) {
             label="Restore last workspace"
           />
         </SettingRow>
+        <SettingRow label="Crash recovery snapshots" description="Every minute, save connected live-session data so it can be recovered after an unexpected exit. Disabled by default.">
+          <Toggle
+            checked={preferences.autoRecoveryEnabled}
+            onChange={(autoRecoveryEnabled) => updatePreferences({ autoRecoveryEnabled })}
+            label="Crash recovery snapshots"
+          />
+        </SettingRow>
         <SettingRow label="Collapse resource sidebar" description="Keep only the primary navigation rail visible.">
           <Toggle
             checked={preferences.sidebarCollapsed}
@@ -195,6 +236,43 @@ export default function SettingsDialog({ open, onClose }: Props) {
             <option value={2000}>2,000</option>
           </select>
         </SettingRow>
+      </SettingSection>
+
+      <SettingSection
+        icon={Info}
+        title="About"
+        description="Build, platform, and local storage information for support."
+      >
+        <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-4">
+          <div className="flex items-baseline justify-between gap-4">
+            <div className="text-sm font-semibold text-slate-200">uav-gcs v1.0</div>
+            <div className="font-mono text-[10px] text-slate-600">
+              build {runtimeInfo?.packageVersion ?? '…'}
+            </div>
+          </div>
+          <dl className="mt-4 grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[11px]">
+            <dt className="text-slate-600">Platform</dt>
+            <dd className="text-slate-400">
+              {runtimeInfo ? `${runtimeInfo.platform} · ${runtimeInfo.architecture}` : 'Loading…'}
+            </dd>
+            <dt className="text-slate-600">App data</dt>
+            <dd className="truncate font-mono text-slate-500" title={runtimeInfo?.appDataDir}>
+              {runtimeInfo?.appDataDir ?? 'Loading…'}
+            </dd>
+            <dt className="text-slate-600">Documents</dt>
+            <dd className="truncate font-mono text-slate-500" title={runtimeInfo?.documentsDir}>
+              {runtimeInfo?.documentsDir ?? 'Loading…'}
+            </dd>
+          </dl>
+          <Button
+            size="sm"
+            className="mt-4"
+            icon={<Clipboard size={13} />}
+            onClick={() => void copyDiagnosticInfo()}
+          >
+            Copy Diagnostic Info
+          </Button>
+        </div>
       </SettingSection>
 
       <footer className="flex items-center justify-between gap-4 border-t border-slate-800 bg-slate-950/50 px-6 py-4 max-[560px]:items-start max-[560px]:px-4">

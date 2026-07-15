@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, FileText, MoreHorizontal, Pencil, Radio, Save, Users } from 'lucide-react';
-import { EMPTY_SESSION_PEERS, useSessionStore } from '../../store/useSessionStore';
+import { Activity, ChevronDown, FileText, MoreHorizontal, Pencil, Radio, Save, Users } from 'lucide-react';
+import {
+  EMPTY_RAW_FRAMES,
+  EMPTY_SESSION_PEERS,
+  useSessionStore,
+} from '../../store/useSessionStore';
 import { disconnectSession, connectSession } from '../../services/SessionBridge';
 import { isSessionArchiveConfig, saveSessionArchiveForSession } from '../../services/SessionArchive';
 import { appendAppLog } from '../../store/useAppLogStore';
@@ -31,6 +35,72 @@ function sortPeers(peers: SessionPeerInfo[]): SessionPeerInfo[] {
     if (a.connected !== b.connected) return a.connected ? -1 : 1;
     return a.peerId.localeCompare(b.peerId, undefined, { numeric: true });
   });
+}
+
+function ConnectionHealth({ sessionId }: { sessionId: string }) {
+  const frames = useSessionStore(
+    (state) => state.rawFramesBySession[sessionId] ?? EMPTY_RAW_FRAMES,
+  );
+  const protocolStats = useSessionStore(
+    (state) => state.mavlinkProtocolStatsBySession[sessionId],
+  );
+  const selectedPeerId = useSessionStore(
+    (state) => state.selectedPeerBySession[sessionId] ?? null,
+  );
+  const parserId = useSessionStore(
+    (state) => state.sessionsById[sessionId]?.parser.id,
+  );
+  const [now, setNow] = useState(0);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const health = useMemo(() => {
+    const windowStart = now - 5000;
+    const rxFrames = frames.filter((frame) => (
+      frame.direction === 'rx' && (!selectedPeerId || frame.peerId === selectedPeerId)
+    ));
+    const recentFrames = rxFrames.filter((frame) => frame.timestampMs >= windowStart);
+    const latestRxMs = rxFrames.reduce(
+      (latest, frame) => Math.max(latest, frame.timestampMs),
+      0,
+    );
+    const bytesPerSecond = recentFrames.reduce((sum, frame) => sum + frame.sizeBytes, 0) / 5;
+    const packetsPerSecond = recentFrames.length / 5;
+
+    const sources = Object.values(protocolStats?.sources ?? {}).filter((source) => (
+      !selectedPeerId || source.peerId === selectedPeerId
+    ));
+    const packets = sources.reduce((sum, source) => sum + source.packetCount, 0);
+    const missing = sources.reduce((sum, source) => sum + source.missingPackets, 0);
+    const lossPercent = packets + missing > 0 ? (missing / (packets + missing)) * 100 : 0;
+    return { latestRxMs, bytesPerSecond, packetsPerSecond, lossPercent };
+  }, [frames, now, protocolStats, selectedPeerId]);
+
+  const ageSeconds = health.latestRxMs > 0 ? Math.max(0, (now - health.latestRxMs) / 1000) : null;
+  const tone = ageSeconds == null || ageSeconds > 5 || health.lossPercent >= 15
+    ? 'border-red-900/70 bg-red-950/20 text-red-300'
+    : ageSeconds > 2 || health.lossPercent >= 5
+      ? 'border-amber-900/70 bg-amber-950/20 text-amber-300'
+      : 'border-emerald-900/70 bg-emerald-950/20 text-emerald-300';
+  const label = ageSeconds == null
+    ? 'Waiting for RX'
+    : ageSeconds > 2
+      ? `No RX ${Math.round(ageSeconds)}s`
+      : `RX ${health.packetsPerSecond.toFixed(1)}/s`;
+  const lossLabel = parserId === 'mavlink' ? ` · ${health.lossPercent.toFixed(1)}% loss` : '';
+
+  return (
+    <span
+      className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded border px-2 text-[10px] tabular-nums max-[760px]:hidden ${tone}`}
+      title={`${label}; ${Math.round(health.bytesPerSecond)} bytes/s${lossLabel}`}
+    >
+      <Activity size={12} />
+      {label}{lossLabel}
+    </span>
+  );
 }
 
 function PeerSelector({ sessionId, transport }: { sessionId: string; transport: TransportConfig }) {
@@ -336,6 +406,8 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
           </span>
         )}
       </div>
+
+      {!isFile && isConnected && <ConnectionHealth sessionId={sessionId} />}
 
       {(transportUsesPeers(config.transport) || (isArchive && hasArchivePeers)) && (
         <PeerSelector sessionId={sessionId} transport={config.transport} />

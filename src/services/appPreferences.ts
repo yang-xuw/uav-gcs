@@ -8,6 +8,7 @@ export interface AppPreferences {
   theme: ThemePreference;
   density: UiDensity;
   restoreWorkspace: boolean;
+  autoRecoveryEnabled: boolean;
   sidebarCollapsed: boolean;
   appLogLevel: AppLogLevel;
   appLogLimit: number;
@@ -17,6 +18,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   theme: 'system',
   density: 'comfortable',
   restoreWorkspace: false,
+  autoRecoveryEnabled: false,
   sidebarCollapsed: false,
   appLogLevel: 'debug',
   appLogLimit: 500,
@@ -69,6 +71,9 @@ export function loadAppPreferences(): AppPreferences {
     restoreWorkspace: typeof stored.restoreWorkspace === 'boolean'
       ? stored.restoreWorkspace
       : DEFAULT_APP_PREFERENCES.restoreWorkspace,
+    autoRecoveryEnabled: typeof stored.autoRecoveryEnabled === 'boolean'
+      ? stored.autoRecoveryEnabled
+      : DEFAULT_APP_PREFERENCES.autoRecoveryEnabled,
     sidebarCollapsed: typeof stored.sidebarCollapsed === 'boolean'
       ? stored.sidebarCollapsed
       : DEFAULT_APP_PREFERENCES.sidebarCollapsed,

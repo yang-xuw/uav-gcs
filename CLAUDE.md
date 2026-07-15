@@ -28,8 +28,11 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Peer-aware TCP server and UDP sessions with source selection and targeted TX.
 - Parsers: Raw, MAVLink, Line CSV, HLOG, and ULG.
 - Unified `.ugs`, `.hlog`, and `.ulg` file opening from the sidebar.
+- Persisted live connection profiles, restored disconnected at startup.
+- Recent document shortcuts with path validation and stale-entry removal.
 - `.ugs` session archive save/load, including raw history, decoded data,
   numeric samples, logs, peer state, remote-log state, and Plot UI state.
+- Optional one-minute live-session recovery snapshots after an unexpected exit.
 - Unified RX/TX I/O panel with complete Text/Hex data, pause, auto-scroll,
   buffer limits, and optional RX timeout line breaks.
 - MAVLink Inspector with alphabetical message ordering and protocol statistics.
@@ -49,6 +52,9 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Embedded firmware and diagnostics panels under Tools; firmware progress stays
   active while navigating between workspaces.
 - Application diagnostics are also available with `Ctrl+Alt+L`.
+- Diagnostics support search, level filtering, pause, clipboard copy, and export.
+- The session toolbar reports RX rate, staleness, and MAVLink packet loss.
+- Settings includes runtime/build information and a copyable support summary.
 
 ## Stack
 
@@ -101,6 +107,7 @@ src/
 ├── index.css                       # Tailwind and uPlot/scrollbar overrides
 ├── components/
 │   ├── AppLogPanel.tsx              # Embedded application diagnostics
+│   ├── SettingsDialog.tsx           # Preferences, recovery, and About info
 │   ├── BootloaderDialog.tsx         # Persistent embedded firmware panel
 │   ├── ToolsWorkspace.tsx          # Application-level utilities
 │   ├── WorkspaceSidebar.tsx        # Live/Logs/Tools rail and resource list
@@ -131,9 +138,14 @@ src/
 ├── services/
 │   ├── SessionArchive.ts
 │   ├── SessionBridge.ts
+│   ├── connectionProfiles.ts        # Persisted live connection definitions
+│   ├── openDocument.ts              # Validated shared document-open workflow
+│   ├── useSessionRecovery.ts        # Optional periodic recovery snapshots
 │   ├── TauriBridge.ts
 │   └── useSessionEvents.ts
 └── store/
+    ├── useRecentDocumentsStore.ts
+    ├── useRecoveryStore.ts
     ├── useSessionStore.ts
     └── useAppLogStore.ts
 
@@ -312,6 +324,10 @@ directly under `ulg/` without session/client subdirectories. Completed local
 paths are retained on the matching SD-log catalog entry so each downloaded log
 keeps its `Open` action.
 
+Recovery snapshots are stored under `session/recovery/`. They are disabled by
+default, contain data only (never automatic reconnection), and are offered from
+the Logs sidebar after an unclean shutdown.
+
 ## MAVLink Remote Logs
 
 - Catalog: `LOG_REQUEST_LIST` and `LOG_ENTRY`.
@@ -359,6 +375,7 @@ npm install
 npm run dev
 npm run tauri dev
 npm run typecheck
+npm run test:run
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri build

@@ -2,14 +2,17 @@ import { useEffect, useState } from 'react';
 import AppTitleBar from './components/AppTitleBar';
 import SettingsDialog from './components/SettingsDialog';
 import ConfirmDialogHost from './components/ui/ConfirmDialogHost';
+import AppErrorBoundary from './components/ui/AppErrorBoundary';
 import ToastHost from './components/ui/ToastHost';
 import ToolsWorkspace, { type ToolView } from './components/ToolsWorkspace';
 import WorkspaceSidebar, { type WorkspaceSection } from './components/WorkspaceSidebar';
 import SessionCreateDialog from './components/session/SessionCreateDialog';
 import SessionWorkspace from './components/session/SessionWorkspace';
 import { applyVisualPreferences } from './services/appPreferences';
+import { initializeConnectionProfiles } from './services/connectionProfiles';
 import { useAppLogCapture } from './services/useAppLogCapture';
 import { useSessionEvents } from './services/useSessionEvents';
+import { useSessionRecovery } from './services/useSessionRecovery';
 import { useAppLogStore } from './store/useAppLogStore';
 import { useAppPreferencesStore } from './store/useAppPreferencesStore';
 import { requestConfirmation } from './store/useConfirmDialogStore';
@@ -40,7 +43,11 @@ function loadLastWorkspace(): LastWorkspace {
 }
 
 export default function App() {
-  return <GroundStationApp />;
+  return (
+    <AppErrorBoundary>
+      <GroundStationApp />
+    </AppErrorBoundary>
+  );
 }
 
 function GroundStationApp() {
@@ -65,6 +72,11 @@ function GroundStationApp() {
 
   useSessionEvents();
   useAppLogCapture();
+  useSessionRecovery();
+
+  useEffect(() => {
+    void initializeConnectionProfiles();
+  }, []);
 
   useEffect(() => {
     const applyCurrentVisualPreferences = () => {

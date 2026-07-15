@@ -9,11 +9,10 @@ import {
   refreshMavlinkRemoteLogs,
   downloadMavlinkRemoteLog,
   cancelMavlinkRemoteLogDownload,
-  createSession,
-  connectSession,
   type RemoteLogEntry,
   type RemoteLogDownloadProgress,
 } from '../../../services/SessionBridge';
+import { openDocumentPath } from '../../../services/openDocument';
 import { showToast } from '../../../store/useToastStore';
 
 interface Props {
@@ -36,11 +35,6 @@ function isOpenableDownloadedLog(path: string): boolean {
   );
 }
 
-function parserIdForDownloadedLog(path: string): 'hlog' | 'ulg' {
-  const lower = path.toLowerCase();
-  return lower.endsWith('.ulg') || lower.endsWith('.partial.ulg') ? 'ulg' : 'hlog';
-}
-
 export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const unfilteredCatalog = useSessionStore(
@@ -50,8 +44,6 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     (s) => s.remoteLogDownloadBySession[sessionId] ?? null,
   );
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
-  const addSession = useSessionStore((s) => s.addSession);
-  const setActiveSession = useSessionStore((s) => s.setActiveSession);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
   const catalog = useMemo(
     () => filterRemoteLogCatalogByPeer(unfilteredCatalog, selectedPeerId),
@@ -101,22 +93,10 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
 
   const handleOpenDownloaded = async (logId: number, localPath: string) => {
     setSessionWorkspaceError(sessionId, null);
-    const id = crypto.randomUUID();
     const name = localPath.split(/[/\\]/).pop() ?? `LOG${String(logId).padStart(5, '0')}.hlog`;
-    const parserId = parserIdForDownloadedLog(localPath);
-
-    const config = {
-      id,
-      name,
-      transport: { kind: 'file' as const, path: localPath, readOnly: true },
-      parser: { id: parserId },
-    };
 
     try {
-      await createSession(config);
-      addSession(config);
-      setActiveSession(id);
-      await connectSession(id);
+      await openDocumentPath(localPath);
       showToast({ tone: 'success', title: 'Downloaded log opened', message: name });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

@@ -3,6 +3,7 @@ import {
   FileArchive,
   FileChartColumn,
   FolderClock,
+  History,
   Pencil,
   PanelLeftClose,
   PanelLeftOpen,
@@ -15,12 +16,16 @@ import {
   X,
 } from 'lucide-react';
 import {
+  deleteSessionRecovery,
   disconnectSession,
   removeSession,
   type SessionConfig,
 } from '../services/SessionBridge';
-import { isSessionArchiveConfig } from '../services/SessionArchive';
+import { isSessionArchiveConfig, openSessionArchivePath } from '../services/SessionArchive';
+import { openDocumentPath } from '../services/openDocument';
 import { useSessionStore } from '../store/useSessionStore';
+import { useRecentDocumentsStore } from '../store/useRecentDocumentsStore';
+import { useRecoveryStore } from '../store/useRecoveryStore';
 import { requestConfirmation } from '../store/useConfirmDialogStore';
 import { appendAppLog } from '../store/useAppLogStore';
 import { showToast } from '../store/useToastStore';
@@ -80,6 +85,20 @@ function resourceMeta(session: SessionConfig): string {
     case 'file':
       return `${session.parser.id.toUpperCase()} document`;
   }
+}
+
+function formatRecentTime(timestampMs: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(timestampMs);
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function SectionRail({
@@ -174,6 +193,10 @@ export default function WorkspaceSidebar({
   );
   const setActiveSession = useSessionStore((state) => state.setActiveSession);
   const removeSessionDef = useSessionStore((state) => state.removeSessionDef);
+  const recentDocuments = useRecentDocumentsStore((state) => state.documents);
+  const removeRecentDocument = useRecentDocumentsStore((state) => state.removeDocument);
+  const recoveryEntries = useRecoveryStore((state) => state.entries);
+  const removeRecoveryEntry = useRecoveryStore((state) => state.removeEntry);
 
   const resources = sessionOrder
     .map((id) => sessionsById[id])
@@ -232,6 +255,48 @@ export default function WorkspaceSidebar({
       return;
     }
     setActiveSession(sessionId);
+  };
+
+  const openRecentDocument = async (path: string) => {
+    try {
+      const result = await openDocumentPath(path);
+      showToast({
+        tone: 'success',
+        title: result.kind === 'ugs' ? 'Session archive opened' : `${result.kind.toUpperCase()} document opened`,
+        message: result.name,
+      });
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      appendAppLog({ level: 'error', scope: 'file', message });
+      showToast({ tone: 'error', title: 'Could not open recent document', message });
+    }
+  };
+
+  const recoverSession = async (sessionId: string, path: string) => {
+    try {
+      const result = await openSessionArchivePath(path);
+      await deleteSessionRecovery(sessionId);
+      removeRecoveryEntry(sessionId);
+      showToast({
+        tone: 'success',
+        title: 'Recovered session data',
+        message: result.name,
+      });
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      appendAppLog({ level: 'error', scope: 'recovery', message });
+      showToast({ tone: 'error', title: 'Could not recover session', message });
+    }
+  };
+
+  const discardRecovery = async (sessionId: string) => {
+    try {
+      await deleteSessionRecovery(sessionId);
+      removeRecoveryEntry(sessionId);
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      showToast({ tone: 'error', title: 'Could not discard recovery', message });
+    }
   };
 
   return (
@@ -390,6 +455,76 @@ export default function WorkspaceSidebar({
                   </div>
                 );
               })
+            )}
+
+            {section === 'logs' && recoveryEntries.length > 0 && (
+              <div className="border-t border-amber-900/40 py-2">
+                <div className="flex items-center gap-2 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-amber-500">
+                  <History size={12} />
+                  Crash recovery
+                </div>
+                {recoveryEntries.map((entry) => (
+                  <div key={entry.sessionId} className="group relative px-2 py-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void recoverSession(entry.sessionId, entry.path)}
+                      className="w-full rounded-md px-2 py-2 pr-9 text-left transition-colors hover:bg-amber-950/25"
+                      title={entry.path}
+                    >
+                      <span className="block truncate text-xs font-medium text-amber-200">
+                        Recover interrupted session
+                      </span>
+                      <span className="mt-0.5 block text-[10px] text-slate-500">
+                        {formatRecentTime(entry.modifiedAtMs)} · {formatBytes(entry.sizeBytes)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void discardRecovery(entry.sessionId)}
+                      className="absolute right-3 top-2.5 flex h-7 w-7 items-center justify-center rounded-md text-slate-600 opacity-70 hover:bg-red-950/50 hover:text-red-300 group-hover:opacity-100"
+                      title="Discard recovery snapshot"
+                      aria-label="Discard recovery snapshot"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {section === 'logs' && recentDocuments.length > 0 && (
+              <div className="border-t border-slate-800 py-2">
+                <div className="flex items-center gap-2 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <History size={12} />
+                  Recent
+                </div>
+                {recentDocuments.map((document) => (
+                  <div key={document.path} className="group relative px-2 py-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void openRecentDocument(document.path)}
+                      className="w-full rounded-md px-2 py-2 pr-9 text-left transition-colors hover:bg-slate-800"
+                      title={document.path}
+                    >
+                      <span className="block truncate text-xs font-medium text-slate-300">
+                        {document.name}
+                      </span>
+                      <span className="mt-0.5 block text-[10px] text-slate-600">
+                        {document.kind.toUpperCase()} · {formatRecentTime(document.lastOpenedAtMs)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeRecentDocument(document.path)}
+                      className="absolute right-3 top-2.5 flex h-7 w-7 items-center justify-center rounded-md text-slate-600 opacity-70 hover:bg-slate-700 hover:text-slate-300 group-hover:opacity-100"
+                      title="Remove from Recent"
+                      aria-label={`Remove ${document.name} from Recent`}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}

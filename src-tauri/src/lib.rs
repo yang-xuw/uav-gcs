@@ -17,8 +17,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 const MAX_SESSION_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const DOCUMENTS_APP_DIR_NAME: &str = "uav-gcs";
 const SESSION_ARCHIVE_DIR_NAME: &str = "session";
+const SESSION_RECOVERY_DIR_NAME: &str = "recovery";
 const HLOG_DIR_NAME: &str = "hlog";
 const ULG_DIR_NAME: &str = "ulg";
+const MAX_DIAGNOSTICS_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 struct SerialPortInfo {
@@ -44,6 +46,32 @@ struct LoadSessionArchiveResult {
 #[serde(rename_all = "camelCase")]
 struct SessionArchiveDirectoryResult {
     path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentPathInfo {
+    exists: bool,
+    is_file: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionRecoveryInfo {
+    session_id: String,
+    path: String,
+    modified_at_ms: u64,
+    size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppRuntimeInfo {
+    package_version: String,
+    platform: String,
+    architecture: String,
+    app_data_dir: String,
+    documents_dir: String,
 }
 
 #[tauri::command]
@@ -226,6 +254,242 @@ fn ensure_app_document_directories(app_handle: &AppHandle) -> Result<PathBuf, St
     }
 
     Ok(app_dir)
+}
+
+fn ensure_recovery_directory(app_handle: &AppHandle) -> Result<PathBuf, String> {
+    let directory = ensure_app_document_directories(app_handle)?
+        .join(SESSION_ARCHIVE_DIR_NAME)
+        .join(SESSION_RECOVERY_DIR_NAME);
+    std::fs::create_dir_all(&directory).map_err(|e| {
+        format!(
+            "Failed to create recovery directory {}: {}",
+            directory.display(),
+            e
+        )
+    })?;
+    Ok(directory)
+}
+
+fn safe_session_file_id(session_id: &str) -> Result<String, String> {
+    let sanitized: String = session_id
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        .collect();
+    if sanitized.is_empty() || sanitized != session_id {
+        return Err("Session id contains unsupported path characters".into());
+    }
+    Ok(sanitized)
+}
+
+#[tauri::command]
+async fn inspect_document_path(path: String) -> Result<DocumentPathInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(DocumentPathInfo {
+                exists: true,
+                is_file: metadata.is_file(),
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DocumentPathInfo {
+                exists: false,
+                is_file: false,
+            }),
+            Err(error) => Err(format!("Failed to inspect document path: {}", error)),
+        }
+    })
+    .await
+    .map_err(|error| format!("Document inspection task failed: {}", error))?
+}
+
+#[tauri::command]
+async fn save_session_recovery(
+    app_handle: AppHandle,
+    session_id: String,
+    archive_json: String,
+) -> Result<SaveSessionArchiveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if archive_json.is_empty() {
+            return Err("Recovery payload is empty".into());
+        }
+        if archive_json.len() as u64 > MAX_SESSION_ARCHIVE_BYTES {
+            return Err(format!(
+                "Recovery payload is too large: {} bytes (limit {} bytes)",
+                archive_json.len(),
+                MAX_SESSION_ARCHIVE_BYTES
+            ));
+        }
+        serde_json::from_str::<serde_json::Value>(&archive_json)
+            .map_err(|error| format!("Recovery payload is not valid JSON: {}", error))?;
+
+        let session_id = safe_session_file_id(&session_id)?;
+        let directory = ensure_recovery_directory(&app_handle)?;
+        let path = directory.join(format!("{}.ugs", session_id));
+        let temporary_path = directory.join(format!("{}.ugs.tmp", session_id));
+        let mut file = std::fs::File::create(&temporary_path).map_err(|error| {
+            format!(
+                "Failed to create recovery snapshot {}: {}",
+                temporary_path.display(),
+                error
+            )
+        })?;
+        file.write_all(archive_json.as_bytes())
+            .and_then(|_| file.write_all(b"\n"))
+            .and_then(|_| file.flush())
+            .map_err(|error| format!("Failed to write recovery snapshot: {}", error))?;
+
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|error| {
+                format!(
+                    "Failed to replace recovery snapshot {}: {}",
+                    path.display(),
+                    error
+                )
+            })?;
+        }
+        std::fs::rename(&temporary_path, &path).map_err(|error| {
+            format!(
+                "Failed to finalize recovery snapshot {}: {}",
+                path.display(),
+                error
+            )
+        })?;
+
+        Ok(SaveSessionArchiveResult {
+            path: path.to_string_lossy().to_string(),
+            bytes_written: (archive_json.len() + 1) as u64,
+        })
+    })
+    .await
+    .map_err(|error| format!("Recovery save task failed: {}", error))?
+}
+
+#[tauri::command]
+async fn list_session_recoveries(
+    app_handle: AppHandle,
+) -> Result<Vec<SessionRecoveryInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let directory = ensure_recovery_directory(&app_handle)?;
+        let mut recoveries = Vec::new();
+        for entry in std::fs::read_dir(&directory)
+            .map_err(|error| format!("Failed to list recovery snapshots: {}", error))?
+        {
+            let entry =
+                entry.map_err(|error| format!("Failed to read recovery entry: {}", error))?;
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("ugs") {
+                continue;
+            }
+            let Some(session_id) = path.file_stem().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let metadata = entry
+                .metadata()
+                .map_err(|error| format!("Failed to inspect recovery snapshot: {}", error))?;
+            let modified_at_ms = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            recoveries.push(SessionRecoveryInfo {
+                session_id: session_id.to_string(),
+                path: path.to_string_lossy().to_string(),
+                modified_at_ms,
+                size_bytes: metadata.len(),
+            });
+        }
+        recoveries.sort_by_key(|entry| std::cmp::Reverse(entry.modified_at_ms));
+        Ok(recoveries)
+    })
+    .await
+    .map_err(|error| format!("Recovery list task failed: {}", error))?
+}
+
+#[tauri::command]
+async fn delete_session_recovery(app_handle: AppHandle, session_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session_id = safe_session_file_id(&session_id)?;
+        let path = ensure_recovery_directory(&app_handle)?.join(format!("{}.ugs", session_id));
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!(
+                "Failed to delete recovery snapshot {}: {}",
+                path.display(),
+                error
+            )),
+        }
+    })
+    .await
+    .map_err(|error| format!("Recovery delete task failed: {}", error))?
+}
+
+#[tauri::command]
+async fn clear_session_recoveries(app_handle: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let directory = ensure_recovery_directory(&app_handle)?;
+        for entry in std::fs::read_dir(&directory)
+            .map_err(|error| format!("Failed to list recovery snapshots: {}", error))?
+        {
+            let path = entry
+                .map_err(|error| format!("Failed to read recovery entry: {}", error))?
+                .path();
+            if matches!(
+                path.extension().and_then(|value| value.to_str()),
+                Some("ugs" | "tmp")
+            ) {
+                std::fs::remove_file(&path).map_err(|error| {
+                    format!(
+                        "Failed to remove recovery snapshot {}: {}",
+                        path.display(),
+                        error
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("Recovery cleanup task failed: {}", error))?
+}
+
+#[tauri::command]
+async fn save_diagnostics_log(path: String, content: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.trim().is_empty() {
+            return Err("Diagnostics path is empty".into());
+        }
+        if content.len() > MAX_DIAGNOSTICS_BYTES {
+            return Err(format!(
+                "Diagnostics export exceeds {} bytes",
+                MAX_DIAGNOSTICS_BYTES
+            ));
+        }
+        std::fs::write(&path, content)
+            .map_err(|error| format!("Failed to export diagnostics to {}: {}", path, error))
+    })
+    .await
+    .map_err(|error| format!("Diagnostics export task failed: {}", error))?
+}
+
+#[tauri::command]
+fn get_app_runtime_info(app_handle: AppHandle) -> Result<AppRuntimeInfo, String> {
+    let app_data_dir = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Failed to resolve application data directory: {}", error))?;
+    let documents_dir = app_handle
+        .path()
+        .document_dir()
+        .map_err(|error| format!("Failed to resolve documents directory: {}", error))?
+        .join(DOCUMENTS_APP_DIR_NAME);
+    Ok(AppRuntimeInfo {
+        package_version: app_handle.package_info().version.to_string(),
+        platform: std::env::consts::OS.to_string(),
+        architecture: std::env::consts::ARCH.to_string(),
+        app_data_dir: app_data_dir.to_string_lossy().to_string(),
+        documents_dir: documents_dir.to_string_lossy().to_string(),
+    })
 }
 
 #[tauri::command]
@@ -432,6 +696,13 @@ pub fn run() {
             ensure_session_archive_directory,
             save_session_archive,
             load_session_archive,
+            inspect_document_path,
+            save_session_recovery,
+            list_session_recoveries,
+            delete_session_recovery,
+            clear_session_recoveries,
+            save_diagnostics_log,
+            get_app_runtime_info,
             // Bootloader
             start_bootloader_detection,
             stop_bootloader_detection,

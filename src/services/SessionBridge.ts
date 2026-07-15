@@ -235,6 +235,26 @@ export interface SessionArchiveDirectoryResult {
   path: string;
 }
 
+export interface DocumentPathInfo {
+  exists: boolean;
+  isFile: boolean;
+}
+
+export interface SessionRecoveryInfo {
+  sessionId: string;
+  path: string;
+  modifiedAtMs: number;
+  sizeBytes: number;
+}
+
+export interface AppRuntimeInfo {
+  packageVersion: string;
+  platform: string;
+  architecture: string;
+  appDataDir: string;
+  documentsDir: string;
+}
+
 // ---------------------------------------------------------------------------
 // Serial port discovery
 // ---------------------------------------------------------------------------
@@ -325,6 +345,37 @@ export function saveSessionArchive(
 
 export function loadSessionArchive(path: string): Promise<LoadSessionArchiveResult> {
   return invoke('load_session_archive', { path });
+}
+
+export function inspectDocumentPath(path: string): Promise<DocumentPathInfo> {
+  return invoke('inspect_document_path', { path });
+}
+
+export function saveSessionRecovery(
+  sessionId: string,
+  archiveJson: string,
+): Promise<SaveSessionArchiveResult> {
+  return invoke('save_session_recovery', { sessionId, archiveJson });
+}
+
+export function listSessionRecoveries(): Promise<SessionRecoveryInfo[]> {
+  return invoke('list_session_recoveries');
+}
+
+export function deleteSessionRecovery(sessionId: string): Promise<void> {
+  return invoke('delete_session_recovery', { sessionId });
+}
+
+export function clearSessionRecoveries(): Promise<void> {
+  return invoke('clear_session_recoveries');
+}
+
+export function saveDiagnosticsLog(path: string, content: string): Promise<void> {
+  return invoke('save_diagnostics_log', { path, content });
+}
+
+export function getAppRuntimeInfo(): Promise<AppRuntimeInfo> {
+  return invoke('get_app_runtime_info');
 }
 
 // ---------------------------------------------------------------------------

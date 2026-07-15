@@ -1,0 +1,46 @@
+import { render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { useSessionStore } from '../../store/useSessionStore';
+import type { SessionConfig } from '../../services/SessionBridge';
+import SessionToolbar from './SessionToolbar';
+
+const tcpServerConfig: SessionConfig = {
+  id: 'tcp-server-test',
+  name: 'TCP Server Test',
+  transport: { kind: 'tcp-server', host: '0.0.0.0', port: 8080 },
+  parser: { id: 'mavlink' },
+};
+
+describe('SessionToolbar', () => {
+  afterEach(() => {
+    useSessionStore.setState({
+      sessionsById: {},
+      sessionOrder: [],
+      activeSessionId: null,
+      sessionStatusById: {},
+      rawFramesBySession: {},
+      peersBySession: {},
+      mavlinkProtocolStatsBySession: {},
+      selectedPeerBySession: {},
+    });
+  });
+
+  it('renders a newly connected TCP server before any RX frames arrive', () => {
+    useSessionStore.setState({
+      sessionsById: { [tcpServerConfig.id]: tcpServerConfig },
+      sessionOrder: [tcpServerConfig.id],
+      activeSessionId: tcpServerConfig.id,
+      sessionStatusById: { [tcpServerConfig.id]: 'connected' },
+      rawFramesBySession: {},
+      peersBySession: {},
+      mavlinkProtocolStatsBySession: {},
+      selectedPeerBySession: {},
+    });
+
+    render(<SessionToolbar sessionId={tcpServerConfig.id} />);
+
+    expect(screen.getByText('TCP Server Test')).toBeTruthy();
+    expect(screen.getByText(/Waiting for RX/)).toBeTruthy();
+    expect(screen.getByText('All clients')).toBeTruthy();
+  });
+});
