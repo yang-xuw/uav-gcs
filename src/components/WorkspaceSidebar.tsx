@@ -10,6 +10,7 @@ import {
   Plus,
   Radio,
   ScrollText,
+  SendHorizontal,
   Settings,
   Upload,
   Wrench,
@@ -31,6 +32,7 @@ import { appendAppLog } from '../store/useAppLogStore';
 import { showToast } from '../store/useToastStore';
 import type { ToolView } from './ToolsWorkspace';
 import OpenFileButton from './session/OpenFileButton';
+import { formatRepeatSendProgress } from './session/repeatSendUi';
 
 export type WorkspaceSection = 'live' | 'logs' | 'tools';
 
@@ -101,14 +103,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function SectionRail({
-  section,
-  onSelectSection,
-  firmwareFlashing,
-  sidebarCollapsed,
-  onToggleSidebar,
-  onOpenSettings,
-}: Pick<
+interface SectionRailProps extends Pick<
   Props,
   | 'section'
   | 'onSelectSection'
@@ -116,7 +111,19 @@ function SectionRail({
   | 'sidebarCollapsed'
   | 'onToggleSidebar'
   | 'onOpenSettings'
->) {
+> {
+  repeatSendCount: number;
+}
+
+function SectionRail({
+  section,
+  onSelectSection,
+  firmwareFlashing,
+  repeatSendCount,
+  sidebarCollapsed,
+  onToggleSidebar,
+  onOpenSettings,
+}: SectionRailProps) {
   return (
     <nav className="flex w-[72px] shrink-0 flex-col items-center border-r border-slate-800 bg-slate-950 px-2 py-3">
       <div className="flex w-full flex-col gap-1">
@@ -142,6 +149,14 @@ function SectionRail({
                   className="absolute right-2 top-2 h-2 w-2 animate-pulse rounded-full bg-amber-400"
                   title="Firmware flashing in progress"
                 />
+              )}
+              {item.id === 'live' && repeatSendCount > 0 && (
+                <span
+                  className="absolute right-1.5 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-slate-950"
+                  title={`${repeatSendCount} repeat transmission${repeatSendCount === 1 ? '' : 's'} running`}
+                >
+                  {repeatSendCount}
+                </span>
               )}
             </button>
           );
@@ -188,8 +203,8 @@ export default function WorkspaceSidebar({
   const sessionOrder = useSessionStore((state) => state.sessionOrder);
   const activeSessionId = useSessionStore((state) => state.activeSessionId);
   const sessionStatusById = useSessionStore((state) => state.sessionStatusById);
-  const repeatSendActiveBySession = useSessionStore(
-    (state) => state.repeatSendActiveBySession,
+  const repeatSendBySession = useSessionStore(
+    (state) => state.repeatSendBySession,
   );
   const setActiveSession = useSessionStore((state) => state.setActiveSession);
   const removeSessionDef = useSessionStore((state) => state.removeSessionDef);
@@ -203,13 +218,14 @@ export default function WorkspaceSidebar({
     .filter((session): session is SessionConfig => (
       Boolean(session) && sessionBelongsToSection(session, section)
     ));
+  const repeatSendCount = Object.keys(repeatSendBySession).length;
 
   const handleRemove = async (session: SessionConfig) => {
     if (
-      useSessionStore.getState().repeatSendActiveBySession[session.id]
+      useSessionStore.getState().repeatSendBySession[session.id]
       && !await requestConfirmation({
         title: 'Remove connection?',
-        message: `A repeat send is running in ${session.name}. Removing this connection will stop the repeated transmission.`,
+        message: `A repeat transmission is running in ${session.name}. Removing this connection will stop it.`,
         confirmLabel: 'Remove Connection',
         tone: 'danger',
       })
@@ -236,20 +252,7 @@ export default function WorkspaceSidebar({
     }
   };
 
-  const selectResource = async (sessionId: string) => {
-    if (
-      activeSessionId
-      && activeSessionId !== sessionId
-      && useSessionStore.getState().repeatSendActiveBySession[activeSessionId]
-      && !await requestConfirmation({
-        title: 'Switch sessions?',
-        message: 'A repeat send is running in Console. Switching sessions will stop the repeated transmission.',
-        confirmLabel: 'Switch Session',
-        tone: 'warning',
-      })
-    ) {
-      return;
-    }
+  const selectResource = (sessionId: string) => {
     setActiveSession(sessionId);
   };
 
@@ -301,6 +304,7 @@ export default function WorkspaceSidebar({
         section={section}
         onSelectSection={onSelectSection}
         firmwareFlashing={firmwareFlashing}
+        repeatSendCount={repeatSendCount}
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebar={onToggleSidebar}
         onOpenSettings={onOpenSettings}
@@ -392,9 +396,7 @@ export default function WorkspaceSidebar({
                 const status = sessionStatusById[session.id];
                 const isFile = session.transport.kind === 'file';
                 const isArchive = isSessionArchiveConfig(session);
-                const repeatSendActive = Boolean(
-                  repeatSendActiveBySession[session.id],
-                );
+                const repeatSend = repeatSendBySession[session.id] ?? null;
                 return (
                   <div
                     key={session.id}
@@ -405,22 +407,33 @@ export default function WorkspaceSidebar({
                     <button
                       type="button"
                       onClick={() => void selectResource(session.id)}
-                      className={`flex w-full items-start gap-3 border-l-2 px-3 py-3 pr-16 text-left ${
+                      className={`flex h-16 w-full items-center gap-3 border-l-2 px-3 pr-16 text-left ${
                         selected ? 'border-l-emerald-400' : 'border-l-transparent'
                       }`}
                     >
-                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusColor(status)}`} />
-                      <span className="min-w-0">
-                        <span className="flex items-center gap-1.5">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${statusColor(status)}`} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex h-5 min-w-0 items-center gap-1.5">
                           {isArchive && <FileArchive size={12} className="shrink-0 text-cyan-500" />}
-                          <span className="block truncate text-sm font-medium text-slate-200">
+                          <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-200">
                             {session.name}
                           </span>
+                          {repeatSend && (
+                            <span
+                              className="inline-flex h-4 shrink-0 items-center gap-1 rounded bg-amber-950/60 px-1.5 text-[9px] font-semibold leading-none uppercase tracking-wide text-amber-300"
+                              title={`Repeat transmission is running: ${formatRepeatSendProgress(repeatSend)}`}
+                            >
+                              <SendHorizontal size={10} />
+                              TX
+                            </span>
+                          )}
                         </span>
-                        <span className={`mt-1 block truncate text-[11px] ${
-                          repeatSendActive ? 'text-amber-400' : 'text-slate-500'
+                        <span className={`mt-0.5 block h-4 truncate text-[11px] leading-4 ${
+                          repeatSend ? 'text-amber-400' : 'text-slate-500'
                         }`}>
-                          {repeatSendActive ? 'Repeat send active…' : resourceMeta(session)}
+                          {repeatSend
+                            ? `Sending ${formatRepeatSendProgress(repeatSend)}`
+                            : resourceMeta(session)}
                         </span>
                       </span>
                     </button>

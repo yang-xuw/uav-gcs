@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
 import {
-  onSessionRepeatSend,
   sendSessionBytes,
   startSessionRepeatSend,
   stopSessionRepeatSend,
@@ -24,7 +23,9 @@ interface Props {
 export default function SendComposer({ sessionId }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const config = useSessionStore((s) => s.sessionsById[sessionId] ?? null);
-  const setRepeatSendActive = useSessionStore((s) => s.setRepeatSendActive);
+  const repeatSend = useSessionStore((s) => s.repeatSendBySession[sessionId] ?? null);
+  const applySessionRepeatSend = useSessionStore((s) => s.applySessionRepeatSend);
+  const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
 
   const [mode, setMode] = useState<'text' | 'hex'>('text');
   const [textDraft, setTextDraft] = useState('');
@@ -32,65 +33,17 @@ export default function SendComposer({ sessionId }: Props) {
   const [lineEnding, setLineEnding] = useState<'none' | 'lf' | 'crlf'>('none');
   const [repeatCount, setRepeatCount] = useState(1);
   const [intervalMs, setIntervalMs] = useState(100);
-  const [sentCount, setSentCount] = useState(0);
-  const [sending, setSending] = useState(false);
+  const [oneShotSending, setOneShotSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const runIdRef = useRef(0);
-  const sendingRef = useRef(false);
-
-  useEffect(() => {
-    let disposed = false;
-    let unsubscribe: (() => void) | null = null;
-
-    void onSessionRepeatSend((event) => {
-      if (
-        event.sessionId !== sessionId
-        || event.runId !== runIdRef.current
-      ) {
-        return;
-      }
-
-      setSentCount(event.sentCount);
-
-      if (event.status === 'complete' || event.status === 'stopped') {
-        sendingRef.current = false;
-        setSending(false);
-        setRepeatSendActive(sessionId, false);
-        return;
-      }
-
-      if (event.status === 'error') {
-        sendingRef.current = false;
-        setSending(false);
-        setRepeatSendActive(sessionId, false);
-        setError(event.message ?? 'Repeat send failed');
-      }
-    }).then((cleanup) => {
-      if (disposed) cleanup();
-      else unsubscribe = cleanup;
-    });
-
-    return () => {
-      disposed = true;
-      unsubscribe?.();
-    };
-  }, [sessionId, setRepeatSendActive]);
-
-  useEffect(() => {
-    return () => {
-      const runId = runIdRef.current;
-      runIdRef.current += 1;
-      if (sendingRef.current) {
-        sendingRef.current = false;
-        void stopSessionRepeatSend(sessionId, runId).catch(() => {});
-      }
-      setRepeatSendActive(sessionId, false);
-    };
-  }, [sessionId, setRepeatSendActive]);
+  const oneShotSendingRef = useRef(false);
+  const repeatStartPendingRef = useRef(false);
 
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
+  const repeatSending = repeatSend !== null;
+  const sending = oneShotSending || repeatSending;
   const canSend = isConnected && !isFile && !sending;
 
   // Text validation
@@ -136,64 +89,79 @@ export default function SendComposer({ sessionId }: Props) {
   const isMulti = repeatCount > 1 || isInfinite;
 
   const startSend = async () => {
-    if (!canSend || !canSubmit || sendingRef.current) return;
+    if (
+      !canSend
+      || !canSubmit
+      || oneShotSendingRef.current
+      || repeatStartPendingRef.current
+    ) {
+      return;
+    }
 
     const interval = Math.max(1, Math.min(intervalMs, 100000));
     const runId = runIdRef.current + 1;
     const payloadBytes = buildPayloadBytes();
 
     runIdRef.current = runId;
-    setSentCount(0);
     setError(null);
 
     if (!isMulti) {
-      sendingRef.current = true;
-      setSending(true);
+      oneShotSendingRef.current = true;
+      setOneShotSending(true);
       try {
         await sendSessionBytes(sessionId, payloadBytes);
-        if (runIdRef.current === runId) setSentCount(1);
       } catch (e) {
         if (runIdRef.current === runId) {
           setError(e instanceof Error ? e.message : String(e));
         }
       } finally {
         if (runIdRef.current === runId) {
-          sendingRef.current = false;
-          setSending(false);
+          oneShotSendingRef.current = false;
+          setOneShotSending(false);
         }
       }
       return;
     }
 
-    sendingRef.current = true;
-    setSending(true);
-    setRepeatSendActive(sessionId, true);
+    const totalCount = isInfinite
+      ? undefined
+      : Math.max(1, Math.min(repeatCount, 100000));
+    repeatStartPendingRef.current = true;
+    applySessionRepeatSend({
+      sessionId,
+      runId,
+      status: 'started',
+      sentCount: 0,
+      totalCount,
+    });
     try {
       await startSessionRepeatSend(
         sessionId,
         payloadBytes,
-        isInfinite ? 0 : Math.max(1, Math.min(repeatCount, 100000)),
+        totalCount ?? 0,
         interval,
         runId,
       );
     } catch (e) {
-      if (runIdRef.current === runId) {
-        sendingRef.current = false;
-        setSending(false);
-        setRepeatSendActive(sessionId, false);
-        setError(e instanceof Error ? e.message : String(e));
-      }
+      const message = e instanceof Error ? e.message : String(e);
+      applySessionRepeatSend({
+        sessionId,
+        runId,
+        status: 'error',
+        sentCount: 0,
+        totalCount,
+        message,
+      });
+    } finally {
+      repeatStartPendingRef.current = false;
     }
   };
 
   const stopSend = () => {
-    const runId = runIdRef.current;
-    runIdRef.current += 1;
-    sendingRef.current = false;
-    setSending(false);
-    setRepeatSendActive(sessionId, false);
-    void stopSessionRepeatSend(sessionId, runId).catch((e) => {
-      setError(e instanceof Error ? e.message : String(e));
+    if (!repeatSend) return;
+    void stopSessionRepeatSend(sessionId, repeatSend.runId).catch((e) => {
+      const message = e instanceof Error ? e.message : String(e);
+      setSessionWorkspaceError(sessionId, `Could not stop repeat transmission: ${message}`);
     });
   };
 
@@ -210,13 +178,15 @@ export default function SendComposer({ sessionId }: Props) {
 
   // --- Button label ---
 
-  const btnLabel = sending
-    ? isMulti
-      ? isInfinite ? `Stop (${sentCount})` : `Stop (${sentCount}/${repeatCount})`
-      : 'Sending...'
-    : repeatCount === 0 ? 'Send ∞'
-    : repeatCount > 1 ? `Send x${repeatCount}`
-    : 'Send';
+  const btnLabel = repeatSend
+    ? repeatSend.totalCount === undefined
+      ? `Stop (${repeatSend.sentCount.toLocaleString()} / ∞)`
+      : `Stop (${repeatSend.sentCount.toLocaleString()} / ${repeatSend.totalCount.toLocaleString()})`
+    : oneShotSending
+      ? 'Sending...'
+      : repeatCount === 0 ? 'Send ∞'
+      : repeatCount > 1 ? `Send x${repeatCount}`
+      : 'Send';
 
   return (
     <div className="flex flex-col bg-slate-950">
@@ -248,9 +218,17 @@ export default function SendComposer({ sessionId }: Props) {
         <div className="flex-1" />
 
         <span className="w-32 text-right text-[10px]">
-          {isFile && <span className="text-amber-500">Read-only (file)</span>}
-          {!isConnected && !isFile && <span className="text-slate-600">Connect to send</span>}
-          {isConnected && !isFile && <span className="text-emerald-600">Ready to send</span>}
+          {isFile ? (
+            <span className="text-amber-500">Read-only (file)</span>
+          ) : repeatSend ? (
+            <span className="text-amber-400">Sending in background</span>
+          ) : oneShotSending ? (
+            <span className="text-cyan-500">Sending...</span>
+          ) : !isConnected ? (
+            <span className="text-slate-600">Connect to send</span>
+          ) : (
+            <span className="text-emerald-600">Ready to send</span>
+          )}
         </span>
       </div>
 
@@ -343,12 +321,12 @@ export default function SendComposer({ sessionId }: Props) {
           {/* Send / Stop — fixed width prevents layout shift */}
           <button
             onClick={() => {
-              if (sending && isMulti) stopSend();
+              if (repeatSending) stopSend();
               else void startSend();
             }}
-            disabled={sending ? !isMulti : (!canSend || !canSubmit)}
-            className={`w-28 py-1 text-xs rounded transition-colors ${
-              sending && isMulti
+            disabled={oneShotSending || (!repeatSending && (!canSend || !canSubmit))}
+            className={`w-36 py-1 text-xs rounded transition-colors ${
+              repeatSending
                 ? 'bg-red-800 hover:bg-red-700 text-red-200'
                 : 'bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-100'
             }`}

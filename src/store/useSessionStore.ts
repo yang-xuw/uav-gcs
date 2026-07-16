@@ -9,6 +9,7 @@ import type {
   RawFrameEvent,
   RemoteLogDownloadProgress,
   RemoteLogEntry,
+  SessionRepeatSendEvent,
   SessionConfig,
   SessionLogEntry,
   SessionPeerInfo,
@@ -570,7 +571,7 @@ interface SessionState {
   plotUiBySession: Record<string, PlotPanelUiState>;
   activePanelBySession: Record<string, SessionPanelTabId>;
   dynamicPanelsBySession: Record<string, MavlinkToolPanelTabId[]>;
-  repeatSendActiveBySession: Record<string, boolean>;
+  repeatSendBySession: Record<string, SessionRepeatSendEvent>;
   pendingMavlinkParamWritesBySession: Record<
     string,
     Record<string, PendingMavlinkParameterWrite>
@@ -604,7 +605,6 @@ interface SessionState {
   setSessionActivePanel: (sessionId: string, panel: SessionPanelTabId) => void;
   openSessionDynamicPanel: (sessionId: string, panel: MavlinkToolPanelTabId) => void;
   closeSessionDynamicPanel: (sessionId: string, panel: MavlinkToolPanelTabId) => void;
-  setRepeatSendActive: (sessionId: string, active: boolean) => void;
   trackMavlinkParameterWrite: (
     sessionId: string,
     key: string,
@@ -617,6 +617,7 @@ interface SessionState {
 
   // Event appliers
   applySessionStatus: (event: SessionStatusEvent) => void;
+  applySessionRepeatSend: (event: SessionRepeatSendEvent) => void;
   applyRawFrames: (events: RawFrameEvent[]) => void;
   applyDecodedMessages: (events: DecodedMessage[]) => void;
   applyMavlinkParams: (events: MavlinkParameterValue[]) => void;
@@ -845,7 +846,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   plotUiBySession: {},
   activePanelBySession: {},
   dynamicPanelsBySession: {},
-  repeatSendActiveBySession: {},
+  repeatSendBySession: {},
   pendingMavlinkParamWritesBySession: {},
   sessionStartedAtMsById: {},
   sessionStatusMessageById: {},
@@ -900,7 +901,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         plotUiBySession: withoutKey(s.plotUiBySession, sessionId),
         activePanelBySession: withoutKey(s.activePanelBySession, sessionId),
         dynamicPanelsBySession: withoutKey(s.dynamicPanelsBySession, sessionId),
-        repeatSendActiveBySession: withoutKey(s.repeatSendActiveBySession, sessionId),
+        repeatSendBySession: withoutKey(s.repeatSendBySession, sessionId),
         pendingMavlinkParamWritesBySession: withoutKey(
           s.pendingMavlinkParamWritesBySession,
           sessionId,
@@ -951,13 +952,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           (item) => item !== panel,
         ),
       },
-    })),
-
-  setRepeatSendActive: (sessionId, active) =>
-    set((s) => ({
-      repeatSendActiveBySession: active
-        ? { ...s.repeatSendActiveBySession, [sessionId]: true }
-        : withoutKey(s.repeatSendActiveBySession, sessionId),
     })),
 
   trackMavlinkParameterWrite: (sessionId, key, write) => {
@@ -1067,8 +1061,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           : s.pendingMavlinkParamWritesBySession;
       const nextRepeatSendState =
         event.status === 'idle' || event.status === 'error'
-          ? withoutKey(s.repeatSendActiveBySession, sid)
-          : s.repeatSendActiveBySession;
+          ? withoutKey(s.repeatSendBySession, sid)
+          : s.repeatSendBySession;
 
       const clearChannelDescriptors = isFileReload
         ? { ...s.channelDescriptorsBySession, [sid]: [] }
@@ -1135,7 +1129,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         decodedGroupsBySession: clearDecodedGroups,
         mavlinkParamsBySession: clearMavlinkParams,
         pendingMavlinkParamWritesBySession: clearPendingMavlinkWrites,
-        repeatSendActiveBySession: nextRepeatSendState,
+        repeatSendBySession: nextRepeatSendState,
         mavlinkProtocolStatsBySession: clearMavlinkStats,
         channelDescriptorsBySession: clearChannelDescriptors,
         channelSamplesBySession: clearSamples,
@@ -1146,6 +1140,40 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         remoteLogCatalogBySession: nextRemoteLogCatalog,
         remoteLogDownloadBySession: nextRemoteLogDownload,
         workspaceErrorsBySession: nextWorkspaceErrors,
+      };
+    }),
+
+  applySessionRepeatSend: (event) =>
+    set((s) => {
+      const current = s.repeatSendBySession[event.sessionId];
+      const isActive = event.status === 'started' || event.status === 'progress';
+
+      if (isActive) {
+        if (
+          event.status === 'progress'
+          && current
+          && current.runId !== event.runId
+        ) {
+          return {};
+        }
+        return {
+          repeatSendBySession: {
+            ...s.repeatSendBySession,
+            [event.sessionId]: event,
+          },
+        };
+      }
+
+      if (current && current.runId !== event.runId) return {};
+
+      return {
+        repeatSendBySession: withoutKey(s.repeatSendBySession, event.sessionId),
+        workspaceErrorsBySession: event.status === 'error'
+          ? {
+              ...s.workspaceErrorsBySession,
+              [event.sessionId]: event.message ?? 'Repeat send failed',
+            }
+          : s.workspaceErrorsBySession,
       };
     }),
 

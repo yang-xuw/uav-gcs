@@ -5,6 +5,8 @@ import {
   useSessionStore,
 } from '../../store/useSessionStore';
 import type { SessionLogEntry } from '../../services/SessionBridge';
+import PanelEmptyState from './shared/PanelEmptyState';
+import { PanelToolbar, PanelToolbarSpacer } from './shared/PanelToolbar';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -77,11 +79,10 @@ export default function SessionLogPanel({ sessionId }: Props) {
 
   return (
     <div className="flex flex-col h-full bg-slate-950">
-      {/* Toolbar */}
-      <div className="flex h-9 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-900 px-3 text-xs">
+      <PanelToolbar>
         <span className="text-slate-500 tabular-nums">{rendered.length} entries</span>
 
-        <div className="flex-1" />
+        <PanelToolbarSpacer />
 
         <button
           onClick={handlePause}
@@ -107,14 +108,14 @@ export default function SessionLogPanel({ sessionId }: Props) {
         >
           Clear
         </button>
-      </div>
+      </PanelToolbar>
 
       {/* List */}
       <div ref={listRef} className="flex-1 overflow-auto p-2 [&::-webkit-scrollbar]:hidden">
         {rendered.length === 0 ? (
-          <div className="flex items-center justify-center h-full text-xs text-slate-600">
+          <PanelEmptyState>
             {isLive ? 'No logs emitted yet.' : 'Connect to observe logs.'}
-          </div>
+          </PanelEmptyState>
         ) : (
           <div className="inline-block min-w-full">
             {rendered.map((entry, i) => (

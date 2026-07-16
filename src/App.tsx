@@ -15,7 +15,6 @@ import { useSessionEvents } from './services/useSessionEvents';
 import { useSessionRecovery } from './services/useSessionRecovery';
 import { useAppLogStore } from './store/useAppLogStore';
 import { useAppPreferencesStore } from './store/useAppPreferencesStore';
-import { requestConfirmation } from './store/useConfirmDialogStore';
 import { useSessionStore } from './store/useSessionStore';
 
 interface LastWorkspace {
@@ -102,23 +101,9 @@ function GroundStationApp() {
   }, [activeTool, workspaceSection]);
 
   useEffect(() => {
-    const handleKeyDown = async (event: KeyboardEvent) => {
+    const handleKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey && event.altKey && event.key.toLowerCase() === 'l') {
         event.preventDefault();
-        const sessionState = useSessionStore.getState();
-        const currentSessionId = sessionState.activeSessionId;
-        if (
-          currentSessionId
-          && sessionState.repeatSendActiveBySession[currentSessionId]
-          && !await requestConfirmation({
-            title: 'Leave Console?',
-            message: 'A repeat send is running. Opening Diagnostics will stop the repeated transmission.',
-            confirmLabel: 'Open Diagnostics',
-            tone: 'warning',
-          })
-        ) {
-          return;
-        }
         setActiveTool('diagnostics');
         setWorkspaceSection('tools');
       }
@@ -141,22 +126,7 @@ function GroundStationApp() {
     setShowCreateDialog(true);
   };
 
-  const selectWorkspaceSection = async (nextSection: WorkspaceSection) => {
-    const leavingActiveSession = nextSection === 'tools' || nextSection !== activeResourceSection;
-    if (
-      leavingActiveSession
-      && activeSessionId
-      && useSessionStore.getState().repeatSendActiveBySession[activeSessionId]
-      && !await requestConfirmation({
-        title: 'Leave current workspace?',
-        message: 'A repeat send is running in Console. Leaving this workspace will stop the repeated transmission.',
-        confirmLabel: 'Leave Workspace',
-        tone: 'warning',
-      })
-    ) {
-      return;
-    }
-
+  const selectWorkspaceSection = (nextSection: WorkspaceSection) => {
     setWorkspaceSection(nextSection);
     if (nextSection === 'tools') {
       if (preferences.sidebarCollapsed) {

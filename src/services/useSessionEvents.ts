@@ -12,6 +12,7 @@ import {
   onSessionPeers,
   onSessionRemoteLogCatalog,
   onSessionRemoteLogDownloadProgress,
+  onSessionRepeatSend,
   listParsers,
   type ChannelDescriptor,
   type ChannelSample,
@@ -139,6 +140,10 @@ export function useSessionEvents() {
 
     register(onSessionStatus((event) => {
       useSessionStore.getState().applySessionStatus(event);
+    }));
+
+    register(onSessionRepeatSend((event) => {
+      useSessionStore.getState().applySessionRepeatSend(event);
     }));
 
     register(onSessionRawFrames((events) => {

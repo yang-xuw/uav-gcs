@@ -5,8 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Grid2X2, Plus, Rows3 } from 'lucide-react';
 import {
@@ -24,13 +22,15 @@ import PlotChartPanel, {
   type PlotMessageOption,
 } from './PlotChartPanel';
 import type { ChannelDescriptor, ChannelSample } from '../../services/SessionBridge';
+import PanelEmptyState from './shared/PanelEmptyState';
+import { PanelToolbar, PanelToolbarSpacer } from './shared/PanelToolbar';
+import SplitPane from './shared/SplitPane';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 const MIN_TWO_COLUMN_WIDTH = 860;
-const COLUMN_GAP_PX = 8;
 const MIN_COLUMN_PERCENT = 30;
 const MAX_COLUMN_PERCENT = 70;
 const ULG_OVERVIEW_SETTLE_MS = 150;
@@ -489,7 +489,6 @@ export default function PlotPanel({ sessionId }: Props) {
 
   const { charts, clearEpoch, layoutMode, columnSplitPercent } = plotUi;
   const [contentWidth, setContentWidth] = useState(0);
-  const [isResizingColumns, setIsResizingColumns] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const filteredDescriptors = useMemo(
@@ -620,86 +619,38 @@ export default function PlotPanel({ sessionId }: Props) {
     });
   }, [sessionId, updatePlotUi]);
 
-  const updateColumnSplit = useCallback((clientX: number) => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-
-    const rect = container.getBoundingClientRect();
-    const availableWidth = rect.width - COLUMN_GAP_PX;
-    if (availableWidth <= 0) return;
-
-    const leftColumnWidth = clientX - rect.left - COLUMN_GAP_PX / 2;
-    const percent = (leftColumnWidth / availableWidth) * 100;
-    setColumnSplitPercent(percent);
-  }, [setColumnSplitPercent]);
-
-  const handleDividerPointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.currentTarget.setPointerCapture(event.pointerId);
-      setIsResizingColumns(true);
-      updateColumnSplit(event.clientX);
-    },
-    [updateColumnSplit],
-  );
-
-  const handleDividerPointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-      updateColumnSplit(event.clientX);
-    },
-    [updateColumnSplit],
-  );
-
-  const handleDividerPointerEnd = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
-      setIsResizingColumns(false);
-    },
-    [],
-  );
-
-  const handleDividerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    event.preventDefault();
-    const direction = event.key === 'ArrowLeft' ? -2 : 2;
-    setColumnSplitPercent(columnSplitPercent + direction);
-  }, [columnSplitPercent, setColumnSplitPercent]);
-
   // --- Render ---
 
   const renderContent = () => {
     if (unsupported) {
       return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
+        <PanelEmptyState>
           This parser does not expose numeric channels.
-        </div>
+        </PanelEmptyState>
       );
     }
 
     if (!isLive && availableChannels.length === 0) {
       return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
+        <PanelEmptyState>
           Connect to observe numeric channels.
-        </div>
+        </PanelEmptyState>
       );
     }
 
     if (isLive && availableChannels.length === 0) {
       return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
+        <PanelEmptyState>
           No numeric channels observed yet.
-        </div>
+        </PanelEmptyState>
       );
     }
 
     if (charts.length === 0) {
       return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
+        <PanelEmptyState>
           Create a chart and select channels to plot.
-        </div>
+        </PanelEmptyState>
       );
     }
 
@@ -733,47 +684,15 @@ export default function PlotPanel({ sessionId }: Props) {
         className="plot-scrollbar flex-1 overflow-y-scroll [scrollbar-gutter:stable]"
       >
         {showTwoColumns ? (
-          <div className="flex items-stretch">
-            <div
-              className="min-w-0 basis-0"
-              style={{ flexGrow: columnSplitPercent }}
-            >
-              {leftCharts.map(renderChart)}
-            </div>
-
-            <div
-              role="separator"
-              aria-label="Resize plot columns"
-              aria-orientation="vertical"
-              aria-valuemin={MIN_COLUMN_PERCENT}
-              aria-valuemax={MAX_COLUMN_PERCENT}
-              aria-valuenow={Math.round(columnSplitPercent)}
-              tabIndex={0}
-              onPointerDown={handleDividerPointerDown}
-              onPointerMove={handleDividerPointerMove}
-              onPointerUp={handleDividerPointerEnd}
-              onPointerCancel={handleDividerPointerEnd}
-              onDoubleClick={() => setColumnSplitPercent(50)}
-              onKeyDown={handleDividerKeyDown}
-              className="group relative z-30 w-2 shrink-0 cursor-col-resize touch-none outline-none"
-              title="Drag to resize columns; double-click to reset"
-            >
-              <div
-                className={`mx-auto h-full w-px transition-colors ${
-                  isResizingColumns
-                    ? 'bg-emerald-400'
-                    : 'bg-slate-700 group-hover:bg-emerald-500 group-focus-visible:bg-emerald-400'
-                }`}
-              />
-            </div>
-
-            <div
-              className="min-w-0 basis-0"
-              style={{ flexGrow: 100 - columnSplitPercent }}
-            >
-              {rightCharts.map(renderChart)}
-            </div>
-          </div>
+          <SplitPane
+            start={leftCharts.map(renderChart)}
+            end={rightCharts.map(renderChart)}
+            value={columnSplitPercent}
+            onValueChange={setColumnSplitPercent}
+            min={MIN_COLUMN_PERCENT}
+            max={MAX_COLUMN_PERCENT}
+            separatorLabel="Resize plot columns"
+          />
         ) : (
           <div>{leftCharts.map(renderChart)}</div>
         )}
@@ -783,8 +702,7 @@ export default function PlotPanel({ sessionId }: Props) {
 
   return (
     <div className="flex flex-col h-full bg-slate-950">
-      {/* Toolbar */}
-      <div className="flex h-9 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-900 px-3 text-xs">
+      <PanelToolbar>
         <button
           onClick={handleClear}
           className="px-2 py-0.5 text-[10px] text-slate-500 hover:text-red-400 transition-colors"
@@ -796,7 +714,7 @@ export default function PlotPanel({ sessionId }: Props) {
           {messageOptions.length} messages / {availableChannels.length} channels / {charts.length} charts
         </span>
 
-        <div className="flex-1" />
+        <PanelToolbarSpacer />
 
         <div className="flex h-6 items-center overflow-hidden rounded border border-slate-700 bg-slate-950">
           <button
@@ -836,7 +754,7 @@ export default function PlotPanel({ sessionId }: Props) {
         >
           <Plus size={12} /> Add Chart
         </button>
-      </div>
+      </PanelToolbar>
 
       {/* Content */}
       <div className="flex-1 overflow-hidden flex flex-col">{renderContent()}</div>

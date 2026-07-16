@@ -11,6 +11,8 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Use `SessionBridge.ts` for session IPC and `TauriBridge.ts` for bootloader IPC.
 - Register every new Tauri command in `src-tauri/src/lib.rs`.
 - Preserve existing session, parser, and store contracts when adding panels.
+- Register session panels through `workspace/sessionPanelRegistry.ts`; keep tab
+  metadata, availability, preloading, and component selection declarative.
 - Do not edit `src/data/px4ParameterMetadata.generated.ts` manually.
 - Do not thin ULG samples. The Plot panel must receive all retained ULG data.
 - File sessions are read-only and are opened from the Logs workspace, not
@@ -47,7 +49,8 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Live, Logs, and Tools resource workspaces with parser-capability-aware views.
 - Session-scoped view tabs and error reporting.
 - Session-scoped dynamic tabs and MAVLink parameter write acknowledgements.
-- Repeat TX prompts before navigation stops an active send run.
+- Repeat TX runs in the Rust session worker, survives panel/workspace/session
+  navigation, and reports progress through the application-level event store.
 - Two-step confirmation for ARM, DISARM, and RTL flight commands.
 - Embedded firmware and diagnostics panels under Tools; firmware progress stays
   active while navigating between workspaces.
@@ -115,8 +118,9 @@ src/
 │       ├── OpenFileButton.tsx      # Opens .ugs/.hlog/.ulg from Logs
 │       ├── SessionCreateDialog.tsx # Live transports and parser selection
 │       ├── SessionToolbar.tsx      # Connect state and peer selector
-│       ├── SessionWorkspace.tsx    # Base and dynamic tabs
-│       ├── sessionPanelPreload.ts  # Lazy loaders and idle preload
+│       ├── SessionWorkspace.tsx    # Session shell composition
+│       ├── workspace/              # Panel registry, navigation, tabs, and host
+│       ├── shared/                 # Shared toolbar, empty state, and split pane
 │       ├── IoPanel.tsx             # RX/TX workspace
 │       ├── RawFrameList.tsx        # Virtualized complete raw-data display
 │       ├── SendComposer.tsx

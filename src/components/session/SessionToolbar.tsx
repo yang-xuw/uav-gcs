@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ChevronDown, FileText, MoreHorizontal, Pencil, Radio, Save, Users } from 'lucide-react';
+import { Activity, ChevronDown, FileText, MoreHorizontal, Pencil, Radio, Save, SendHorizontal, Users } from 'lucide-react';
 import {
   EMPTY_RAW_FRAMES,
   EMPTY_SESSION_PEERS,
@@ -11,6 +11,7 @@ import { appendAppLog } from '../../store/useAppLogStore';
 import { requestConfirmation } from '../../store/useConfirmDialogStore';
 import { showToast } from '../../store/useToastStore';
 import type { SessionPeerInfo, TransportConfig } from '../../services/SessionBridge';
+import { formatRepeatSendProgress } from './repeatSendUi';
 
 interface Props {
   sessionId: string;
@@ -250,8 +251,8 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const hasArchivePeers = useSessionStore((s) => (s.peersBySession[sessionId]?.length ?? 0) > 0);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
-  const repeatSendActive = useSessionStore(
-    (s) => Boolean(s.repeatSendActiveBySession[sessionId]),
+  const repeatSend = useSessionStore(
+    (s) => s.repeatSendBySession[sessionId] ?? null,
   );
   const [savingArchive, setSavingArchive] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -294,10 +295,10 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
 
   const handleDisconnect = async () => {
     if (
-      repeatSendActive
+      repeatSend
       && !await requestConfirmation({
         title: isFile ? 'Close document?' : 'Disconnect session?',
-        message: 'A repeat send is running in Console. Continuing will stop the repeated transmission.',
+        message: 'A repeat transmission is still running. Disconnecting will stop it.',
         confirmLabel: isFile ? 'Close Document' : 'Disconnect',
         tone: 'danger',
       })
@@ -387,6 +388,16 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
           <span className={`h-2 w-2 rounded-full ${statusTone}`} />
           <span className="max-[900px]:hidden">{statusLabel}</span>
         </span>
+
+        {repeatSend && (
+          <span
+            className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-md border border-amber-800/70 bg-amber-950/50 px-2 text-[10px] font-medium leading-none text-amber-300"
+            title={`Repeat transmission is running: ${formatRepeatSendProgress(repeatSend)}`}
+          >
+            <SendHorizontal size={11} />
+            <span>Sending {formatRepeatSendProgress(repeatSend)}</span>
+          </span>
+        )}
 
         {isArchive && (
           <span className="rounded-md bg-cyan-950/60 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-cyan-300 max-[1050px]:hidden">

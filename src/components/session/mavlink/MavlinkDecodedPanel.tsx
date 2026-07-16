@@ -13,6 +13,8 @@ import {
   type MavlinkSourceStats,
 } from '../../../store/useSessionStore';
 import DecodedMessageDetail from '../DecodedMessageDetail';
+import PanelEmptyState from '../shared/PanelEmptyState';
+import { PanelToolbar, PanelToolbarSpacer } from '../shared/PanelToolbar';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -342,25 +344,25 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
   const renderContent = () => {
     if (!isLive && sorted.length === 0) {
       return (
-        <div className="flex h-full items-center justify-center text-xs text-slate-600">
+        <PanelEmptyState>
           Connect to inspect MAVLink messages.
-        </div>
+        </PanelEmptyState>
       );
     }
 
     if (isLive && sorted.length === 0) {
       return (
-        <div className="flex h-full items-center justify-center text-xs text-slate-600">
+        <PanelEmptyState>
           No MAVLink messages observed yet.
-        </div>
+        </PanelEmptyState>
       );
     }
 
     if (query.trim() && filtered.length === 0) {
       return (
-        <div className="flex h-full items-center justify-center text-xs text-slate-600">
+        <PanelEmptyState>
           No matching MAVLink messages.
-        </div>
+        </PanelEmptyState>
       );
     }
 
@@ -430,7 +432,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
-      <div className="flex h-9 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-900 px-3 text-xs">
+      <PanelToolbar>
         <span className="font-semibold text-slate-300">MAVLink Inspector</span>
         <span className="text-slate-500 tabular-nums">
           {sorted.length} messages / {totalCount.toLocaleString()} packets
@@ -445,7 +447,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
           className="w-64 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
         />
 
-        <div className="flex-1" />
+        <PanelToolbarSpacer />
 
         <button
           type="button"
@@ -469,7 +471,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
           <Trash2 size={12} />
           <span>Clear</span>
         </button>
-      </div>
+      </PanelToolbar>
 
       {sourceRows.length > 0 && (
         <ProtocolStatsPanel sources={sourceRows} />

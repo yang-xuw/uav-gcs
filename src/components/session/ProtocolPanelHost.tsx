@@ -1,9 +1,8 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
 import { useSessionStore } from '../../store/useSessionStore';
-import { loadMavlinkFlightPanel } from './protocolPanelPreload';
-import type { MavlinkToolPanelTabId } from './sessionPanelPreload';
-
-const MavlinkFlightPanel = lazy(loadMavlinkFlightPanel);
+import type { MavlinkToolPanelTabId } from '../../models/sessionWorkspace';
+import { getProtocolPanelDescriptor } from './workspace/sessionPanelRegistry';
+import PanelEmptyState from './shared/PanelEmptyState';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -29,30 +28,32 @@ export default function ProtocolPanelHost({ sessionId, onOpenPanel }: Props) {
 
   if (!panelId) {
     return (
-      <div className="flex items-center justify-center h-full text-xs text-slate-600">
+      <PanelEmptyState>
         This parser does not expose a protocol-specific panel.
-      </div>
+      </PanelEmptyState>
     );
   }
 
-  switch (panelId) {
-    case 'mavlink-flight':
-      return (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center h-full text-xs text-slate-600">
-              Loading protocol panel...
-            </div>
-          }
-        >
-          <MavlinkFlightPanel sessionId={sessionId} onOpenPanel={onOpenPanel} />
-        </Suspense>
-      );
-    default:
-      return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
-          Unknown protocol panel: {panelId}
-        </div>
-      );
+  const panel = getProtocolPanelDescriptor(panelId);
+  if (!panel) {
+    return (
+      <PanelEmptyState>
+        Unknown protocol panel: {panelId}
+      </PanelEmptyState>
+    );
   }
+
+  const Panel = panel.Component;
+
+  return (
+    <Suspense
+      fallback={
+        <PanelEmptyState>
+          Loading protocol panel...
+        </PanelEmptyState>
+      }
+    >
+      <Panel sessionId={sessionId} onOpenPanel={onOpenPanel} />
+    </Suspense>
+  );
 }

@@ -6,8 +6,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ListEnd, Pause, Play, Trash2, WrapText } from 'lucide-react';
 import {
@@ -22,14 +20,13 @@ import {
 import type { RawFrameEvent } from '../../services/SessionBridge';
 import RawFrameList from './RawFrameList';
 import SendComposer from './SendComposer';
+import { PanelToolbar } from './shared/PanelToolbar';
+import SplitPane from './shared/SplitPane';
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const COLUMN_GAP_PX = 8;
-const MIN_COLUMN_PERCENT = 30;
-const MAX_COLUMN_PERCENT = 70;
 const DEFAULT_LEFT_PERCENT = 55;
 const MIN_TWO_COLUMN_WIDTH = 860;
 const TOOLBAR_SCROLL_CLASS_NAME =
@@ -432,7 +429,6 @@ export default function IoPanel({ sessionId }: Props) {
   const setRawFrameLimit = useSessionStore((s) => s.setRawFrameLimit);
 
   const [leftPercent, setLeftPercent] = useState(DEFAULT_LEFT_PERCENT);
-  const [isResizingCol, setIsResizingCol] = useState(false);
   const [contentWidth, setContentWidth] = useState(0);
 
   const [rxPaused, setRxPaused] = useState(false);
@@ -498,45 +494,6 @@ export default function IoPanel({ sessionId }: Props) {
       return true;
     });
   }, [txFrames]);
-
-  // --- Column divider ---
-
-  const updateColumnSplit = useCallback((clientX: number) => {
-    const container = contentRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const width = rect.width - COLUMN_GAP_PX;
-    if (width <= 0) return;
-    const leftWidth = clientX - rect.left - COLUMN_GAP_PX / 2;
-    setLeftPercent(clamp((leftWidth / width) * 100, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT));
-  }, []);
-
-  const onColPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setIsResizingCol(true);
-    updateColumnSplit(event.clientX);
-  }, [updateColumnSplit]);
-
-  const onColPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    updateColumnSplit(event.clientX);
-  }, [updateColumnSplit]);
-
-  const onColPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    setIsResizingCol(false);
-  }, []);
-
-  const onColKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    event.preventDefault();
-    setLeftPercent((cur) =>
-      clamp(cur + (event.key === 'ArrowLeft' ? -2 : 2), MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT),
-    );
-  }, []);
 
   // --- Shared actions ---
 
@@ -690,79 +647,57 @@ export default function IoPanel({ sessionId }: Props) {
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
-      <div className="h-9 shrink-0 border-b border-slate-800 bg-slate-900 text-xs">
-        {showTwoColumns ? (
-          <div className="flex h-full items-stretch">
-            <div className="min-w-0 basis-0" style={{ flexGrow: leftPercent }}>
-              <ToolbarScrollContainer>
-                {clearRxButton}
-                <div className="min-w-6 flex-1" />
-                {rxToolbar}
-              </ToolbarScrollContainer>
-            </div>
+      <PanelToolbar flush>
+        <div className="h-full min-w-0 flex-1">
+          {showTwoColumns ? (
+            <div className="flex h-full items-stretch">
+              <div className="min-w-0 basis-0" style={{ flexGrow: leftPercent }}>
+                <ToolbarScrollContainer>
+                  {clearRxButton}
+                  <div className="min-w-6 flex-1" />
+                  {rxToolbar}
+                </ToolbarScrollContainer>
+              </div>
 
-            <div className="flex w-2 shrink-0 items-center justify-center self-stretch">
-              <div className="h-full w-px bg-slate-700" />
-            </div>
+              <div className="flex w-2 shrink-0 items-center justify-center self-stretch">
+                <div className="h-full w-px bg-slate-700" />
+              </div>
 
-            <div className="min-w-0 basis-0" style={{ flexGrow: 100 - leftPercent }}>
-              <ToolbarScrollContainer>
-                {clearTxButton}
-                <div className="min-w-6 flex-1" />
-                {txToolbar}
-              </ToolbarScrollContainer>
+              <div className="min-w-0 basis-0" style={{ flexGrow: 100 - leftPercent }}>
+                <ToolbarScrollContainer>
+                  {clearTxButton}
+                  <div className="min-w-6 flex-1" />
+                  {txToolbar}
+                </ToolbarScrollContainer>
+              </div>
             </div>
-          </div>
-        ) : (
-          <ToolbarScrollContainer>
-            {clearRxButton}
-            <div className="min-w-6 flex-1" />
-            {rxToolbar}
-            <div className="h-6 w-px shrink-0 bg-slate-800" />
-            {clearTxButton}
-            <div className="min-w-6 flex-1" />
-            {txToolbar}
-          </ToolbarScrollContainer>
-        )}
-      </div>
+          ) : (
+            <ToolbarScrollContainer>
+              {clearRxButton}
+              <div className="min-w-6 flex-1" />
+              {rxToolbar}
+              <div className="h-6 w-px shrink-0 bg-slate-800" />
+              {clearTxButton}
+              <div className="min-w-6 flex-1" />
+              {txToolbar}
+            </ToolbarScrollContainer>
+          )}
+        </div>
+      </PanelToolbar>
 
       <div ref={contentRef} className="min-h-0 flex-1 overflow-hidden">
         {showTwoColumns ? (
-          <div className="flex h-full items-stretch">
-            <div className="min-w-0 basis-0 overflow-hidden" style={{ flexGrow: leftPercent }}>
-              {rxPane}
-            </div>
-
-            <div
-              role="separator"
-              aria-label="Resize I/O columns"
-              aria-orientation="vertical"
-              aria-valuemin={MIN_COLUMN_PERCENT}
-              aria-valuemax={MAX_COLUMN_PERCENT}
-              aria-valuenow={Math.round(leftPercent)}
-              tabIndex={0}
-              onPointerDown={onColPointerDown}
-              onPointerMove={onColPointerMove}
-              onPointerUp={onColPointerUp}
-              onPointerCancel={onColPointerUp}
-              onDoubleClick={() => setLeftPercent(DEFAULT_LEFT_PERCENT)}
-              onKeyDown={onColKeyDown}
-              className="group relative z-30 w-2 shrink-0 cursor-col-resize touch-none outline-none"
-              title="Drag to resize columns; double-click to reset"
-            >
-              <div
-                className={`mx-auto h-full w-px transition-colors ${
-                  isResizingCol
-                    ? 'bg-emerald-400'
-                    : 'bg-slate-700 group-hover:bg-emerald-500 group-focus-visible:bg-emerald-400'
-                }`}
-              />
-            </div>
-
-            <div className="min-w-0 basis-0 overflow-hidden" style={{ flexGrow: 100 - leftPercent }}>
-              {txPanel}
-            </div>
-          </div>
+          <SplitPane
+            start={rxPane}
+            end={txPanel}
+            value={leftPercent}
+            onValueChange={setLeftPercent}
+            resetValue={DEFAULT_LEFT_PERCENT}
+            separatorLabel="Resize I/O columns"
+            className="h-full"
+            startClassName="overflow-hidden"
+            endClassName="overflow-hidden"
+          />
         ) : (
           <div className="flex h-full flex-col">
             <div className="min-h-0 flex-1 overflow-hidden">{rxPane}</div>

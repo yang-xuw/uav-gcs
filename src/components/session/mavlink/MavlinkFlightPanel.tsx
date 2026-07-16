@@ -4,7 +4,7 @@ import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet';
 import { useSessionStore } from '../../../store/useSessionStore';
 import { sendSessionProtocolCommand } from '../../../services/SessionBridge';
 import { useMavlinkFlightState, FALLBACK_LAT, FALLBACK_LON } from './useMavlinkSelectors';
-import type { MavlinkToolPanelTabId } from '../sessionPanelPreload';
+import type { MavlinkToolPanelTabId } from '../../../models/sessionWorkspace';
 
 // ---------------------------------------------------------------------------
 // Props

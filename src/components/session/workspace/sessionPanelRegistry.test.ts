@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  ParserCapabilities,
+  SessionConfig,
+} from '../../../services/SessionBridge';
+import {
+  BASE_SESSION_PANEL_DESCRIPTORS,
+  getAvailableBaseSessionPanels,
+  getSessionPanelDescriptor,
+  SESSION_PANEL_REGISTRY,
+} from './sessionPanelRegistry';
+import { resolveActiveSessionPanel } from './useSessionPanelNavigation';
+
+const noCapabilities: ParserCapabilities = {
+  decodedView: false,
+  numericChannels: false,
+  protocolPanel: null,
+  txTemplates: false,
+};
+
+const fullCapabilities: ParserCapabilities = {
+  decodedView: true,
+  numericChannels: true,
+  protocolPanel: 'mavlink-flight',
+  txTemplates: true,
+};
+
+function sessionConfig(overrides: Partial<SessionConfig> = {}): SessionConfig {
+  return {
+    id: 'test-session',
+    name: 'Test Session',
+    transport: { kind: 'tcp-client', host: '127.0.0.1', port: 14550 },
+    parser: { id: 'raw' },
+    ...overrides,
+  };
+}
+
+describe('session panel registry', () => {
+  it('registers every panel id exactly once', () => {
+    expect(Object.keys(SESSION_PANEL_REGISTRY).sort()).toEqual([
+      'decoded',
+      'io',
+      'logs',
+      'mavlink-params',
+      'mavlink-sdlogs',
+      'plot',
+      'protocol',
+    ]);
+  });
+
+  it('keeps the basic console and events available for raw live sessions', () => {
+    const panels = getAvailableBaseSessionPanels({
+      config: sessionConfig(),
+      capabilities: noCapabilities,
+    });
+
+    expect(panels.map((panel) => panel.id)).toEqual(['io', 'logs']);
+  });
+
+  it('exposes all base panels for a fully capable live parser', () => {
+    const panels = getAvailableBaseSessionPanels({
+      config: sessionConfig({ parser: { id: 'mavlink' } }),
+      capabilities: fullCapabilities,
+    });
+
+    expect(panels.map((panel) => panel.id)).toEqual([
+      'protocol',
+      'decoded',
+      'plot',
+      'io',
+      'logs',
+    ]);
+  });
+
+  it('hides Console for parser files but retains it for UGS archives', () => {
+    const hlogPanels = getAvailableBaseSessionPanels({
+      config: sessionConfig({
+        transport: { kind: 'file', path: '/tmp/flight.hlog', readOnly: true },
+        parser: { id: 'hlog' },
+      }),
+      capabilities: fullCapabilities,
+    });
+    const archivePanels = getAvailableBaseSessionPanels({
+      config: sessionConfig({
+        transport: { kind: 'file', path: '/tmp/flight.ugs', readOnly: true },
+      }),
+      capabilities: noCapabilities,
+    });
+
+    expect(hlogPanels.some((panel) => panel.id === 'io')).toBe(false);
+    expect(archivePanels.some((panel) => panel.id === 'io')).toBe(true);
+  });
+
+  it('limits dynamic MAVLink tools to MAVLink sessions', () => {
+    const descriptor = getSessionPanelDescriptor('mavlink-params');
+
+    expect(descriptor.kind).toBe('dynamic');
+    expect(descriptor.isAvailable({
+      config: sessionConfig({ parser: { id: 'mavlink' } }),
+      capabilities: fullCapabilities,
+    })).toBe(true);
+    expect(descriptor.isAvailable({
+      config: sessionConfig(),
+      capabilities: noCapabilities,
+    })).toBe(false);
+  });
+});
+
+describe('active session panel resolution', () => {
+  it('keeps an available requested panel', () => {
+    expect(resolveActiveSessionPanel(
+      'io',
+      BASE_SESSION_PANEL_DESCRIPTORS,
+      [],
+    )).toBe('io');
+  });
+
+  it('falls back to the first available base panel', () => {
+    const basePanels = BASE_SESSION_PANEL_DESCRIPTORS.filter(
+      (panel) => panel.id === 'plot' || panel.id === 'logs',
+    );
+
+    expect(resolveActiveSessionPanel('mavlink-params', basePanels, [])).toBe('plot');
+  });
+
+  it('keeps an open dynamic panel active', () => {
+    expect(resolveActiveSessionPanel(
+      'mavlink-sdlogs',
+      BASE_SESSION_PANEL_DESCRIPTORS,
+      ['mavlink-sdlogs'],
+    )).toBe('mavlink-sdlogs');
+  });
+});
+

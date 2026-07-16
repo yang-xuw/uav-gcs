@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, RefreshCw } from 'lucide-react';
 import { useSessionStore } from '../../store/useSessionStore';
-import { requestConfirmation } from '../../store/useConfirmDialogStore';
 import { showToast } from '../../store/useToastStore';
 import Button from '../ui/Button';
 import AnchoredPopover from '../ui/AnchoredPopover';
@@ -256,22 +255,6 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
   const handleSubmit = async () => {
     if (!name.trim()) return;
-
-    const sessionState = useSessionStore.getState();
-    const currentSessionId = sessionState.activeSessionId;
-    if (
-      !isEdit
-      && currentSessionId
-      && sessionState.repeatSendActiveBySession[currentSessionId]
-      && !await requestConfirmation({
-        title: 'Create another connection?',
-        message: 'A repeat send is running in Console. Creating this connection will stop the repeated transmission.',
-        confirmLabel: 'Create Connection',
-        tone: 'warning',
-      })
-    ) {
-      return;
-    }
 
     const transport = buildTransport();
     if (!transport) return;

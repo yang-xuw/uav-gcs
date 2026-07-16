@@ -9,6 +9,8 @@ import {
 } from '../../store/useSessionStore';
 import DecodedMessageDetail from './DecodedMessageDetail';
 import MavlinkDecodedPanel from './mavlink/MavlinkDecodedPanel';
+import PanelEmptyState from './shared/PanelEmptyState';
+import { PanelToolbar, PanelToolbarSpacer } from './shared/PanelToolbar';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -172,33 +174,33 @@ function GenericDecodedMessagesPanel({ sessionId }: Props) {
   const renderContent = () => {
     if (unsupported) {
       return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
+        <PanelEmptyState>
           This parser does not expose decoded messages.
-        </div>
+        </PanelEmptyState>
       );
     }
 
     if (!isLive && sorted.length === 0) {
       return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
+        <PanelEmptyState>
           Connect to observe decoded messages.
-        </div>
+        </PanelEmptyState>
       );
     }
 
     if (isLive && sorted.length === 0) {
       return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
+        <PanelEmptyState>
           No decoded messages observed yet.
-        </div>
+        </PanelEmptyState>
       );
     }
 
     if (query.trim() && filtered.length === 0) {
       return (
-        <div className="flex items-center justify-center h-full text-xs text-slate-600">
+        <PanelEmptyState>
           No matching decoded groups.
-        </div>
+        </PanelEmptyState>
       );
     }
 
@@ -250,8 +252,7 @@ function GenericDecodedMessagesPanel({ sessionId }: Props) {
 
   return (
     <div className="flex flex-col h-full bg-slate-950">
-      {/* Toolbar */}
-      <div className="flex h-9 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-900 px-3 text-xs">
+      <PanelToolbar>
         <span className="text-slate-500 tabular-nums">
           {sorted.length} groups / {totalCount.toLocaleString()} msgs
         </span>
@@ -265,7 +266,7 @@ function GenericDecodedMessagesPanel({ sessionId }: Props) {
           className="w-40 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500"
         />
 
-        <div className="flex-1" />
+        <PanelToolbarSpacer />
 
         <button
           onClick={handlePause}
@@ -282,7 +283,7 @@ function GenericDecodedMessagesPanel({ sessionId }: Props) {
         >
           Clear
         </button>
-      </div>
+      </PanelToolbar>
 
       {/* Content */}
       <div className="flex-1 overflow-hidden">{renderContent()}</div>
