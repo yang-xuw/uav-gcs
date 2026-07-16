@@ -12,6 +12,8 @@ import { FALLBACK_LAT, FALLBACK_LON } from '../useMavlinkSelectors';
 interface Props {
   position: [number, number] | null;
   isLive: boolean;
+  positionSelected?: boolean;
+  onInspectPosition?: () => void;
 }
 
 interface SyncMapViewProps {
@@ -53,7 +55,12 @@ function MapInteraction({ onManualMove }: { onManualMove: () => void }) {
   return null;
 }
 
-export default function FlightMap({ position, isLive }: Props) {
+export default function FlightMap({
+  position,
+  isLive,
+  positionSelected = false,
+  onInspectPosition,
+}: Props) {
   const [following, setFollowing] = useState(true);
   const [recenterRequest, setRecenterRequest] = useState(0);
   const hasPosition = position !== null;
@@ -64,11 +71,11 @@ export default function FlightMap({ position, isLive }: Props) {
   };
 
   return (
-    <section className="flight-map relative min-h-[440px] overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-inner shadow-black/20">
+    <section className="flight-map relative min-h-0 overflow-hidden bg-slate-900 max-[920px]:h-[440px] max-[920px]:min-h-[440px]">
       <MapContainer
         center={position ?? [FALLBACK_LAT, FALLBACK_LON]}
         zoom={hasPosition ? 15 : 4}
-        className="h-full min-h-[440px] w-full"
+        className="absolute inset-0 h-full w-full"
         style={{ zIndex: 0 }}
         zoomControl={false}
       >
@@ -98,7 +105,19 @@ export default function FlightMap({ position, isLive }: Props) {
       </MapContainer>
 
       <div className="pointer-events-none absolute inset-x-0 top-0 z-[500] flex items-start justify-between gap-3 p-3">
-        <div className="rounded-lg border border-slate-700/80 bg-slate-950/85 px-3 py-2 shadow-lg shadow-black/20 backdrop-blur-sm">
+        <button
+          type="button"
+          disabled={!hasPosition || !onInspectPosition}
+          onClick={onInspectPosition}
+          aria-controls="flight-overview-detail"
+          aria-expanded={positionSelected}
+          className={`pointer-events-auto rounded-md border bg-slate-950/85 px-3 py-2 text-left shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-default ${
+            positionSelected
+              ? 'border-emerald-700/80'
+              : 'border-slate-700/80 hover:border-slate-600'
+          }`}
+          title={hasPosition ? 'Inspect position telemetry' : 'Position unavailable'}
+        >
           <div className="flex items-center gap-2 text-[9px] font-semibold tracking-[0.14em] text-slate-500">
             <span className={`h-1.5 w-1.5 rounded-full ${isLive ? 'bg-emerald-400' : 'bg-slate-600'}`} />
             VEHICLE POSITION
@@ -108,13 +127,13 @@ export default function FlightMap({ position, isLive }: Props) {
               ? `${position[0].toFixed(6)}, ${position[1].toFixed(6)}`
               : 'Coordinates unavailable'}
           </div>
-        </div>
+        </button>
 
         <button
           type="button"
           disabled={!hasPosition}
           onClick={recenter}
-          className={`pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[10px] shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[10px] shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
             following
               ? 'border-cyan-800/80 bg-cyan-950/85 text-cyan-300'
               : 'border-slate-700/80 bg-slate-950/85 text-slate-300 hover:border-slate-600 hover:text-slate-100'
@@ -128,7 +147,7 @@ export default function FlightMap({ position, isLive }: Props) {
 
       {!hasPosition && (
         <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center bg-slate-950/30">
-          <div className="rounded-xl border border-slate-700/80 bg-slate-950/90 px-5 py-4 text-center shadow-xl shadow-black/30 backdrop-blur-sm">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-950/90 px-5 py-4 text-center shadow-xl shadow-black/30 backdrop-blur-sm">
             <MapPinOff size={20} className="mx-auto mb-2 text-slate-500" />
             <div className="text-xs font-medium text-slate-300">Waiting for vehicle position</div>
             <div className="mt-1 text-[10px] text-slate-600">

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 import type { MavlinkFlightState } from '../useMavlinkSelectors';
@@ -52,20 +52,20 @@ function StatusHarness() {
 }
 
 describe('FlightStatusBar', () => {
-  it('opens detailed telemetry for each clickable status', () => {
+  it('opens detailed telemetry without inserting it into the status grid', () => {
     render(<StatusHarness />);
 
-    const altitudeButton = screen.getByRole('button', { name: /Altitude/ });
-    expect(altitudeButton.getAttribute('aria-expanded')).toBe('false');
+    const batteryButton = screen.getByRole('button', { name: /Battery/ });
+    expect(batteryButton.getAttribute('aria-expanded')).toBe('false');
 
-    fireEvent.click(altitudeButton);
+    fireEvent.click(batteryButton);
 
-    expect(altitudeButton.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByText('Altitude detail')).toBeTruthy();
-    expect(screen.getByText('Above ground (AGL)')).toBeTruthy();
-    expect(screen.getByText('38.4 m')).toBeTruthy();
+    expect(batteryButton.getAttribute('aria-expanded')).toBe('true');
+    const detail = screen.getByRole('dialog', { name: 'Battery detail' });
+    expect(within(detail).getByText('Voltage')).toBeTruthy();
+    expect(within(detail).getByText('16.4 V')).toBeTruthy();
 
-    fireEvent.click(altitudeButton);
-    expect(screen.queryByText('Altitude detail')).toBeNull();
+    fireEvent.click(batteryButton);
+    expect(screen.queryByRole('dialog', { name: 'Battery detail' })).toBeNull();
   });
 });

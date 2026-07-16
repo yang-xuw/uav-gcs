@@ -14,16 +14,14 @@ export default function FlightHud({ roll, pitch, heading }: Props) {
   const hasAttitude = roll !== null || pitch !== null;
 
   return (
-    <section className="flex min-h-[250px] flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80">
-      <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
-        <div>
-          <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-            Attitude
-          </h3>
-          <p className="text-[9px] text-slate-600">Aircraft reference</p>
-        </div>
-        <span className="font-mono text-[10px] tabular-nums text-slate-500">
-          HDG {heading === null ? '—' : `${Math.round(heading).toString().padStart(3, '0')}°`}
+    <section className="flex min-h-[260px] flex-[1.15] flex-col overflow-hidden bg-slate-900/80">
+      <div className="flex min-h-10 items-center justify-between border-b border-slate-800 px-3">
+        <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+          Attitude
+        </h3>
+        <span className="font-mono text-[12px] font-semibold tabular-nums text-slate-300">
+          <span className="mr-1.5 text-[9px] font-normal text-slate-500">HDG</span>
+          {heading === null ? '—' : `${Math.round(heading).toString().padStart(3, '0')}°`}
         </span>
       </div>
 
@@ -56,11 +54,10 @@ export default function FlightHud({ roll, pitch, heading }: Props) {
         )}
       </div>
 
-      <div className="grid grid-cols-3 divide-x divide-slate-800 border-t border-slate-800">
+      <div className="grid grid-cols-2 divide-x divide-slate-800 border-t border-slate-800">
         {[
           ['ROLL', formatAngle(roll)],
           ['PITCH', formatAngle(pitch)],
-          ['HEADING', formatAngle(heading)],
         ].map(([label, value]) => (
           <div key={label} className="px-2 py-2 text-center">
             <div className="text-[8px] font-semibold tracking-[0.14em] text-slate-600">{label}</div>
