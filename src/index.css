@@ -2,6 +2,25 @@
 @tailwind components;
 @tailwind utilities;
 
+.flight-map .leaflet-tile-pane {
+  filter: saturate(0.55) brightness(0.68) contrast(1.12);
+}
+
+.flight-map .leaflet-control-attribution {
+  border-radius: 6px 0 0;
+  background: rgb(var(--color-slate-950) / 0.78);
+  color: rgb(var(--color-slate-500));
+  font-size: 9px;
+}
+
+.flight-map .leaflet-control-attribution a {
+  color: rgb(var(--color-cyan-500));
+}
+
+[data-theme='light'] .flight-map .leaflet-tile-pane {
+  filter: saturate(0.72) brightness(0.96) contrast(1.04);
+}
+
 :root {
   --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
   --heading: system-ui, 'Segoe UI', Roboto, sans-serif;

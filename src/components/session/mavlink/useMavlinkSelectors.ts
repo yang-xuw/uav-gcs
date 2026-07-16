@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import type { ChannelSample } from '../../../services/SessionBridge';
 import {
   EMPTY_CHANNEL_SAMPLES,
   EMPTY_DECODED_GROUPS,
@@ -7,31 +8,27 @@ import {
   useSessionStore,
   type DecodedMessageGroup,
 } from '../../../store/useSessionStore';
-import type { ChannelSample } from '../../../services/SessionBridge';
-
-// ---------------------------------------------------------------------------
-// Primitive helpers
-// ---------------------------------------------------------------------------
-
-function latestSample(samples: ChannelSample[] | undefined): number | null {
-  if (!samples || samples.length === 0) return null;
-  return samples[samples.length - 1].value;
-}
 
 function latestChannelValue(
   sampleMap: Record<string, ChannelSample[]>,
   key: string,
 ): number | null {
-  return latestSample(sampleMap[key]);
+  const samples = sampleMap[key];
+  if (!samples || samples.length === 0) return null;
+  const value = samples[samples.length - 1].value;
+  return Number.isFinite(value) ? value : null;
 }
 
-function latestValidBattery(
+function latestValidChannelValue(
   sampleMap: Record<string, ChannelSample[]>,
+  key: string,
+  isValid: (value: number) => boolean,
 ): number | null {
-  const samples = sampleMap['mavlink.SYS_STATUS.battery_remaining'];
+  const samples = sampleMap[key];
   if (!samples) return null;
-  for (let i = samples.length - 1; i >= 0; i--) {
-    if (samples[i].value >= 0) return samples[i].value;
+  for (let index = samples.length - 1; index >= 0; index -= 1) {
+    const value = samples[index].value;
+    if (Number.isFinite(value) && isValid(value)) return value;
   }
   return null;
 }
@@ -39,47 +36,178 @@ function latestValidBattery(
 function latestHeartbeatGroup(
   groups: Record<string, DecodedMessageGroup>,
 ): DecodedMessageGroup | null {
-  let best: DecodedMessageGroup | null = null;
-  for (const g of Object.values(groups)) {
-    if (g.messageName !== 'HEARTBEAT') continue;
-    if (!best || g.lastSeenMs > best.lastSeenMs) best = g;
+  let latest: DecodedMessageGroup | null = null;
+  for (const group of Object.values(groups)) {
+    if (group.messageName.toUpperCase() !== 'HEARTBEAT') continue;
+    if (!latest || group.lastSeenMs > latest.lastSeenMs) latest = group;
   }
-  return best;
+  return latest;
 }
 
-function heartbeatField(
+function heartbeatValue(
   group: DecodedMessageGroup | null,
   key: string,
-): string | null {
-  if (!group) return null;
-  const f = group.lastMessage.fields.find((x) => x.key === key);
-  if (!f) return null;
-  if (f.kind === 'string') return f.value;
-  if (f.kind === 'number') return String(f.value);
-  if (f.kind === 'boolean') return String(f.value);
-  return null;
+): string | number | boolean | null {
+  const field = group?.lastMessage.fields.find((item) => item.key === key);
+  if (!field || field.kind === 'array') return null;
+  return field.value;
 }
 
-function isArmedFromBaseMode(baseMode: string | null): boolean {
-  if (!baseMode) return false;
-  return baseMode.includes('MAV_MODE_FLAG_SAFETY_ARMED');
+function armedFromBaseMode(value: string | number | boolean | null): boolean | null {
+  if (typeof value === 'number') return (Math.trunc(value) & 128) !== 0;
+  if (typeof value === 'string') {
+    if (value.includes('MAV_MODE_FLAG_SAFETY_ARMED')) return true;
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? (Math.trunc(numeric) & 128) !== 0 : false;
+  }
+  return value === null ? null : false;
 }
 
-// ---------------------------------------------------------------------------
-// Flight state
-// ---------------------------------------------------------------------------
+function normalizeHeading(value: number): number {
+  return ((value % 360) + 360) % 360;
+}
+
+function validCoordinate(value: number, limit: number): number | null {
+  const degrees = value / 1e7;
+  return Math.abs(degrees) <= limit ? degrees : null;
+}
 
 export interface MavlinkFlightState {
-  roll: number;
-  pitch: number;
-  yaw: number;
-  alt: number;
-  battery: number;
-  gpsSats: number;
-  armed: boolean;
-  flightMode: string;
+  roll: number | null;
+  pitch: number | null;
+  yaw: number | null;
+  absoluteAltitude: number | null;
+  aboveGroundAltitude: number | null;
+  relativeAltitude: number | null;
+  batteryPercent: number | null;
+  batteryVoltage: number | null;
+  batteryCurrent: number | null;
+  gpsSatellites: number | null;
+  gpsFixType: number | null;
+  armed: boolean | null;
+  flightMode: string | null;
+  heartbeatLastSeenMs: number | null;
+  groundSpeed: number | null;
+  airSpeed: number | null;
+  climbRate: number | null;
+  heading: number | null;
+  throttlePercent: number | null;
   lat: number | null;
   lon: number | null;
+}
+
+export function deriveMavlinkFlightState(
+  sampleMap: Record<string, ChannelSample[]>,
+  groups: Record<string, DecodedMessageGroup>,
+): MavlinkFlightState {
+  const rollRadians = latestChannelValue(sampleMap, 'mavlink.ATTITUDE.roll');
+  const pitchRadians = latestChannelValue(sampleMap, 'mavlink.ATTITUDE.pitch');
+  const yawRadians = latestChannelValue(sampleMap, 'mavlink.ATTITUDE.yaw');
+  const roll = rollRadians === null ? null : (rollRadians * 180) / Math.PI;
+  const pitch = pitchRadians === null ? null : (pitchRadians * 180) / Math.PI;
+  const yaw = yawRadians === null ? null : (yawRadians * 180) / Math.PI;
+
+  const relativeAltitudeMillimeters = latestChannelValue(
+    sampleMap,
+    'mavlink.GLOBAL_POSITION_INT.relative_alt',
+  );
+  const hudAltitude = latestChannelValue(sampleMap, 'mavlink.VFR_HUD.alt');
+  const relativeAltitude = relativeAltitudeMillimeters !== null
+    ? relativeAltitudeMillimeters / 1000
+    : hudAltitude;
+  const absoluteAltitudeMillimeters = latestChannelValue(
+    sampleMap,
+    'mavlink.GLOBAL_POSITION_INT.alt',
+  );
+  const altitudeAmsl = latestChannelValue(sampleMap, 'mavlink.ALTITUDE.altitude_amsl');
+  const absoluteAltitude = absoluteAltitudeMillimeters !== null
+    ? absoluteAltitudeMillimeters / 1000
+    : altitudeAmsl;
+  const altitudeAboveTerrain = latestChannelValue(
+    sampleMap,
+    'mavlink.ALTITUDE.altitude_terrain',
+  );
+  const terrainReportHeight = latestChannelValue(
+    sampleMap,
+    'mavlink.TERRAIN_REPORT.current_height',
+  );
+  const aboveGroundAltitude = altitudeAboveTerrain ?? terrainReportHeight;
+
+  const batteryRemaining = latestValidChannelValue(
+    sampleMap,
+    'mavlink.SYS_STATUS.battery_remaining',
+    (value) => value >= 0,
+  );
+  const voltageMillivolts = latestValidChannelValue(
+    sampleMap,
+    'mavlink.SYS_STATUS.voltage_battery',
+    (value) => value >= 0 && value < 65_535,
+  );
+  const currentCentiamps = latestValidChannelValue(
+    sampleMap,
+    'mavlink.SYS_STATUS.current_battery',
+    (value) => value >= 0,
+  );
+
+  const satellites = latestValidChannelValue(
+    sampleMap,
+    'mavlink.GPS_RAW_INT.satellites_visible',
+    (value) => value >= 0 && value < 255,
+  );
+  const fixType = latestValidChannelValue(
+    sampleMap,
+    'mavlink.GPS_RAW_INT.fix_type',
+    (value) => value >= 0,
+  );
+
+  const heartbeat = latestHeartbeatGroup(groups);
+  const customMode = heartbeatValue(heartbeat, 'custom_mode');
+  const armed = heartbeat
+    ? armedFromBaseMode(heartbeatValue(heartbeat, 'base_mode'))
+    : null;
+
+  const hudHeading = latestChannelValue(sampleMap, 'mavlink.VFR_HUD.heading');
+  const globalHeading = latestValidChannelValue(
+    sampleMap,
+    'mavlink.GLOBAL_POSITION_INT.hdg',
+    (value) => value >= 0 && value < 65_535,
+  );
+  const heading = hudHeading !== null
+    ? normalizeHeading(hudHeading)
+    : globalHeading !== null
+      ? normalizeHeading(globalHeading / 100)
+      : yaw !== null
+        ? normalizeHeading(yaw)
+        : null;
+
+  const latitude = latestChannelValue(sampleMap, 'mavlink.GLOBAL_POSITION_INT.lat');
+  const longitude = latestChannelValue(sampleMap, 'mavlink.GLOBAL_POSITION_INT.lon');
+
+  return {
+    roll,
+    pitch,
+    yaw,
+    absoluteAltitude,
+    aboveGroundAltitude,
+    relativeAltitude,
+    batteryPercent: batteryRemaining === null
+      ? null
+      : Math.min(100, Math.round(batteryRemaining)),
+    batteryVoltage: voltageMillivolts === null ? null : voltageMillivolts / 1000,
+    batteryCurrent: currentCentiamps === null ? null : currentCentiamps / 100,
+    gpsSatellites: satellites === null ? null : Math.round(satellites),
+    gpsFixType: fixType === null ? null : Math.round(fixType),
+    armed,
+    flightMode: customMode === null ? null : String(customMode),
+    heartbeatLastSeenMs: heartbeat?.lastSeenMs ?? null,
+    groundSpeed: latestChannelValue(sampleMap, 'mavlink.VFR_HUD.groundspeed'),
+    airSpeed: latestChannelValue(sampleMap, 'mavlink.VFR_HUD.airspeed'),
+    climbRate: latestChannelValue(sampleMap, 'mavlink.VFR_HUD.climb'),
+    heading,
+    throttlePercent: latestChannelValue(sampleMap, 'mavlink.VFR_HUD.throttle'),
+    lat: latitude === null ? null : validCoordinate(latitude, 90),
+    lon: longitude === null ? null : validCoordinate(longitude, 180),
+  };
 }
 
 const FALLBACK_LAT = 30.6586;
@@ -87,12 +215,14 @@ const FALLBACK_LON = 104.0648;
 
 export function useMavlinkFlightState(sessionId: string): MavlinkFlightState {
   const unfilteredSampleMap = useSessionStore(
-    (s) => s.channelSamplesBySession[sessionId] ?? EMPTY_CHANNEL_SAMPLES,
+    (state) => state.channelSamplesBySession[sessionId] ?? EMPTY_CHANNEL_SAMPLES,
   );
   const unfilteredGroups = useSessionStore(
-    (s) => s.decodedGroupsBySession[sessionId] ?? EMPTY_DECODED_GROUPS,
+    (state) => state.decodedGroupsBySession[sessionId] ?? EMPTY_DECODED_GROUPS,
   );
-  const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
+  const selectedPeerId = useSessionStore(
+    (state) => state.selectedPeerBySession[sessionId] ?? null,
+  );
   const sampleMap = useMemo(
     () => filterChannelSamplesByPeer(unfilteredSampleMap, selectedPeerId),
     [unfilteredSampleMap, selectedPeerId],
@@ -102,43 +232,10 @@ export function useMavlinkFlightState(sessionId: string): MavlinkFlightState {
     [unfilteredGroups, selectedPeerId],
   );
 
-  return useMemo(() => {
-    // Attitude: rad → deg
-    const rollRaw = latestChannelValue(sampleMap, 'mavlink.ATTITUDE.roll');
-    const pitchRaw = latestChannelValue(sampleMap, 'mavlink.ATTITUDE.pitch');
-    const yawRaw = latestChannelValue(sampleMap, 'mavlink.ATTITUDE.yaw');
-    const roll = rollRaw != null ? (rollRaw * 180) / Math.PI : 0;
-    const pitch = pitchRaw != null ? (pitchRaw * 180) / Math.PI : 0;
-    const yaw = yawRaw != null ? (yawRaw * 180) / Math.PI : 0;
-
-    // Altitude: prefer GLOBAL_POSITION_INT.relative_alt (mm→m), fallback VFR_HUD.alt (m)
-    const relAlt = latestChannelValue(sampleMap, 'mavlink.GLOBAL_POSITION_INT.relative_alt');
-    const vfrAlt = latestChannelValue(sampleMap, 'mavlink.VFR_HUD.alt');
-    const alt = relAlt != null ? relAlt / 1000 : vfrAlt != null ? vfrAlt : 0;
-
-    // Battery: ignore negative
-    const batt = latestValidBattery(sampleMap);
-    const battery = batt != null ? Math.round(batt) : 0;
-
-    // GPS
-    const sats = latestChannelValue(sampleMap, 'mavlink.GPS_RAW_INT.satellites_visible');
-    const gpsSats = sats != null ? Math.max(0, Math.round(sats)) : 0;
-
-    // Heartbeat
-    const hb = latestHeartbeatGroup(groups);
-    const baseMode = heartbeatField(hb, 'base_mode');
-    const customMode = heartbeatField(hb, 'custom_mode');
-    const armed = isArmedFromBaseMode(baseMode);
-    const flightMode = customMode ?? 'UNKNOWN';
-
-    // Position: MAVLink integer degrees → decimal
-    const latRaw = latestChannelValue(sampleMap, 'mavlink.GLOBAL_POSITION_INT.lat');
-    const lonRaw = latestChannelValue(sampleMap, 'mavlink.GLOBAL_POSITION_INT.lon');
-    const lat = latRaw != null && Number.isFinite(latRaw) ? latRaw / 1e7 : null;
-    const lon = lonRaw != null && Number.isFinite(lonRaw) ? lonRaw / 1e7 : null;
-
-    return { roll, pitch, yaw, alt, battery, gpsSats, armed, flightMode, lat, lon };
-  }, [sampleMap, groups]);
+  return useMemo(
+    () => deriveMavlinkFlightState(sampleMap, groups),
+    [groups, sampleMap],
+  );
 }
 
 export { FALLBACK_LAT, FALLBACK_LON };

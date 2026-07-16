@@ -51,7 +51,6 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Session-scoped dynamic tabs and MAVLink parameter write acknowledgements.
 - Repeat TX runs in the Rust session worker, survives panel/workspace/session
   navigation, and reports progress through the application-level event store.
-- Two-step confirmation for ARM, DISARM, and RTL flight commands.
 - Embedded firmware and diagnostics panels under Tools; firmware progress stays
   active while navigating between workspaces.
 - Application diagnostics are also available with `Ctrl+Alt+L`.
@@ -121,6 +120,8 @@ src/
 │       ├── SessionWorkspace.tsx    # Session shell composition
 │       ├── workspace/              # Panel registry, navigation, tabs, and host
 │       ├── shared/                 # Shared toolbar, empty state, and split pane
+│       ├── events/                 # Event panel state and log list
+│       ├── messages/               # Shared decoded-message inspector building blocks
 │       ├── IoPanel.tsx             # RX/TX workspace
 │       ├── RawFrameList.tsx        # Virtualized complete raw-data display
 │       ├── SendComposer.tsx
@@ -132,6 +133,7 @@ src/
 │       └── mavlink/
 │           ├── MavlinkDecodedPanel.tsx
 │           ├── MavlinkFlightPanel.tsx
+│           ├── flight/             # Read-only flight overview, map, and telemetry cards
 │           ├── MavlinkParameterPanel.tsx
 │           ├── MavlinkLogBrowserPanel.tsx
 │           └── useMavlinkSelectors.ts
