@@ -218,13 +218,9 @@ export default function WorkspaceSidebar({
     }
 
     const isArchive = isSessionArchiveConfig(session);
-    const status = sessionStatusById[session.id];
-    const isBusy = status && status !== 'idle' && status !== 'error';
     try {
-      if (!isArchive && isBusy) {
-        await disconnectSession(session.id);
-      }
       if (!isArchive) {
+        await disconnectSession(session.id);
         await removeSession(session.id);
       }
       removeSessionDef(session.id);

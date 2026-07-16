@@ -261,6 +261,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const isFile = config?.transport.kind === 'file';
   const isConnected = status === 'connected' || status === 'ready';
   const isConnecting = status === 'connecting' || status === 'loading';
+  const isDisconnecting = status === 'disconnecting';
   const isBusy = isConnected || isConnecting || status === 'disconnecting';
 
   useEffect(() => {
@@ -277,6 +278,11 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
     setSessionStatusLocally(sessionId, config?.transport.kind === 'file' ? 'loading' : 'connecting');
     try {
       await connectSession(sessionId);
+      showToast({
+        tone: 'success',
+        title: config?.transport.kind === 'file' ? 'Document opened' : 'Connection established',
+        message: config?.name,
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Connect failed:', e);
@@ -478,6 +484,14 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
           >
             Close
           </button>
+        ) : isDisconnecting ? (
+          <button
+            type="button"
+            disabled
+            className="h-8 rounded-lg bg-slate-700 px-3 text-xs font-medium text-slate-500"
+          >
+            Closing...
+          </button>
         ) : (
           <button
             type="button"
@@ -485,7 +499,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
             disabled={isConnecting}
             className="h-8 rounded-lg bg-emerald-800 px-3 text-xs font-medium text-emerald-100 transition-colors hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500"
           >
-            {isConnecting ? 'Opening...' : 'Open'}
+            {isConnecting ? 'Opening...' : status === 'error' ? 'Retry' : 'Open'}
           </button>
         )
       ) : isConnected ? (
@@ -496,6 +510,14 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         >
           Disconnect
         </button>
+      ) : isDisconnecting ? (
+        <button
+          type="button"
+          disabled
+          className="h-8 rounded-lg bg-slate-700 px-3 text-xs font-medium text-slate-500"
+        >
+          Disconnecting...
+        </button>
       ) : (
         <button
           type="button"
@@ -503,7 +525,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
           disabled={isConnecting}
           className="h-8 rounded-lg bg-emerald-800 px-3 text-xs font-medium text-emerald-100 transition-colors hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500"
         >
-          {isConnecting ? 'Connecting...' : 'Connect'}
+          {isConnecting ? 'Connecting...' : status === 'error' ? 'Retry' : 'Connect'}
         </button>
       ))}
     </div>

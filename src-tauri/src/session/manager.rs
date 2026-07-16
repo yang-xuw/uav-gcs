@@ -5,6 +5,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::oneshot;
 
 use crate::protocol::registry;
 use crate::protocol::{ProtocolAdapter, ProtocolOutput};
@@ -46,6 +47,9 @@ struct SessionDef {
 struct ActiveWorkerHandle {
     worker_id: u64,
     tx: mpsc::Sender<WorkerCommand>,
+    ready: bool,
+    disconnect_requested: bool,
+    stop_waiters: Vec<oneshot::Sender<()>>,
 }
 
 impl SessionManager {
@@ -79,6 +83,12 @@ impl SessionManager {
     pub fn update_session(&self, config: SessionConfig) -> Result<(), String> {
         validate_session_config(&config)?;
         let id = config.id.clone();
+        if self.active_tx.lock().unwrap().contains_key(&id) {
+            return Err(format!(
+                "Session {} must be disconnected before it can be updated",
+                id
+            ));
+        }
         let mut sessions = self.sessions.lock().unwrap();
         if !sessions.contains_key(&id) {
             return Err(format!("Session {} not found", id));
@@ -88,8 +98,12 @@ impl SessionManager {
     }
 
     pub fn remove_session(&self, session_id: &str) -> Result<(), String> {
-        // Disconnect first if active.
-        self.disconnect_session(session_id)?;
+        if self.active_tx.lock().unwrap().contains_key(session_id) {
+            return Err(format!(
+                "Session {} must finish disconnecting before it can be removed",
+                session_id
+            ));
+        }
 
         let mut sessions = self.sessions.lock().unwrap();
         sessions
@@ -100,7 +114,11 @@ impl SessionManager {
 
     // -- Connect / Disconnect -----------------------------------------------
 
-    pub fn connect_session(&self, session_id: &str, app_handle: AppHandle) -> Result<(), String> {
+    pub fn start_connect_session(
+        &self,
+        session_id: &str,
+        app_handle: AppHandle,
+    ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
         let config = {
             let sessions = self.sessions.lock().unwrap();
             sessions
@@ -112,8 +130,14 @@ impl SessionManager {
         // Ensure not already connected.
         {
             let active = self.active_tx.lock().unwrap();
-            if active.contains_key(session_id) {
-                return Err(format!("Session {} is already connected", session_id));
+            if let Some(handle) = active.get(session_id) {
+                return Err(if handle.disconnect_requested {
+                    format!("Session {} is still disconnecting", session_id)
+                } else if handle.ready {
+                    format!("Session {} is already connected", session_id)
+                } else {
+                    format!("Session {} is already connecting", session_id)
+                });
             }
         }
 
@@ -135,9 +159,19 @@ impl SessionManager {
         );
 
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
+        let (startup_tx, startup_rx) = oneshot::channel::<Result<(), String>>();
         {
             let mut active = self.active_tx.lock().unwrap();
-            active.insert(sid.clone(), ActiveWorkerHandle { worker_id, tx });
+            active.insert(
+                sid.clone(),
+                ActiveWorkerHandle {
+                    worker_id,
+                    tx,
+                    ready: false,
+                    disconnect_requested: false,
+                    stop_waiters: Vec::new(),
+                },
+            );
         }
 
         let sid_clone = sid.clone();
@@ -146,18 +180,30 @@ impl SessionManager {
         let app_for_worker = app_handle.clone();
 
         std::thread::spawn(move || {
+            let mut startup_tx = Some(startup_tx);
             let transport = match crate::transport::open_transport(&config_for_worker.transport) {
                 Ok(transport) => transport,
                 Err(error) => {
-                    let _ = app_for_worker.emit(
-                        "session-status",
-                        SessionStatusEvent {
-                            session_id: sid_clone.clone(),
-                            status: SessionStatus::Error,
-                            message: Some(error),
+                    let cancelled = consume_startup_commands(&rx);
+                    let startup_error = if cancelled {
+                        "Connection cancelled".to_string()
+                    } else {
+                        error.clone()
+                    };
+                    emit_session_status(
+                        &app_for_worker,
+                        &sid_clone,
+                        if cancelled {
+                            SessionStatus::Idle
+                        } else {
+                            SessionStatus::Error
                         },
+                        if cancelled { None } else { Some(error) },
                     );
                     cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+                    if let Some(sender) = startup_tx.take() {
+                        let _ = sender.send(Err(startup_error));
+                    }
                     return;
                 }
             };
@@ -173,15 +219,16 @@ impl SessionManager {
             let mut parser = match registry::create_parser(&parser_id) {
                 Ok(parser) => parser,
                 Err(error) => {
-                    let _ = app_for_worker.emit(
-                        "session-status",
-                        SessionStatusEvent {
-                            session_id: sid_clone.clone(),
-                            status: SessionStatus::Error,
-                            message: Some(error),
-                        },
+                    emit_session_status(
+                        &app_for_worker,
+                        &sid_clone,
+                        SessionStatus::Error,
+                        Some(error.clone()),
                     );
                     cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+                    if let Some(sender) = startup_tx.take() {
+                        let _ = sender.send(Err(error));
+                    }
                     return;
                 }
             };
@@ -196,7 +243,60 @@ impl SessionManager {
                 parser.set_download_root(dl_dir.clone());
             }
 
+            if consume_startup_commands(&rx) {
+                emit_session_status(&app_for_worker, &sid_clone, SessionStatus::Idle, None);
+                cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+                if let Some(sender) = startup_tx.take() {
+                    let _ = sender.send(Err("Connection cancelled".into()));
+                }
+                return;
+            }
+
+            if !is_file {
+                if let Err(error) = parser.on_connect() {
+                    let message = format!("Parser startup failed: {}", error);
+                    emit_session_status(
+                        &app_for_worker,
+                        &sid_clone,
+                        SessionStatus::Error,
+                        Some(message.clone()),
+                    );
+                    cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+                    if let Some(sender) = startup_tx.take() {
+                        let _ = sender.send(Err(message));
+                    }
+                    return;
+                }
+            }
+
+            if consume_startup_commands(&rx) {
+                if !is_file {
+                    parser.on_disconnect();
+                }
+                emit_session_status(&app_for_worker, &sid_clone, SessionStatus::Idle, None);
+                cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+                if let Some(sender) = startup_tx.take() {
+                    let _ = sender.send(Err("Connection cancelled".into()));
+                }
+                return;
+            }
+
+            if !mark_worker_ready(&active_tx, &sid_clone, worker_id) {
+                if !is_file {
+                    parser.on_disconnect();
+                }
+                emit_session_status(&app_for_worker, &sid_clone, SessionStatus::Idle, None);
+                cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
+                if let Some(sender) = startup_tx.take() {
+                    let _ = sender.send(Err("Connection cancelled".into()));
+                }
+                return;
+            }
+
             if is_file {
+                if let Some(sender) = startup_tx.take() {
+                    let _ = sender.send(Ok(()));
+                }
                 SessionWorker::run_file_session(
                     sid_clone.clone(),
                     app_for_worker,
@@ -205,6 +305,10 @@ impl SessionManager {
                     rx,
                 );
             } else {
+                emit_session_status(&app_for_worker, &sid_clone, SessionStatus::Connected, None);
+                if let Some(sender) = startup_tx.take() {
+                    let _ = sender.send(Ok(()));
+                }
                 SessionWorker::run(
                     sid_clone.clone(),
                     app_for_worker,
@@ -219,22 +323,32 @@ impl SessionManager {
             cleanup_worker_slot(&active_tx, &sid_clone, worker_id);
         });
 
-        Ok(())
+        Ok(startup_rx)
     }
 
-    pub fn disconnect_session(&self, session_id: &str) -> Result<(), String> {
-        let handle = {
-            let mut active = self.active_tx.lock().unwrap();
-            active.remove(session_id)
+    pub fn start_disconnect_session(
+        &self,
+        session_id: &str,
+    ) -> Result<oneshot::Receiver<()>, String> {
+        let (waiter_tx, waiter_rx) = oneshot::channel();
+        let mut active = self.active_tx.lock().unwrap();
+        let Some(handle) = active.get_mut(session_id) else {
+            let _ = waiter_tx.send(());
+            return Ok(waiter_rx);
         };
 
-        match handle {
-            Some(handle) => {
-                let _ = handle.tx.send(WorkerCommand::Disconnect);
-                Ok(())
-            }
-            None => Ok(()), // not connected
+        handle.stop_waiters.push(waiter_tx);
+        if handle.disconnect_requested {
+            return Ok(waiter_rx);
         }
+
+        handle.disconnect_requested = true;
+        if handle.tx.send(WorkerCommand::Disconnect).is_err() {
+            if let Some(handle) = active.remove(session_id) {
+                notify_stop_waiters(handle);
+            }
+        }
+        Ok(waiter_rx)
     }
 
     // -- Send ---------------------------------------------------------------
@@ -245,6 +359,7 @@ impl SessionManager {
         let handle = active
             .get(session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
+        ensure_worker_ready(handle, session_id)?;
         handle
             .tx
             .send(WorkerCommand::SendBytes(bytes))
@@ -275,6 +390,7 @@ impl SessionManager {
         let handle = active
             .get(session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
+        ensure_worker_ready(handle, session_id)?;
         handle
             .tx
             .send(WorkerCommand::StartRepeatSend {
@@ -292,6 +408,7 @@ impl SessionManager {
         let handle = active
             .get(session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
+        ensure_worker_ready(handle, session_id)?;
         handle
             .tx
             .send(WorkerCommand::StopRepeatSend { run_id })
@@ -308,6 +425,7 @@ impl SessionManager {
         let handle = active
             .get(&session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
+        ensure_worker_ready(handle, &session_id)?;
         let (reply_tx, reply_rx) = mpsc::channel();
         handle
             .tx
@@ -405,6 +523,7 @@ struct SessionWorker {
     last_raw_frame_emit: Instant,
     repeat_send: Option<RepeatSendState>,
     last_peer_snapshot_emit: Instant,
+    failed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -484,17 +603,9 @@ impl SessionWorker {
             last_raw_frame_emit: Instant::now(),
             repeat_send: None,
             last_peer_snapshot_emit: Instant::now() - PEER_SNAPSHOT_MIN_INTERVAL,
+            failed: false,
         };
 
-        // Notify parser of connection.
-        if let Err(e) = worker.parser.on_connect() {
-            worker.emit_log(LogLevel::Error, format!("Parser on_connect failed: {}", e));
-            worker.emit_status(SessionStatus::Error, Some(e));
-            return;
-        }
-
-        // Emit connected.
-        worker.emit_status(SessionStatus::Connected, None);
         worker.running = true;
 
         // Main loop.
@@ -571,6 +682,7 @@ impl SessionWorker {
                             Some(format!("Transport read error: {}", e)),
                         );
                         worker.emit_log(LogLevel::Error, format!("Transport read error: {}", e));
+                        worker.failed = true;
                         worker.running = false;
                     }
                 }
@@ -584,15 +696,17 @@ impl SessionWorker {
             parser.on_disconnect();
         }
         worker.mark_all_peers_disconnected(now_millis());
-        worker.emit_status(SessionStatus::Disconnecting, None);
-        let _ = worker.app_handle.emit(
-            "session-status",
-            SessionStatusEvent {
-                session_id: worker.session_id.clone(),
-                status: SessionStatus::Idle,
-                message: None,
-            },
-        );
+        if !worker.failed {
+            worker.emit_status(SessionStatus::Disconnecting, None);
+            let _ = worker.app_handle.emit(
+                "session-status",
+                SessionStatusEvent {
+                    session_id: worker.session_id.clone(),
+                    status: SessionStatus::Idle,
+                    message: None,
+                },
+            );
+        }
     }
 
     /// Finite-source file session: parse file bytes, finalize at EOF, stay
@@ -1481,6 +1595,69 @@ fn scoped_peer_display(peer: Option<&TransportPeer>, display_name: &str) -> Stri
     }
 }
 
+fn emit_session_status(
+    app_handle: &AppHandle,
+    session_id: &str,
+    status: SessionStatus,
+    message: Option<String>,
+) {
+    let _ = app_handle.emit(
+        "session-status",
+        SessionStatusEvent {
+            session_id: session_id.to_string(),
+            status,
+            message,
+        },
+    );
+}
+
+fn consume_startup_commands(cmd_rx: &mpsc::Receiver<WorkerCommand>) -> bool {
+    let mut cancelled = false;
+    while let Ok(command) = cmd_rx.try_recv() {
+        match command {
+            WorkerCommand::Disconnect => cancelled = true,
+            WorkerCommand::SendProtocolCommand { reply_tx, .. } => {
+                let _ = reply_tx.send(Err("Session is still connecting".into()));
+            }
+            WorkerCommand::SendBytes(_)
+            | WorkerCommand::StartRepeatSend { .. }
+            | WorkerCommand::StopRepeatSend { .. } => {}
+        }
+    }
+    cancelled
+}
+
+fn ensure_worker_ready(handle: &ActiveWorkerHandle, session_id: &str) -> Result<(), String> {
+    if handle.disconnect_requested {
+        return Err(format!("Session {} is disconnecting", session_id));
+    }
+    if !handle.ready {
+        return Err(format!("Session {} is still connecting", session_id));
+    }
+    Ok(())
+}
+
+fn mark_worker_ready(
+    active_tx: &Arc<Mutex<HashMap<String, ActiveWorkerHandle>>>,
+    session_id: &str,
+    worker_id: u64,
+) -> bool {
+    let mut active = active_tx.lock().unwrap();
+    if let Some(handle) = active.get_mut(session_id) {
+        if handle.worker_id == worker_id && !handle.disconnect_requested {
+            handle.ready = true;
+            return true;
+        }
+    }
+    false
+}
+
+fn notify_stop_waiters(mut handle: ActiveWorkerHandle) {
+    for waiter in handle.stop_waiters.drain(..) {
+        let _ = waiter.send(());
+    }
+}
+
 fn cleanup_worker_slot(
     active_tx: &Arc<Mutex<HashMap<String, ActiveWorkerHandle>>>,
     session_id: &str,
@@ -1491,8 +1668,10 @@ fn cleanup_worker_slot(
         .get(session_id)
         .map(|handle| handle.worker_id == worker_id)
         .unwrap_or(false);
-    if should_remove {
-        active.remove(session_id);
+    let removed = should_remove.then(|| active.remove(session_id)).flatten();
+    drop(active);
+    if let Some(handle) = removed {
+        notify_stop_waiters(handle);
     }
 }
 
@@ -1684,10 +1863,16 @@ mod tests {
     fn cleanup_worker_slot_removes_matching_worker() {
         let active_tx = Arc::new(Mutex::new(HashMap::new()));
         let (tx, _rx) = mpsc::channel();
-        active_tx
-            .lock()
-            .unwrap()
-            .insert("session-1".into(), ActiveWorkerHandle { worker_id: 7, tx });
+        active_tx.lock().unwrap().insert(
+            "session-1".into(),
+            ActiveWorkerHandle {
+                worker_id: 7,
+                tx,
+                ready: false,
+                disconnect_requested: false,
+                stop_waiters: Vec::new(),
+            },
+        );
 
         cleanup_worker_slot(&active_tx, "session-1", 7);
 
@@ -1698,16 +1883,138 @@ mod tests {
     fn cleanup_worker_slot_keeps_newer_worker() {
         let active_tx = Arc::new(Mutex::new(HashMap::new()));
         let (tx, _rx) = mpsc::channel();
-        active_tx
-            .lock()
-            .unwrap()
-            .insert("session-1".into(), ActiveWorkerHandle { worker_id: 8, tx });
+        active_tx.lock().unwrap().insert(
+            "session-1".into(),
+            ActiveWorkerHandle {
+                worker_id: 8,
+                tx,
+                ready: false,
+                disconnect_requested: false,
+                stop_waiters: Vec::new(),
+            },
+        );
 
         cleanup_worker_slot(&active_tx, "session-1", 7);
 
         let active = active_tx.lock().unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active.get("session-1").unwrap().worker_id, 8);
+    }
+
+    #[test]
+    fn cleanup_worker_slot_notifies_disconnect_waiters() {
+        let active_tx = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, _rx) = mpsc::channel();
+        let (waiter_tx, waiter_rx) = oneshot::channel();
+        active_tx.lock().unwrap().insert(
+            "session-1".into(),
+            ActiveWorkerHandle {
+                worker_id: 7,
+                tx,
+                ready: true,
+                disconnect_requested: true,
+                stop_waiters: vec![waiter_tx],
+            },
+        );
+
+        cleanup_worker_slot(&active_tx, "session-1", 7);
+
+        assert!(waiter_rx.blocking_recv().is_ok());
+    }
+
+    #[test]
+    fn disconnect_request_keeps_worker_slot_until_cleanup() {
+        let mgr = SessionManager::new();
+        let (tx, rx) = mpsc::channel();
+        mgr.active_tx.lock().unwrap().insert(
+            "session-1".into(),
+            ActiveWorkerHandle {
+                worker_id: 7,
+                tx,
+                ready: true,
+                disconnect_requested: false,
+                stop_waiters: Vec::new(),
+            },
+        );
+
+        let stopped = mgr.start_disconnect_session("session-1").unwrap();
+
+        assert!(matches!(rx.recv().unwrap(), WorkerCommand::Disconnect));
+        assert!(mgr.active_tx.lock().unwrap().contains_key("session-1"));
+        assert!(
+            mgr.active_tx
+                .lock()
+                .unwrap()
+                .get("session-1")
+                .unwrap()
+                .disconnect_requested
+        );
+
+        cleanup_worker_slot(&mgr.active_tx, "session-1", 7);
+        assert!(stopped.blocking_recv().is_ok());
+    }
+
+    #[test]
+    fn starting_worker_rejects_tx_until_ready() {
+        let mgr = SessionManager::new();
+        let config = SessionConfig {
+            id: "session-1".into(),
+            name: "Starting".into(),
+            transport: TransportConfig::TcpServer {
+                host: "127.0.0.1".into(),
+                port: 8080,
+            },
+            parser: ParserConfig::Raw { options: None },
+            limits: None,
+        };
+        mgr.create_session(config).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        mgr.active_tx.lock().unwrap().insert(
+            "session-1".into(),
+            ActiveWorkerHandle {
+                worker_id: 7,
+                tx,
+                ready: false,
+                disconnect_requested: false,
+                stop_waiters: Vec::new(),
+            },
+        );
+
+        let error = mgr
+            .send_session_bytes("session-1", vec![1])
+            .expect_err("TX should be blocked during startup");
+
+        assert!(error.contains("still connecting"));
+    }
+
+    #[test]
+    fn active_session_cannot_be_updated_or_removed() {
+        let mgr = SessionManager::new();
+        let config = SessionConfig {
+            id: "session-1".into(),
+            name: "Active".into(),
+            transport: TransportConfig::TcpServer {
+                host: "127.0.0.1".into(),
+                port: 8080,
+            },
+            parser: ParserConfig::Raw { options: None },
+            limits: None,
+        };
+        mgr.create_session(config.clone()).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        mgr.active_tx.lock().unwrap().insert(
+            "session-1".into(),
+            ActiveWorkerHandle {
+                worker_id: 7,
+                tx,
+                ready: true,
+                disconnect_requested: false,
+                stop_waiters: Vec::new(),
+            },
+        );
+
+        assert!(mgr.update_session(config).is_err());
+        assert!(mgr.remove_session("session-1").is_err());
     }
 
     #[test]

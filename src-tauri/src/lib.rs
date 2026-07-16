@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const MAX_SESSION_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -21,6 +22,8 @@ const SESSION_RECOVERY_DIR_NAME: &str = "recovery";
 const HLOG_DIR_NAME: &str = "hlog";
 const ULG_DIR_NAME: &str = "ulg";
 const MAX_DIAGNOSTICS_BYTES: usize = 32 * 1024 * 1024;
+const SESSION_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const SESSION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize)]
 struct SerialPortInfo {
@@ -155,20 +158,49 @@ fn remove_session(
 }
 
 #[tauri::command]
-fn connect_session(
+async fn connect_session(
     session_mgr: State<'_, SessionManager>,
     app_handle: AppHandle,
     session_id: String,
 ) -> Result<(), String> {
-    session_mgr.connect_session(&session_id, app_handle)
+    let startup = session_mgr.start_connect_session(&session_id, app_handle)?;
+    match tokio::time::timeout(SESSION_STARTUP_TIMEOUT, startup).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(format!(
+            "Session {} worker stopped before reporting startup",
+            session_id
+        )),
+        Err(_) => {
+            if let Ok(stopped) = session_mgr.start_disconnect_session(&session_id) {
+                let _ = tokio::time::timeout(SESSION_SHUTDOWN_TIMEOUT, stopped).await;
+            }
+            Err(format!(
+                "Session {} startup timed out after {} seconds",
+                session_id,
+                SESSION_STARTUP_TIMEOUT.as_secs()
+            ))
+        }
+    }
 }
 
 #[tauri::command]
-fn disconnect_session(
+async fn disconnect_session(
     session_mgr: State<'_, SessionManager>,
     session_id: String,
 ) -> Result<(), String> {
-    session_mgr.disconnect_session(&session_id)
+    let stopped = session_mgr.start_disconnect_session(&session_id)?;
+    match tokio::time::timeout(SESSION_SHUTDOWN_TIMEOUT, stopped).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(format!(
+            "Session {} worker stopped without acknowledging disconnect",
+            session_id
+        )),
+        Err(_) => Err(format!(
+            "Session {} disconnect timed out after {} seconds",
+            session_id,
+            SESSION_SHUTDOWN_TIMEOUT.as_secs()
+        )),
+    }
 }
 
 #[tauri::command]

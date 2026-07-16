@@ -16,6 +16,7 @@ import {
   type SerialPortInfo,
   type TransportConfig,
 } from '../../services/SessionBridge';
+import { validateNetworkPort } from '../../services/connectionValidation';
 
 type LiveTransportKind = Exclude<TransportConfig['kind'], 'file'>;
 
@@ -90,6 +91,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const replaceSession = useSessionStore((s) => s.replaceSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
   const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
+  const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
 
   const orderedSessions = sessionOrder
     .map((id) => sessionsById[id])
@@ -220,19 +222,19 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
         return {
           kind: 'serial',
           port: serialPort.trim(),
-          baudRate: parseInt(serialBaud, 10) || 115200,
+          baudRate: Number(serialBaud.trim()),
         };
       case 'tcp-client':
         return {
           kind: 'tcp-client',
-          host: tcpHost || '127.0.0.1',
-          port: parseInt(tcpPort, 10) || 8080,
+          host: tcpHost.trim(),
+          port: Number(tcpPort.trim()),
         };
       case 'tcp-server':
         return {
           kind: 'tcp-server',
-          host: tcpServerHost || '0.0.0.0',
-          port: parseInt(tcpServerPort, 10) || 8080,
+          host: tcpServerHost.trim(),
+          port: Number(tcpServerPort.trim()),
         };
       case 'udp': {
         const remoteHost = udpRemoteHost.trim();
@@ -240,8 +242,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
         const remotePort = Number(remotePortText);
         return {
           kind: 'udp',
-          localHost: udpLocalHost.trim() || '0.0.0.0',
-          localPort: parseInt(udpLocalPort, 10) || 14550,
+          localHost: udpLocalHost.trim(),
+          localPort: Number(udpLocalPort.trim()),
           ...(remoteHost && remotePortText && Number.isInteger(remotePort)
             ? { remoteHost, remotePort }
             : {}),
@@ -274,6 +276,30 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     const transport = buildTransport();
     if (!transport) return;
 
+    if (transport.kind === 'tcp-client') {
+      if (!transport.host) {
+        setError('TCP remote host is required.');
+        return;
+      }
+      const portError = validateNetworkPort(tcpPort, 'TCP remote port');
+      if (portError) {
+        setError(portError);
+        return;
+      }
+    }
+
+    if (transport.kind === 'tcp-server') {
+      if (!transport.host) {
+        setError('TCP bind host is required.');
+        return;
+      }
+      const portError = validateNetworkPort(tcpServerPort, 'TCP bind port');
+      if (portError) {
+        setError(portError);
+        return;
+      }
+    }
+
     if (transport.kind === 'serial' && !transport.port) {
       setError('Serial port is required.');
       return;
@@ -281,13 +307,22 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
     if (
       transport.kind === 'serial'
-      && (!Number.isFinite(transport.baudRate) || transport.baudRate <= 0)
+      && (!Number.isInteger(transport.baudRate) || transport.baudRate <= 0)
     ) {
       setError('Baud rate must be a positive integer.');
       return;
     }
 
     if (transport.kind === 'udp') {
+      if (!transport.localHost) {
+        setError('UDP local host is required.');
+        return;
+      }
+      const localPortError = validateNetworkPort(udpLocalPort, 'UDP local port');
+      if (localPortError) {
+        setError(localPortError);
+        return;
+      }
       const remoteHost = udpRemoteHost.trim();
       const remotePortText = udpRemotePort.trim();
       const remotePort = Number(remotePortText);
@@ -330,8 +365,23 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       } else {
         await createSession(config);
         addSession(config);
+        setActiveSession(config.id);
         setSessionStatusLocally(config.id, 'connecting');
-        await connectSession(config.id);
+        try {
+          await connectSession(config.id);
+        } catch (caught) {
+          const message = caught instanceof Error ? caught.message : String(caught);
+          setSessionStatusLocally(config.id, 'error');
+          setSessionWorkspaceError(config.id, message);
+          showToast({
+            tone: 'error',
+            title: 'Connection saved but could not start',
+            message: `${message} Use Retry after correcting the endpoint.`,
+            durationMs: 8000,
+          });
+          onClose();
+          return;
+        }
       }
 
       setActiveSession(config.id);

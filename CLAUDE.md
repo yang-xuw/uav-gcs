@@ -207,6 +207,12 @@ loading -> ready
 
 Errors move the session to `error`.
 
+`connect_session` returns only after the worker has opened the transport and
+initialized the parser. Startup is limited to five seconds. A worker remains
+registered until disconnect cleanup completes, so reconnect attempts cannot
+race a still-stopping worker. Runtime transport failures remain in `error`
+until the user retries.
+
 ### Peer Routing
 
 `TransportReadEvent` carries optional peer metadata. Decoded messages, channels,

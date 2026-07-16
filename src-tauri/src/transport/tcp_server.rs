@@ -18,8 +18,17 @@ pub struct TcpServerTransport {
 impl TcpServerTransport {
     pub fn open(host: &str, port: u16) -> Result<Self, String> {
         let bind_addr = format!("{}:{}", host, port);
-        let listener = TcpListener::bind(&bind_addr)
-            .map_err(|e| format!("Failed to bind TCP server to {}: {}", bind_addr, e))?;
+        let listener = TcpListener::bind(&bind_addr).map_err(|error| match error.kind() {
+            io::ErrorKind::AddrInUse => format!(
+                "TCP server port {} is already in use on {}. Choose another port or stop the other server.",
+                port, host
+            ),
+            io::ErrorKind::PermissionDenied => format!(
+                "Permission denied while binding TCP server to {}. Try a port above 1024.",
+                bind_addr
+            ),
+            _ => format!("Failed to bind TCP server to {}: {}", bind_addr, error),
+        })?;
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("Failed to set TCP server nonblocking: {}", e))?;
@@ -318,5 +327,17 @@ mod tests {
         client_b.read_exact(&mut reply_b).unwrap();
         assert_eq!(&reply_a, b"ok");
         assert_eq!(&reply_b, b"ok");
+    }
+
+    #[test]
+    fn reports_port_conflict_clearly() {
+        let first = TcpServerTransport::open("127.0.0.1", 0).unwrap();
+        let port = first.listener.local_addr().unwrap().port();
+        let error = TcpServerTransport::open("127.0.0.1", port)
+            .err()
+            .expect("second server should not bind the same port");
+
+        assert!(error.contains("already in use"));
+        assert!(error.contains(&port.to_string()));
     }
 }

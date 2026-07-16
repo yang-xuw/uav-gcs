@@ -43,4 +43,32 @@ describe('SessionToolbar', () => {
     expect(screen.getByText(/Waiting for RX/)).toBeTruthy();
     expect(screen.getByText('All clients')).toBeTruthy();
   });
+
+  it('offers Retry after startup failure', () => {
+    useSessionStore.setState({
+      sessionsById: { [tcpServerConfig.id]: tcpServerConfig },
+      sessionOrder: [tcpServerConfig.id],
+      activeSessionId: tcpServerConfig.id,
+      sessionStatusById: { [tcpServerConfig.id]: 'error' },
+    });
+
+    render(<SessionToolbar sessionId={tcpServerConfig.id} />);
+
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('does not allow reconnect while disconnect is still in progress', () => {
+    useSessionStore.setState({
+      sessionsById: { [tcpServerConfig.id]: tcpServerConfig },
+      sessionOrder: [tcpServerConfig.id],
+      activeSessionId: tcpServerConfig.id,
+      sessionStatusById: { [tcpServerConfig.id]: 'disconnecting' },
+    });
+
+    render(<SessionToolbar sessionId={tcpServerConfig.id} />);
+
+    expect(
+      (screen.getByRole('button', { name: 'Disconnecting...' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
 });

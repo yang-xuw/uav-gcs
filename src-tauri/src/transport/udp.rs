@@ -24,8 +24,17 @@ impl UdpTransport {
         remote_port: Option<u16>,
     ) -> Result<Self, String> {
         let bind_addr = format!("{}:{}", local_host, local_port);
-        let socket = StdUdpSocket::bind(&bind_addr)
-            .map_err(|e| format!("Failed to bind UDP socket to {}: {}", bind_addr, e))?;
+        let socket = StdUdpSocket::bind(&bind_addr).map_err(|error| match error.kind() {
+            io::ErrorKind::AddrInUse => format!(
+                "UDP port {} is already in use on {}. Choose another local port or stop the other listener.",
+                local_port, local_host
+            ),
+            io::ErrorKind::PermissionDenied => format!(
+                "Permission denied while binding UDP socket to {}. Try a port above 1024.",
+                bind_addr
+            ),
+            _ => format!("Failed to bind UDP socket to {}: {}", bind_addr, error),
+        })?;
         socket
             .set_nonblocking(true)
             .map_err(|e| format!("Failed to set nonblocking on UDP socket: {}", e))?;
@@ -274,5 +283,17 @@ mod tests {
         client_b.recv_from(&mut reply_b).unwrap();
         assert_eq!(&reply_a, b"ok");
         assert_eq!(&reply_b, b"ok");
+    }
+
+    #[test]
+    fn reports_local_port_conflict_clearly() {
+        let first = UdpTransport::open("127.0.0.1", 0, None, None).unwrap();
+        let port = first.socket.local_addr().unwrap().port();
+        let error = UdpTransport::open("127.0.0.1", port, None, None)
+            .err()
+            .expect("second UDP socket should not bind the same port");
+
+        assert!(error.contains("already in use"));
+        assert!(error.contains(&port.to_string()));
     }
 }
