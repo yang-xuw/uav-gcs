@@ -13,8 +13,8 @@ use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, MavlinkParameterValueEvent,
     ParserConfig, ParserDescriptor, ProtocolCommandRequest, RawDirection, RawFrameEvent,
     RemoteLogDownloadProgress, RemoteLogEntry, RepeatSendStatus, SessionConfig, SessionLogEntry,
-    SessionPeerInfo, SessionPeerSnapshotEvent, SessionRepeatSendEvent, SessionStatus,
-    SessionStatusEvent, TransportConfig,
+    SessionPeerInfo, SessionPeerSnapshotEvent, SessionPlotQueryRequest, SessionPlotQueryResponse,
+    SessionRepeatSendEvent, SessionStatus, SessionStatusEvent, TransportConfig,
 };
 use crate::transport::{TransportPeer, TransportReadEvent, TransportWriteTarget};
 
@@ -233,6 +233,10 @@ impl SessionManager {
                 }
             };
 
+            if let TransportConfig::File { path, .. } = &config_for_worker.transport {
+                parser.set_source_path(PathBuf::from(path));
+            }
+
             let download_root = if parser_id == "mavlink" {
                 Some(crate::session::manager::make_download_dir(&app_for_worker))
             } else {
@@ -445,6 +449,25 @@ impl SessionManager {
         }
     }
 
+    pub fn start_session_plot_query(
+        &self,
+        request: SessionPlotQueryRequest,
+    ) -> Result<oneshot::Receiver<Result<SessionPlotQueryResponse, String>>, String> {
+        let session_id = request.session_id.clone();
+        let active = self.active_tx.lock().unwrap();
+        let handle = active
+            .get(&session_id)
+            .ok_or_else(|| format!("Session {} is not connected", session_id))?;
+        ensure_worker_ready(handle, &session_id)?;
+
+        let (reply_tx, reply_rx) = oneshot::channel();
+        handle
+            .tx
+            .send(WorkerCommand::QueryPlotData { request, reply_tx })
+            .map_err(|_| format!("Session {} worker is gone", session_id))?;
+        Ok(reply_rx)
+    }
+
     pub fn send_session_text(&self, session_id: &str, text: &str) -> Result<(), String> {
         let bytes = text.as_bytes().to_vec();
         self.send_session_bytes(session_id, bytes)
@@ -499,6 +522,10 @@ enum WorkerCommand {
     SendProtocolCommand {
         request: ProtocolCommandRequest,
         reply_tx: mpsc::Sender<Result<(), String>>,
+    },
+    QueryPlotData {
+        request: SessionPlotQueryRequest,
+        reply_tx: oneshot::Sender<Result<SessionPlotQueryResponse, String>>,
     },
     Disconnect,
 }
@@ -634,6 +661,9 @@ impl SessionWorker {
                     WorkerCommand::SendProtocolCommand { request, reply_tx } => {
                         let result = worker.handle_tx_protocol_command(request);
                         let _ = reply_tx.send(result);
+                    }
+                    WorkerCommand::QueryPlotData { request, reply_tx } => {
+                        let _ = reply_tx.send(worker.parser.query_plot_data(&request));
                     }
                     WorkerCommand::Disconnect => {
                         worker.running = false;
@@ -790,10 +820,19 @@ impl SessionWorker {
             }
         }
 
-        // Wait for disconnect.
+        // Serve indexed plot queries while the finite source remains open.
         for cmd in cmd_rx {
-            if let WorkerCommand::Disconnect = cmd {
-                break;
+            match cmd {
+                WorkerCommand::QueryPlotData { request, reply_tx } => {
+                    let _ = reply_tx.send(parser.query_plot_data(&request));
+                }
+                WorkerCommand::SendProtocolCommand { reply_tx, .. } => {
+                    let _ = reply_tx.send(Err("File sessions do not support protocol TX".into()));
+                }
+                WorkerCommand::Disconnect => break,
+                WorkerCommand::SendBytes(_)
+                | WorkerCommand::StartRepeatSend { .. }
+                | WorkerCommand::StopRepeatSend { .. } => {}
             }
         }
 
@@ -1618,6 +1657,9 @@ fn consume_startup_commands(cmd_rx: &mpsc::Receiver<WorkerCommand>) -> bool {
             WorkerCommand::Disconnect => cancelled = true,
             WorkerCommand::SendProtocolCommand { reply_tx, .. } => {
                 let _ = reply_tx.send(Err("Session is still connecting".into()));
+            }
+            WorkerCommand::QueryPlotData { reply_tx, .. } => {
+                let _ = reply_tx.send(Err("Session is still loading".into()));
             }
             WorkerCommand::SendBytes(_)
             | WorkerCommand::StartRepeatSend { .. }

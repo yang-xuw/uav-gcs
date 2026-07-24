@@ -274,6 +274,50 @@ pub struct ChannelSample {
 }
 
 // ---------------------------------------------------------------------------
+// Indexed plot queries
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPlotQueryRequest {
+    pub session_id: String,
+    pub channel_keys: Vec<String>,
+    #[serde(default)]
+    pub start_time_us: Option<u64>,
+    #[serde(default)]
+    pub end_time_us: Option<u64>,
+    pub target_points_per_series: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPlotPoint {
+    pub timestamp_us: u64,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPlotSeries {
+    pub channel_key: String,
+    pub total_sample_count: u64,
+    pub visible_sample_count: u64,
+    pub returned_sample_count: usize,
+    pub exact: bool,
+    pub points: Vec<SessionPlotPoint>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPlotQueryResponse {
+    pub full_start_time_us: u64,
+    pub full_end_time_us: u64,
+    pub requested_start_time_us: u64,
+    pub requested_end_time_us: u64,
+    pub series: Vec<SessionPlotSeries>,
+}
+
+// ---------------------------------------------------------------------------
 // Session log entry
 // ---------------------------------------------------------------------------
 

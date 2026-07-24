@@ -515,6 +515,10 @@ export default function PlotPanel({ sessionId }: Props) {
     config?.transport.kind === 'file'
     && (config.transport.path.toLowerCase().endsWith('.ulg')
       || config.transport.path.toLowerCase().endsWith('.partial.ulg'));
+  const usesIndexedHlog =
+    config?.transport.kind === 'file'
+    && config.parser.id === 'hlog'
+    && status === 'ready';
 
   useEffect(() => {
     if (
@@ -657,6 +661,7 @@ export default function PlotPanel({ sessionId }: Props) {
     const renderChart = (cfg: PlotChartConfig) => (
       <PlotChartPanel
         key={cfg.id}
+        sessionId={sessionId}
         config={cfg}
         messageOptions={messageOptions}
         sampleMap={sampleMap}
@@ -666,6 +671,7 @@ export default function PlotPanel({ sessionId }: Props) {
         onRemove={() => handleRemove(cfg.id)}
         onMaxDataPointsChange={(maxSamples) => setChannelSampleLimit(sessionId, maxSamples)}
         timelineMode={timelineMode}
+        indexedHlog={usesIndexedHlog}
         clearEpoch={clearEpoch}
       />
     );
@@ -705,7 +711,13 @@ export default function PlotPanel({ sessionId }: Props) {
       <PanelToolbar>
         <button
           onClick={handleClear}
-          className="px-2 py-0.5 text-[10px] text-slate-500 hover:text-red-400 transition-colors"
+          disabled={usesIndexedHlog}
+          title={
+            usesIndexedHlog
+              ? 'Indexed HLOG source data remains available for viewport queries'
+              : 'Clear retained numeric samples'
+          }
+          className="px-2 py-0.5 text-[10px] text-slate-500 hover:text-red-400 transition-colors disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-slate-500"
         >
           Clear Data
         </button>

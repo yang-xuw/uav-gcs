@@ -3,8 +3,12 @@ use crate::protocol::{
 };
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
+    SessionPlotPoint, SessionPlotQueryRequest, SessionPlotQueryResponse, SessionPlotSeries,
 };
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::path::PathBuf;
 
 const HLOG_MAGIC: &[u8; 4] = b"HLOG";
 const HLOG_FORMAT_VERSION: u16 = 2;
@@ -13,12 +17,246 @@ const RECORD_HEADER_SIZE: usize = 16;
 const SCHEMA_RECORD_ID: u16 = 1;
 const MAX_RECORDS_PER_ON_RX: usize = 400;
 const MAX_BUFFERED_RECORD_BYTES: usize = RECORD_HEADER_SIZE + u16::MAX as usize;
+// Compact event/archive fallback only. Active HLOG time plots query the disk
+// index below and are not limited by this retained preview size.
 const MAX_HLOG_SAMPLES_PER_CHANNEL: usize = 5000;
+const HLOG_PLOT_BASE_BUCKET_SAMPLES: usize = 64;
+const HLOG_PLOT_LEVEL_FANOUT: usize = 8;
+const HLOG_FILE_INDEX_STRIDE: u64 = 4096;
+const MIN_PLOT_QUERY_POINTS: usize = 100;
+const MAX_PLOT_QUERY_POINTS: usize = 100_000;
+const MAX_PLOT_QUERY_CHANNELS: usize = 32;
 
 #[derive(Debug, Clone, Copy)]
 struct HlogSamplePoint {
     timestamp_ms: u64,
     value: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HlogIndexedPoint {
+    timestamp_us: u64,
+    value: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HlogPlotSummary {
+    start_time_us: u64,
+    end_time_us: u64,
+    sample_count: u64,
+    min: HlogIndexedPoint,
+    max: HlogIndexedPoint,
+}
+
+impl HlogPlotSummary {
+    fn from_points(points: &[HlogIndexedPoint]) -> Self {
+        debug_assert!(!points.is_empty());
+        let mut min = points[0];
+        let mut max = points[0];
+        for point in &points[1..] {
+            if point.value < min.value {
+                min = *point;
+            }
+            if point.value > max.value {
+                max = *point;
+            }
+        }
+        Self {
+            start_time_us: points[0].timestamp_us,
+            end_time_us: points[points.len() - 1].timestamp_us,
+            sample_count: points.len() as u64,
+            min,
+            max,
+        }
+    }
+
+    fn merge(summaries: &[Self]) -> Self {
+        debug_assert!(!summaries.is_empty());
+        let mut min = summaries[0].min;
+        let mut max = summaries[0].max;
+        let mut sample_count = 0u64;
+        for summary in summaries {
+            sample_count = sample_count.saturating_add(summary.sample_count);
+            if summary.min.value < min.value {
+                min = summary.min;
+            }
+            if summary.max.value > max.value {
+                max = summary.max;
+            }
+        }
+        Self {
+            start_time_us: summaries[0].start_time_us,
+            end_time_us: summaries[summaries.len() - 1].end_time_us,
+            sample_count,
+            min,
+            max,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct HlogPlotSeriesIndex {
+    total_sample_count: u64,
+    first_time_us: Option<u64>,
+    last_time_us: Option<u64>,
+    pending_base_points: Vec<HlogIndexedPoint>,
+    levels: Vec<Vec<HlogPlotSummary>>,
+    base_prefix_counts: Vec<u64>,
+    finalized: bool,
+}
+
+impl HlogPlotSeriesIndex {
+    fn push(&mut self, point: HlogIndexedPoint) {
+        if !point.value.is_finite() {
+            return;
+        }
+        self.total_sample_count = self.total_sample_count.saturating_add(1);
+        self.first_time_us.get_or_insert(point.timestamp_us);
+        self.last_time_us = Some(point.timestamp_us);
+        self.pending_base_points.push(point);
+        if self.pending_base_points.len() >= HLOG_PLOT_BASE_BUCKET_SAMPLES {
+            self.flush_base_bucket();
+        }
+    }
+
+    fn flush_base_bucket(&mut self) {
+        if self.pending_base_points.is_empty() {
+            return;
+        }
+        let summary = HlogPlotSummary::from_points(&self.pending_base_points);
+        if self.levels.is_empty() {
+            self.levels.push(Vec::new());
+        }
+        self.levels[0].push(summary);
+        self.pending_base_points.clear();
+    }
+
+    fn finalize(&mut self) {
+        if self.finalized {
+            return;
+        }
+        self.flush_base_bucket();
+        if self.levels.is_empty() {
+            self.finalized = true;
+            return;
+        }
+
+        loop {
+            let previous = self.levels.last().expect("plot level should exist");
+            if previous.len() <= 1 {
+                break;
+            }
+            let next = previous
+                .chunks(HLOG_PLOT_LEVEL_FANOUT)
+                .map(HlogPlotSummary::merge)
+                .collect::<Vec<_>>();
+            self.levels.push(next);
+        }
+
+        self.base_prefix_counts = Vec::with_capacity(self.levels[0].len() + 1);
+        self.base_prefix_counts.push(0);
+        let mut total = 0u64;
+        for summary in &self.levels[0] {
+            total = total.saturating_add(summary.sample_count);
+            self.base_prefix_counts.push(total);
+        }
+        self.finalized = true;
+    }
+
+    fn overlap_bounds(
+        summaries: &[HlogPlotSummary],
+        start_time_us: u64,
+        end_time_us: u64,
+    ) -> (usize, usize) {
+        let mut low = 0usize;
+        let mut high = summaries.len();
+        while low < high {
+            let mid = (low + high) / 2;
+            if summaries[mid].end_time_us < start_time_us {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let start = low;
+
+        low = start;
+        high = summaries.len();
+        while low < high {
+            let mid = (low + high) / 2;
+            if summaries[mid].start_time_us <= end_time_us {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        (start, low)
+    }
+
+    fn estimated_visible_count(&self, start_time_us: u64, end_time_us: u64) -> u64 {
+        let Some(base) = self.levels.first() else {
+            return 0;
+        };
+        let (start, end) = Self::overlap_bounds(base, start_time_us, end_time_us);
+        self.base_prefix_counts
+            .get(end)
+            .copied()
+            .unwrap_or(self.total_sample_count)
+            .saturating_sub(
+                self.base_prefix_counts
+                    .get(start)
+                    .copied()
+                    .unwrap_or_default(),
+            )
+    }
+
+    fn summarized_points(
+        &self,
+        start_time_us: u64,
+        end_time_us: u64,
+        target_points: usize,
+    ) -> Vec<SessionPlotPoint> {
+        let Some(_) = self.levels.first() else {
+            return Vec::new();
+        };
+
+        let mut selected_level = self.levels.len() - 1;
+        for (level_index, summaries) in self.levels.iter().enumerate() {
+            let (start, end) = Self::overlap_bounds(summaries, start_time_us, end_time_us);
+            if end.saturating_sub(start).saturating_mul(2) <= target_points {
+                selected_level = level_index;
+                break;
+            }
+        }
+
+        let summaries = &self.levels[selected_level];
+        let (start, end) = Self::overlap_bounds(summaries, start_time_us, end_time_us);
+        let mut points = Vec::with_capacity(end.saturating_sub(start).saturating_mul(2));
+        for summary in &summaries[start..end] {
+            let (first, second) = if summary.min.timestamp_us <= summary.max.timestamp_us {
+                (summary.min, summary.max)
+            } else {
+                (summary.max, summary.min)
+            };
+            points.push(SessionPlotPoint {
+                timestamp_us: first.timestamp_us,
+                value: first.value,
+            });
+            if second.timestamp_us != first.timestamp_us || second.value != first.value {
+                points.push(SessionPlotPoint {
+                    timestamp_us: second.timestamp_us,
+                    value: second.value,
+                });
+            }
+        }
+        points
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HlogFileIndexEntry {
+    timestamp_us: u64,
+    file_offset: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,15 +544,26 @@ struct DecodedHlogRecord {
 pub struct HlogAdapter {
     state: HlogState,
     buf: Vec<u8>,
+    buf_file_offset: u64,
+    source_path: Option<PathBuf>,
     schema: Option<HlogSchema>,
     schema_record_seen: bool,
     warned_records_without_schema: HashSet<u16>,
     known_channels: HashSet<String>,
     record_channel_keys: HashMap<u16, Vec<String>>,
+    // Small compatibility preview for session events and .ugs archives.
     sample_buffers: HashMap<String, Vec<HlogSamplePoint>>,
     record_sample_strides: HashMap<u16, u64>,
     record_counts: HashMap<u16, u64>,
     latest_messages: HashMap<u16, DecodedMessage>,
+    // Multi-resolution summaries reference raw samples that remain in the
+    // original HLOG file; expanded source points are never retained here.
+    plot_series: HashMap<String, HlogPlotSeriesIndex>,
+    plot_index_ready: bool,
+    file_index: Vec<HlogFileIndexEntry>,
+    file_data_record_count: u64,
+    last_file_timestamp_us: Option<u64>,
+    file_timestamps_monotonic: bool,
     completeness: InputCompleteness,
 }
 
@@ -323,6 +572,8 @@ impl HlogAdapter {
         Self {
             state: HlogState::ReadingHeader,
             buf: Vec::with_capacity(65536),
+            buf_file_offset: 0,
+            source_path: None,
             schema: None,
             schema_record_seen: false,
             warned_records_without_schema: HashSet::new(),
@@ -332,6 +583,12 @@ impl HlogAdapter {
             record_sample_strides: HashMap::new(),
             record_counts: HashMap::new(),
             latest_messages: HashMap::new(),
+            plot_series: HashMap::new(),
+            plot_index_ready: false,
+            file_index: Vec::new(),
+            file_data_record_count: 0,
+            last_file_timestamp_us: None,
+            file_timestamps_monotonic: true,
             completeness: InputCompleteness::Complete,
         }
     }
@@ -439,16 +696,19 @@ impl HlogAdapter {
         if payload_end > self.buf.len() {
             return None;
         }
+        let record_file_offset = self.buf_file_offset.saturating_add(offset as u64);
 
         let output = if record_id == SCHEMA_RECORD_ID {
             let payload = self.buf[payload_start..payload_end].to_vec();
             self.parse_schema_record(&payload, time_us)
-        } else if let Some(definition) = self
+        } else if let Some(decoded_result) = self
             .schema
             .as_ref()
             .and_then(|schema| schema.records.get(&record_id))
+            .map(|definition| decode_record(definition, &self.buf[payload_start..payload_end]))
         {
-            match decode_record(definition, &self.buf[payload_start..payload_end]) {
+            self.note_file_record(time_us, record_file_offset);
+            match decoded_result {
                 Ok(decoded) => self.record_data(record_id, time_us, decoded),
                 Err(error) => {
                     self.completeness = InputCompleteness::Partial;
@@ -463,6 +723,7 @@ impl HlogAdapter {
                 }
             }
         } else {
+            self.note_file_record(time_us, record_file_offset);
             let mut output = ProtocolOutput::new();
             if self.schema.is_none() && self.warned_records_without_schema.insert(record_id) {
                 output.logs.push(self.log_entry(
@@ -523,13 +784,21 @@ impl HlogAdapter {
 
             if retain_sample {
                 self.sample_buffers
-                    .entry(channel_key)
+                    .entry(channel_key.clone())
                     .or_default()
                     .push(HlogSamplePoint {
                         timestamp_ms,
                         value,
                     });
             }
+
+            self.plot_series
+                .entry(channel_key)
+                .or_default()
+                .push(HlogIndexedPoint {
+                    timestamp_us: time_us,
+                    value,
+                });
         }
 
         self.latest_messages.insert(
@@ -581,6 +850,288 @@ impl HlogAdapter {
                 });
             }
         }
+    }
+
+    fn note_file_record(&mut self, timestamp_us: u64, file_offset: u64) {
+        if self
+            .last_file_timestamp_us
+            .is_some_and(|previous| timestamp_us < previous)
+        {
+            self.file_timestamps_monotonic = false;
+        }
+        self.last_file_timestamp_us = Some(timestamp_us);
+        if self.file_data_record_count % HLOG_FILE_INDEX_STRIDE == 0 {
+            self.file_index.push(HlogFileIndexEntry {
+                timestamp_us,
+                file_offset,
+            });
+        }
+        self.file_data_record_count = self.file_data_record_count.saturating_add(1);
+    }
+
+    fn finalize_plot_index(&mut self) {
+        if self.plot_index_ready {
+            return;
+        }
+        for series in self.plot_series.values_mut() {
+            series.finalize();
+        }
+        self.plot_index_ready = true;
+    }
+
+    fn file_offset_for_time(&self, start_time_us: u64) -> u64 {
+        if !self.file_timestamps_monotonic || self.file_index.is_empty() {
+            return FILE_HEADER_SIZE as u64;
+        }
+
+        let mut low = 0usize;
+        let mut high = self.file_index.len();
+        while low < high {
+            let mid = (low + high) / 2;
+            if self.file_index[mid].timestamp_us <= start_time_us {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        if low == 0 {
+            FILE_HEADER_SIZE as u64
+        } else {
+            self.file_index[low - 1].file_offset
+        }
+    }
+
+    fn read_exact_plot_points(
+        &self,
+        channel_keys: &HashSet<String>,
+        start_time_us: u64,
+        end_time_us: u64,
+    ) -> Result<HashMap<String, Vec<SessionPlotPoint>>, String> {
+        let source_path = self
+            .source_path
+            .as_ref()
+            .ok_or_else(|| "HLOG source path is unavailable for an exact plot query".to_string())?;
+        let schema = self
+            .schema
+            .as_ref()
+            .ok_or_else(|| "HLOG schema is unavailable for an exact plot query".to_string())?;
+        let selected_record_ids = schema
+            .records
+            .iter()
+            .filter_map(|(record_id, definition)| {
+                let prefix = format!("hlog.{}.", definition.name);
+                channel_keys
+                    .iter()
+                    .any(|channel_key| channel_key.starts_with(&prefix))
+                    .then_some(*record_id)
+            })
+            .collect::<HashSet<_>>();
+
+        let file = File::open(source_path).map_err(|error| {
+            format!(
+                "Failed to reopen HLOG source {}: {error}",
+                source_path.display()
+            )
+        })?;
+        let mut reader = BufReader::new(file);
+        reader
+            .seek(SeekFrom::Start(self.file_offset_for_time(start_time_us)))
+            .map_err(|error| format!("Failed to seek HLOG source: {error}"))?;
+
+        let mut output = channel_keys
+            .iter()
+            .map(|channel_key| (channel_key.clone(), Vec::new()))
+            .collect::<HashMap<_, _>>();
+        let mut header = [0u8; RECORD_HEADER_SIZE];
+
+        loop {
+            match reader.read_exact(&mut header) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::UnexpectedEof => break,
+                Err(error) => return Err(format!("Failed to read HLOG record header: {error}")),
+            }
+
+            let record_id = u16::from_le_bytes([header[0], header[1]]);
+            let payload_length = u16::from_le_bytes([header[2], header[3]]) as usize;
+            let timestamp_us = u64::from_le_bytes([
+                header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+                header[15],
+            ]);
+
+            if self.file_timestamps_monotonic && timestamp_us > end_time_us {
+                break;
+            }
+
+            if !selected_record_ids.contains(&record_id)
+                || timestamp_us < start_time_us
+                || timestamp_us > end_time_us
+            {
+                reader
+                    .seek(SeekFrom::Current(payload_length as i64))
+                    .map_err(|error| format!("Failed to skip HLOG record payload: {error}"))?;
+                continue;
+            }
+
+            let mut payload = vec![0u8; payload_length];
+            reader
+                .read_exact(&mut payload)
+                .map_err(|error| format!("Failed to read HLOG record payload: {error}"))?;
+            let Some(definition) = schema.records.get(&record_id) else {
+                continue;
+            };
+            let Ok(decoded) = decode_record(definition, &payload) else {
+                continue;
+            };
+            let message_key = format!("hlog.{}", decoded.name);
+            for (local_key, value) in decoded.values {
+                if !value.is_finite() {
+                    continue;
+                }
+                let channel_key = format!("{message_key}.{local_key}");
+                if let Some(points) = output.get_mut(&channel_key) {
+                    points.push(SessionPlotPoint {
+                        timestamp_us,
+                        value,
+                    });
+                }
+            }
+        }
+
+        Ok(output)
+    }
+
+    fn query_indexed_plot_data(
+        &self,
+        request: &SessionPlotQueryRequest,
+    ) -> Result<SessionPlotQueryResponse, String> {
+        if !self.plot_index_ready {
+            return Err("HLOG plot index is not ready".into());
+        }
+        if !self.file_timestamps_monotonic {
+            return Err(
+                "Indexed plotting requires monotonically increasing HLOG timestamps".into(),
+            );
+        }
+        if request.channel_keys.is_empty() {
+            return Err("Plot query must contain at least one channel".into());
+        }
+        if request.channel_keys.len() > MAX_PLOT_QUERY_CHANNELS {
+            return Err(format!(
+                "Plot query contains {} channels; maximum is {}",
+                request.channel_keys.len(),
+                MAX_PLOT_QUERY_CHANNELS
+            ));
+        }
+        if request
+            .start_time_us
+            .zip(request.end_time_us)
+            .is_some_and(|(start, end)| start > end)
+        {
+            return Err("Plot query start time is after end time".into());
+        }
+
+        let mut unique_keys = Vec::with_capacity(request.channel_keys.len());
+        let mut seen = HashSet::new();
+        for channel_key in &request.channel_keys {
+            if seen.insert(channel_key.clone()) {
+                unique_keys.push(channel_key.clone());
+            }
+        }
+        let missing = unique_keys
+            .iter()
+            .filter(|channel_key| !self.plot_series.contains_key(*channel_key))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(format!(
+                "Unknown HLOG plot channels: {}",
+                missing.join(", ")
+            ));
+        }
+
+        let full_start_time_us = unique_keys
+            .iter()
+            .filter_map(|channel_key| self.plot_series[channel_key].first_time_us)
+            .min()
+            .unwrap_or(0);
+        let full_end_time_us = unique_keys
+            .iter()
+            .filter_map(|channel_key| self.plot_series[channel_key].last_time_us)
+            .max()
+            .unwrap_or(full_start_time_us);
+        let requested_start_time_us = request
+            .start_time_us
+            .unwrap_or(full_start_time_us)
+            .max(full_start_time_us);
+        let requested_end_time_us = request
+            .end_time_us
+            .unwrap_or(full_end_time_us)
+            .min(full_end_time_us);
+        if requested_start_time_us > requested_end_time_us {
+            return Err("Plot query range does not overlap the HLOG source".into());
+        }
+
+        let target_points = request
+            .target_points_per_series
+            .clamp(MIN_PLOT_QUERY_POINTS, MAX_PLOT_QUERY_POINTS);
+        let exact_keys = unique_keys
+            .iter()
+            .filter(|channel_key| {
+                self.plot_series[*channel_key]
+                    .estimated_visible_count(requested_start_time_us, requested_end_time_us)
+                    <= target_points as u64
+            })
+            .cloned()
+            .collect::<HashSet<_>>();
+        let exact_points = if exact_keys.is_empty() {
+            HashMap::new()
+        } else {
+            self.read_exact_plot_points(
+                &exact_keys,
+                requested_start_time_us,
+                requested_end_time_us,
+            )?
+        };
+
+        let series = unique_keys
+            .into_iter()
+            .map(|channel_key| {
+                let index = &self.plot_series[&channel_key];
+                let estimated_visible =
+                    index.estimated_visible_count(requested_start_time_us, requested_end_time_us);
+                let exact = exact_keys.contains(&channel_key);
+                let points = if exact {
+                    exact_points.get(&channel_key).cloned().unwrap_or_default()
+                } else {
+                    index.summarized_points(
+                        requested_start_time_us,
+                        requested_end_time_us,
+                        target_points,
+                    )
+                };
+                let visible_sample_count = if exact {
+                    points.len() as u64
+                } else {
+                    estimated_visible
+                };
+                SessionPlotSeries {
+                    channel_key,
+                    total_sample_count: index.total_sample_count,
+                    visible_sample_count,
+                    returned_sample_count: points.len(),
+                    exact,
+                    points,
+                }
+            })
+            .collect();
+
+        Ok(SessionPlotQueryResponse {
+            full_start_time_us,
+            full_end_time_us,
+            requested_start_time_us,
+            requested_end_time_us,
+            series,
+        })
     }
 
     fn build_retained_sample_output(&self) -> Vec<ChannelSample> {
@@ -681,6 +1232,8 @@ impl ProtocolAdapter for HlogAdapter {
                 Ok(()) => {
                     self.state = HlogState::Records;
                     self.buf.drain(..FILE_HEADER_SIZE);
+                    self.buf_file_offset =
+                        self.buf_file_offset.saturating_add(FILE_HEADER_SIZE as u64);
                 }
                 Err(error) => {
                     self.state = HlogState::Failed(error.clone());
@@ -710,6 +1263,7 @@ impl ProtocolAdapter for HlogAdapter {
 
         if offset > 0 {
             self.buf.drain(..offset);
+            self.buf_file_offset = self.buf_file_offset.saturating_add(offset as u64);
         }
 
         if batch_records < MAX_RECORDS_PER_ON_RX && self.buf.len() > MAX_BUFFERED_RECORD_BYTES {
@@ -722,6 +1276,7 @@ impl ProtocolAdapter for HlogAdapter {
                         .into(),
                 ),
             );
+            self.buf_file_offset = self.buf_file_offset.saturating_add(self.buf.len() as u64);
             self.buf.clear();
         }
 
@@ -753,6 +1308,7 @@ impl ProtocolAdapter for HlogAdapter {
                 }
             }
             HlogState::Records => {
+                self.finalize_plot_index();
                 final_output
                     .decoded_messages
                     .extend(self.build_latest_message_output());
@@ -808,6 +1364,17 @@ impl ProtocolAdapter for HlogAdapter {
             HlogState::Records => self.record_available(),
             HlogState::Failed(_) => false,
         }
+    }
+
+    fn query_plot_data(
+        &self,
+        request: &SessionPlotQueryRequest,
+    ) -> Result<SessionPlotQueryResponse, String> {
+        self.query_indexed_plot_data(request)
+    }
+
+    fn set_source_path(&mut self, path: PathBuf) {
+        self.source_path = Some(path);
     }
 }
 
@@ -1251,6 +1818,105 @@ mod tests {
         assert_eq!(rc_samples, 1);
         assert!(adapter.record_sample_strides[&10] > 1);
         assert_eq!(adapter.record_sample_strides[&14], 1);
+    }
+
+    fn indexed_test_file(record_count: usize, interval_us: u64) -> Vec<u8> {
+        let mut data = latest_schema_file();
+        for index in 0..record_count {
+            let mut payload = [0u8; 24];
+            let value = if index % 2 == 0 { -100.0f32 } else { 100.0f32 };
+            payload[0..4].copy_from_slice(&value.to_le_bytes());
+            data.extend_from_slice(&make_record(
+                10,
+                1_000_000 + index as u64 * interval_us,
+                &payload,
+            ));
+        }
+        data
+    }
+
+    fn parse_indexed_test_file(data: &[u8], name: &str) -> (HlogAdapter, PathBuf) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "uav-gcs-{name}-{}-{unique}.hlog",
+            std::process::id()
+        ));
+        std::fs::write(&path, data).unwrap();
+
+        let mut adapter = HlogAdapter::new();
+        adapter.set_source_path(path.clone());
+        for chunk in data.chunks(65536) {
+            adapter.on_rx(chunk, 0);
+            while adapter.has_pending_input() {
+                adapter.on_rx(&[], 0);
+            }
+        }
+        adapter.on_input_closed().unwrap();
+        (adapter, path)
+    }
+
+    fn plot_query(
+        channel_key: &str,
+        start_time_us: Option<u64>,
+        end_time_us: Option<u64>,
+        target_points_per_series: usize,
+    ) -> SessionPlotQueryRequest {
+        SessionPlotQueryRequest {
+            session_id: "hlog-test".into(),
+            channel_keys: vec![channel_key.into()],
+            start_time_us,
+            end_time_us,
+            target_points_per_series,
+        }
+    }
+
+    #[test]
+    fn indexed_full_range_query_uses_bounded_min_max_summaries() {
+        let data = indexed_test_file(10_000, 625);
+        let (adapter, path) = parse_indexed_test_file(&data, "summary-query");
+        let response = adapter
+            .query_plot_data(&plot_query("hlog.imu.acc.1", None, None, 100))
+            .unwrap();
+        let series = &response.series[0];
+
+        assert_eq!(series.total_sample_count, 10_000);
+        assert!(!series.exact);
+        assert!(series.returned_sample_count <= 100);
+        assert!(series.points.iter().any(|point| point.value == -100.0));
+        assert!(series.points.iter().any(|point| point.value == 100.0));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn indexed_zoom_query_reads_every_microsecond_sample_from_source() {
+        let interval_us = 625;
+        let data = indexed_test_file(1_000, interval_us);
+        let (adapter, path) = parse_indexed_test_file(&data, "exact-query");
+        let start_time_us = 1_000_000 + 100 * interval_us;
+        let end_time_us = 1_000_000 + 109 * interval_us;
+        let response = adapter
+            .query_plot_data(&plot_query(
+                "hlog.imu.acc.1",
+                Some(start_time_us),
+                Some(end_time_us),
+                1_000,
+            ))
+            .unwrap();
+        let series = &response.series[0];
+
+        assert!(series.exact);
+        assert_eq!(series.visible_sample_count, 10);
+        assert_eq!(series.returned_sample_count, 10);
+        assert_eq!(series.points[0].timestamp_us, start_time_us);
+        assert_eq!(
+            series.points[1].timestamp_us - series.points[0].timestamp_us,
+            interval_us
+        );
+        assert_eq!(series.points[9].timestamp_us, end_time_us);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

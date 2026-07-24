@@ -288,6 +288,16 @@ Important behavior:
 - X panning is available while paused.
 - Auto Y follows visible non-hidden data; Fix Y supports manual pan/zoom.
 - ULG data is not thinned. The default per-channel limit is 5,000,000.
+- Active HLOG file sessions use indexed, disk-backed time plots. The parser
+  keeps a sparse file-offset index plus an in-memory multi-resolution Min/Max
+  pyramid instead of expanding every source sample into frontend state.
+- HLOG time plots query roughly two points per horizontal pixel. Full-range
+  views use Min/Max summaries that preserve spikes; sufficiently zoomed views
+  reopen the source file and return every raw sample in the visible window
+  with its original microsecond timestamp.
+- The original HLOG path must remain readable while its session is open.
+  Custom-X HLOG plots continue to use retained preview samples because an
+  arbitrary non-monotonic X field cannot use the time-offset index.
 - The custom message menu uses themed scrollbars; native `<select>` is avoided
   for long message lists.
 

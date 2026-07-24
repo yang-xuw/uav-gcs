@@ -2,13 +2,21 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Check, ChevronDown, Move, Pause, Play, Trash2, X, ZoomIn } from 'lucide-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
-import type { ChannelSample } from '../../services/SessionBridge';
+import {
+  querySessionPlotData,
+  type ChannelSample,
+  type SessionPlotQueryResponse,
+} from '../../services/SessionBridge';
 import { THEME_CHANGE_EVENT } from '../../services/theme';
 import {
   MAX_SAMPLES_PER_CHANNEL,
   MIN_SAMPLES_PER_CHANNEL,
   normalizeChannelSampleLimit,
 } from '../../store/useSessionStore';
+import {
+  buildIndexedTimeData,
+  indexedPlotTargetPoints,
+} from './indexedPlotData';
 
 export type DragMode = 'pan' | 'zoom';
 export type YMode = 'auto' | 'fixed';
@@ -56,12 +64,14 @@ export interface PlotChartConfig {
 }
 
 interface Props {
+  sessionId: string;
   config: PlotChartConfig;
   messageOptions: PlotMessageOption[];
   sampleMap: Record<string, ChannelSample[]>;
   maxDataPoints: number;
   sessionStartedAtMs: number;
   timelineMode: TimelineMode;
+  indexedHlog: boolean;
   onConfigChange: (next: PlotChartConfig) => void;
   onRemove: () => void;
   onMaxDataPointsChange: (maxSamples: number) => void;
@@ -170,6 +180,7 @@ const PLOT_SERIES_COLOR_VARIABLES = [
 ];
 const PLOT_TARGET_FPS = 60;
 const PLOT_FRAME_INTERVAL_MS = 1000 / PLOT_TARGET_FPS;
+const INDEXED_PLOT_QUERY_DEBOUNCE_MS = 50;
 const LIVE_WINDOW_S = 5;
 const MIN_CHART_HEIGHT = 120;
 const MIN_X_SPAN_S = 0.001;
@@ -682,12 +693,14 @@ function configurePlotDrag(plot: uPlot, dragMode: DragMode) {
 }
 
 export default function PlotChartPanel({
+  sessionId,
   config,
   messageOptions,
   sampleMap,
   maxDataPoints: configuredMaxDataPoints,
   sessionStartedAtMs,
   timelineMode,
+  indexedHlog,
   onConfigChange,
   onRemove,
   onMaxDataPointsChange,
@@ -714,7 +727,14 @@ export default function PlotChartPanel({
   const yModeRef = useRef(config.yMode);
   const fixedYRangeRef = useRef(config.fixedYRange);
   const xAxisChannelKey = config.xAxisChannelKey ?? '';
+  const indexedTimeMode = indexedHlog && !xAxisChannelKey;
   const xAxisChannelKeyRef = useRef(xAxisChannelKey);
+  const indexedTimeModeRef = useRef(indexedTimeMode);
+  const indexedQueryReadyRef = useRef(false);
+  const indexedQuerySequenceRef = useRef(0);
+  const indexedQueryTimerRef = useRef<number | null>(null);
+  const indexedQuerySchedulerRef = useRef<(range: PlotAxisRange) => void>(() => {});
+  const indexedFullRangeRef = useRef<PlotAxisRange | null>(null);
   const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
   const decimalPlacesRef = useRef(decimalPlaces);
   const maxDataPoints = normalizeChannelSampleLimit(configuredMaxDataPoints);
@@ -738,6 +758,10 @@ export default function PlotChartPanel({
   const [cursorInfo, setCursorInfo] = useState<CursorInfo | null>(null);
   const [tooltipWidth, setTooltipWidth] = useState(0);
   const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [indexedQueryResponse, setIndexedQueryResponse] =
+    useState<SessionPlotQueryResponse | null>(null);
+  const [indexedQueryLoading, setIndexedQueryLoading] = useState(false);
+  const [indexedQueryError, setIndexedQueryError] = useState<string | null>(null);
   const [messageMenuOpen, setMessageMenuOpen] = useState(false);
   const [plotTheme, setPlotTheme] = useState(readPlotTheme);
   const hiddenChannelKeys = config.hiddenChannelKeys ?? EMPTY_HIDDEN_CHANNEL_KEYS;
@@ -825,6 +849,7 @@ export default function PlotChartPanel({
     dragModeRef.current = config.dragMode;
     yModeRef.current = config.yMode;
     xAxisChannelKeyRef.current = xAxisChannelKey;
+    indexedTimeModeRef.current = indexedTimeMode;
     maxDataPointsRef.current = maxDataPoints;
     heightRef.current = config.height;
     selectedFieldOptionsRef.current = selectedFieldOptions;
@@ -837,6 +862,7 @@ export default function PlotChartPanel({
     config.paused,
     config.yMode,
     hiddenKeySet,
+    indexedTimeMode,
     maxDataPoints,
     sampleMap,
     selectedFieldOptions,
@@ -872,9 +898,17 @@ export default function PlotChartPanel({
     return () => observer.disconnect();
   }, [hasCursorInfo, selectedFieldKeySignature]);
 
-  const hasSamples = selectedFieldOptions.some(
-    (field) => (sampleMap[field.channelKey]?.length ?? 0) > 0,
+  const indexedSeriesByKey = useMemo(
+    () => new Map(indexedQueryResponse?.series.map((series) => [series.channelKey, series]) ?? []),
+    [indexedQueryResponse],
   );
+  const hasSamples = indexedTimeMode
+    ? selectedFieldOptions.some(
+        (field) => (indexedSeriesByKey.get(field.channelKey)?.returnedSampleCount ?? 0) > 0,
+      )
+    : selectedFieldOptions.some(
+        (field) => (sampleMap[field.channelKey]?.length ?? 0) > 0,
+      );
   const retainedSampleCounts = selectedFieldOptions.map((field) =>
     Math.min(sampleMap[field.channelKey]?.length ?? 0, maxDataPoints),
   );
@@ -890,6 +924,27 @@ export default function PlotChartPanel({
   const sampleCountTitle = selectedFieldOptions.length > 0
     ? selectedFieldOptions
         .map((field, index) => `${field.displayName}: ${retainedSampleCounts[index].toLocaleString()}`)
+        .join('\n')
+    : 'No fields selected';
+  const indexedCountLabel = (key: 'returnedSampleCount' | 'visibleSampleCount' | 'totalSampleCount') => {
+    const counts = selectedFieldOptions.map(
+      (field) => indexedSeriesByKey.get(field.channelKey)?.[key] ?? 0,
+    );
+    if (counts.length === 0) return '0';
+    const minimum = Math.min(...counts);
+    const maximum = Math.max(...counts);
+    return minimum === maximum
+      ? maximum.toLocaleString()
+      : `${minimum.toLocaleString()}-${maximum.toLocaleString()}`;
+  };
+  const indexedSampleCountTitle = selectedFieldOptions.length > 0
+    ? selectedFieldOptions
+        .map((field) => {
+          const series = indexedSeriesByKey.get(field.channelKey);
+          if (!series) return `${field.displayName}: waiting`;
+          const mode = series.exact ? 'exact' : 'Min/Max';
+          return `${field.displayName}: ${series.returnedSampleCount.toLocaleString()} rendered / ${series.visibleSampleCount.toLocaleString()} visible / ${series.totalSampleCount.toLocaleString()} total (${mode})`;
+        })
         .join('\n')
     : 'No fields selected';
 
@@ -937,7 +992,7 @@ export default function PlotChartPanel({
       hiddenKeysRef.current,
       xScale.min,
       xScale.max,
-      Boolean(xAxisChannelKeyRef.current),
+      Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current,
     );
     plot.batch(() => plot.setScale('y', nextRange));
     viewRef.current.y = nextRange;
@@ -958,6 +1013,9 @@ export default function PlotChartPanel({
 
       if (nextX) viewRef.current.x = { ...nextX };
       if (nextY) viewRef.current.y = { ...nextY };
+      if (nextX && indexedTimeModeRef.current && indexedQueryReadyRef.current) {
+        indexedQuerySchedulerRef.current(nextX);
+      }
     },
     [],
   );
@@ -977,7 +1035,7 @@ export default function PlotChartPanel({
               hiddenKeysRef.current,
               nextX.min,
               nextX.max,
-              Boolean(xAxisChannelKeyRef.current),
+              Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current,
             )
           : nextFixedY;
 
@@ -1002,7 +1060,7 @@ export default function PlotChartPanel({
         return;
       }
 
-      const faceted = Boolean(xAxisChannelKeyRef.current);
+      const faceted = Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current;
       const x = plot.posToVal(cursorLeft, 'x');
       const overRect = plot.over.getBoundingClientRect();
       const wrapper = wrapperRef.current;
@@ -1019,7 +1077,9 @@ export default function PlotChartPanel({
 
         const [xs, ys] = getSeriesArrays(data, seriesIndex + 1, faceted);
         const point = faceted
-          ? findNearestUnsortedSeriesPoint(xs, ys, x)
+          ? indexedTimeModeRef.current
+            ? findNearestSortedSeriesPoint(xs, ys, x)
+            : findNearestUnsortedSeriesPoint(xs, ys, x)
           : findNearestSortedSeriesPoint(xs, ys, x);
         if (!point) return;
 
@@ -1081,7 +1141,10 @@ export default function PlotChartPanel({
       const data = dataRef.current;
       if (!data) return;
 
-      const xs = getPrimaryXs(data, Boolean(xAxisChannelKeyRef.current));
+      const xs = getPrimaryXs(
+        data,
+        Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current,
+      );
       if (index < 0 || index >= xs.length) return;
 
       const xPos = plot.valToPos(xs[index], 'x');
@@ -1095,7 +1158,7 @@ export default function PlotChartPanel({
   const syncCursorToLatest = useCallback(
     (plot: uPlot) => {
       const data = dataRef.current;
-      const faceted = Boolean(xAxisChannelKeyRef.current);
+      const faceted = Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current;
       if (!hasDataSamples(data, faceted)) {
         setCursorInfo(null);
         return;
@@ -1106,6 +1169,126 @@ export default function PlotChartPanel({
     },
     [setCursorToIndex],
   );
+
+  const runIndexedPlotQuery = useCallback(
+    async (
+      range: PlotAxisRange | null,
+      resetView: boolean,
+      scheduledSequence?: number,
+    ) => {
+      if (!indexedTimeModeRef.current || selectedKeysRef.current.length === 0) return;
+      const plot = plotRef.current;
+      if (!plot) return;
+
+      const sequence = scheduledSequence ?? indexedQuerySequenceRef.current + 1;
+      indexedQuerySequenceRef.current = sequence;
+      setIndexedQueryLoading(true);
+      setIndexedQueryError(null);
+
+      try {
+        const sourceRange = indexedFullRangeRef.current;
+        const queryRange = range && sourceRange
+          ? {
+              min: Math.max(range.min, sourceRange.min),
+              max: Math.min(range.max, sourceRange.max),
+            }
+          : range;
+        if (queryRange && queryRange.min > queryRange.max) {
+          setIndexedQueryLoading(false);
+          return;
+        }
+        const response = await querySessionPlotData({
+          sessionId,
+          channelKeys: selectedKeysRef.current,
+          startTimeUs: queryRange == null
+            ? undefined
+            : Math.max(0, Math.floor(queryRange.min * 1_000_000)),
+          endTimeUs: queryRange == null
+            ? undefined
+            : Math.max(0, Math.ceil(queryRange.max * 1_000_000)),
+          targetPointsPerSeries: indexedPlotTargetPoints(plot.width),
+        });
+        if (
+          sequence !== indexedQuerySequenceRef.current
+          || plotRef.current !== plot
+          || !indexedTimeModeRef.current
+        ) {
+          return;
+        }
+
+        const fields = selectedFieldOptionsRef.current;
+        const nextData = buildIndexedTimeData(
+          response,
+          fields.map((field) => field.channelKey),
+        );
+        const fullRange = computeFullWindow([
+          response.fullStartTimeUs / 1_000_000,
+          response.fullEndTimeUs / 1_000_000,
+        ]);
+        indexedFullRangeRef.current = fullRange;
+        dataRef.current = nextData;
+        tooltipWidthsRef.current = computeTooltipWidths(
+          nextData,
+          fields,
+          decimalPlacesRef.current,
+          true,
+        );
+        plot.setData(nextData, false);
+
+        const nextWindow = resetView ? fullRange : range ?? fullRange;
+        const nextY = yModeRef.current === 'auto'
+          ? computeYRange(
+              nextData,
+              selectedKeysRef.current,
+              hiddenKeysRef.current,
+              nextWindow.min,
+              nextWindow.max,
+              true,
+            )
+          : fixedYRangeRef.current;
+        plot.batch(() => {
+          if (resetView) plot.setScale('x', nextWindow);
+          if (nextY) plot.setScale('y', nextY);
+        });
+        if (resetView) viewRef.current.x = { ...nextWindow };
+        if (nextY) viewRef.current.y = { ...nextY };
+
+        indexedQueryReadyRef.current = true;
+        setIndexedQueryResponse(response);
+        setIndexedQueryLoading(false);
+        if (!mouseInsideRef.current) {
+          syncCursorToLatest(plot);
+        } else {
+          updateCursorOverlay(plot);
+        }
+      } catch (error) {
+        if (sequence !== indexedQuerySequenceRef.current) return;
+        setIndexedQueryLoading(false);
+        setIndexedQueryError(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [sessionId, syncCursorToLatest, updateCursorOverlay],
+  );
+
+  const scheduleIndexedPlotQuery = useCallback(
+    (range: PlotAxisRange) => {
+      if (!indexedTimeModeRef.current) return;
+      if (indexedQueryTimerRef.current != null) {
+        window.clearTimeout(indexedQueryTimerRef.current);
+      }
+      const sequence = indexedQuerySequenceRef.current + 1;
+      indexedQuerySequenceRef.current = sequence;
+      indexedQueryTimerRef.current = window.setTimeout(() => {
+        indexedQueryTimerRef.current = null;
+        void runIndexedPlotQuery(range, false, sequence);
+      }, INDEXED_PLOT_QUERY_DEBOUNCE_MS);
+    },
+    [runIndexedPlotQuery],
+  );
+
+  useLayoutEffect(() => {
+    indexedQuerySchedulerRef.current = scheduleIndexedPlotQuery;
+  }, [scheduleIndexedPlotQuery]);
 
   const applySeriesVisibility = useCallback(
     (plot: uPlot) => {
@@ -1131,6 +1314,7 @@ export default function PlotChartPanel({
 
   const refreshLivePlot = useCallback(() => {
     liveUpdateFrameRef.current = null;
+    if (indexedTimeModeRef.current) return;
 
     const plot = plotRef.current;
     const fields = selectedFieldOptionsRef.current;
@@ -1273,7 +1457,8 @@ export default function PlotChartPanel({
         }
 
         if (nextX && !pausedRef.current) {
-          const facetedX = Boolean(xAxisChannelKeyRef.current);
+          const facetedX =
+            Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current;
           const xs = dataRef.current
             ? getPrimaryXs(dataRef.current, facetedX)
             : [];
@@ -1430,7 +1615,7 @@ export default function PlotChartPanel({
   // Create / destroy uPlot
   useEffect(() => {
     const fields = selectedFieldOptionsRef.current;
-    const faceted = Boolean(xAxisChannelKey);
+    const faceted = Boolean(xAxisChannelKey) || indexedTimeMode;
     const previousView = {
       x: viewRef.current.x ? { ...viewRef.current.x } : null,
       y: viewRef.current.y ? { ...viewRef.current.y } : null,
@@ -1445,14 +1630,16 @@ export default function PlotChartPanel({
       return;
     }
 
-    const aligned = buildAlignedData(
-      sampleMapRef.current,
-      fields.map((field) => field.channelKey),
-      xAxisChannelKey,
-      maxDataPoints,
-      sessionStartedAtMs,
-      timelineMode,
-    );
+    const aligned = indexedTimeMode
+      ? null
+      : buildAlignedData(
+          sampleMapRef.current,
+          fields.map((field) => field.channelKey),
+          xAxisChannelKey,
+          maxDataPoints,
+          sessionStartedAtMs,
+          timelineMode,
+        );
     const initialData = aligned ?? emptyPlotData(fields.length, faceted);
     dataRef.current = initialData;
     tooltipWidthsRef.current = computeTooltipWidths(
@@ -1505,7 +1692,8 @@ export default function PlotChartPanel({
                 : MIN_X_SPAN_S;
               if (nextX.max - nextX.min >= minXSpan) {
                 if (!pausedRef.current) {
-                  const facetedX = Boolean(xAxisChannelKeyRef.current);
+                  const facetedX =
+                    Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current;
                   const xs = dataRef.current
                     ? getPrimaryXs(dataRef.current, facetedX)
                     : [];
@@ -1627,10 +1815,9 @@ export default function PlotChartPanel({
           spanGaps: true,
           ...(faceted
             ? {
-                // uPlot's default dense-line decimator assumes monotonic X values.
-                paths: unorderedXYPathBuilder,
+                ...(indexedTimeMode ? {} : { paths: unorderedXYPathBuilder }),
                 facets: [
-                  { scale: 'x', auto: false, sorted: 0 as const },
+                  { scale: 'x', auto: false, sorted: indexedTimeMode ? 1 as const : 0 as const },
                   { scale: 'y', auto: false, sorted: 0 as const },
                 ],
               }
@@ -1697,6 +1884,7 @@ export default function PlotChartPanel({
     applyScaleRanges,
     commitScaleRanges,
     destroyPlot,
+    indexedTimeMode,
     maxDataPoints,
     plotTheme,
     selectedFieldKeySignature,
@@ -1707,6 +1895,37 @@ export default function PlotChartPanel({
     xAxisChannelKey,
   ]);
 
+  useEffect(() => {
+    if (!indexedTimeMode || selectedKeys.length === 0 || !plotRef.current) {
+      indexedQueryReadyRef.current = false;
+      indexedFullRangeRef.current = null;
+      setIndexedQueryResponse(null);
+      setIndexedQueryLoading(false);
+      setIndexedQueryError(null);
+      return;
+    }
+
+    indexedQueryReadyRef.current = false;
+    indexedFullRangeRef.current = null;
+    setIndexedQueryResponse(null);
+    void runIndexedPlotQuery(null, true);
+
+    return () => {
+      indexedQuerySequenceRef.current += 1;
+      indexedQueryReadyRef.current = false;
+      if (indexedQueryTimerRef.current != null) {
+        window.clearTimeout(indexedQueryTimerRef.current);
+        indexedQueryTimerRef.current = null;
+      }
+    };
+  }, [
+    indexedTimeMode,
+    plotTheme,
+    runIndexedPlotQuery,
+    selectedFieldKeySignature,
+    selectedKeys.length,
+  ]);
+
   // Sync drag mode to uPlot cursor
   useEffect(() => {
     const plot = plotRef.current;
@@ -1714,13 +1933,20 @@ export default function PlotChartPanel({
 
     configurePlotDrag(plot, config.dragMode);
 
-    if (!config.paused && hasDataSamples(dataRef.current, Boolean(xAxisChannelKeyRef.current))) {
+    if (
+      !config.paused
+      && hasDataSamples(
+        dataRef.current,
+        Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current,
+      )
+    ) {
       syncCursorToLatest(plot);
     }
   }, [config.dragMode, config.paused, syncCursorToLatest]);
 
   // Coalesce high-frequency sample events into at most one full plot refresh per frame.
   useEffect(() => {
+    if (indexedTimeMode) return;
     if (clearEpochRef.current !== clearEpoch) {
       clearEpochRef.current = clearEpoch;
       return;
@@ -1764,6 +1990,7 @@ export default function PlotChartPanel({
   }, [
     clearEpoch,
     config.paused,
+    indexedTimeMode,
     refreshLivePlot,
     sampleMap,
     selectedFieldKeySignature,
@@ -1818,7 +2045,7 @@ export default function PlotChartPanel({
       data,
       selectedFieldOptionsRef.current,
       decimalPlaces,
-      Boolean(xAxisChannelKeyRef.current),
+      Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current,
     );
     plot.redraw(true, true);
     updateCursorOverlay(plot);
@@ -1836,6 +2063,9 @@ export default function PlotChartPanel({
       const width = Math.max(360, Math.floor(wrapper.getBoundingClientRect().width - 2));
       if (width !== plot.width) {
         plot.batch(() => plot.setSize({ width, height: plot.height }));
+        if (indexedTimeModeRef.current && indexedQueryReadyRef.current && viewRef.current.x) {
+          indexedQuerySchedulerRef.current(viewRef.current.x);
+        }
       }
       updateCursorOverlay(plot);
     });
@@ -1867,6 +2097,10 @@ export default function PlotChartPanel({
     const plot = plotRef.current;
     if (!plot) return;
     const fields = selectedFieldOptionsRef.current;
+    if (indexedTimeModeRef.current) {
+      void runIndexedPlotQuery(null, true);
+      return;
+    }
 
     const aligned = buildAlignedData(
       sampleMapRef.current,
@@ -1906,10 +2140,12 @@ export default function PlotChartPanel({
     sessionStartedAtMs,
     syncCursorToLatest,
     timelineMode,
+    runIndexedPlotQuery,
     xAxisChannelKey,
   ]);
 
   const togglePause = () => {
+    if (indexedHlog) return;
     const nextPaused = !config.paused;
     const nextViewState = config.viewState ?? EMPTY_PLOT_VIEW_STATE;
 
@@ -1970,12 +2206,14 @@ export default function PlotChartPanel({
 
     xViewManuallyAdjustedRef.current = false;
     xLiveFollowSpanRef.current = null;
-    const faceted = Boolean(xAxisChannelKey);
+    const faceted = Boolean(xAxisChannelKey) || indexedTimeMode;
     const xs = getPrimaryXs(data, faceted);
     const minXSpan = xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
-    const nextWindow = config.paused || xAxisChannelKey
-      ? computeFullWindow(xs, minXSpan)
-      : computeFollowWindow(xs, LIVE_WINDOW_S, minXSpan);
+    const nextWindow = indexedTimeMode && indexedFullRangeRef.current
+      ? indexedFullRangeRef.current
+      : config.paused || xAxisChannelKey
+        ? computeFullWindow(xs, minXSpan)
+        : computeFollowWindow(xs, LIVE_WINDOW_S, minXSpan);
 
     const nextYRange = computeYRange(
       data,
@@ -2275,29 +2513,55 @@ export default function PlotChartPanel({
         </select>
 
         {selectionError && <span className="text-amber-300">{selectionError}</span>}
+        {indexedQueryError && (
+          <span className="max-w-40 truncate text-red-300" title={indexedQueryError}>
+            Plot query failed
+          </span>
+        )}
 
-        <label
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
-          title={`${sampleCountTitle}\nMaximum plotted points per field`}
-        >
-          <span>Pts</span>
-          <span className="font-mono tabular-nums text-slate-300">{sampleCountLabel}</span>
-          <span>/</span>
-          <input
-            key={maxDataPoints}
-            type="number"
-            min={MIN_SAMPLES_PER_CHANNEL}
-            max={MAX_SAMPLES_PER_CHANNEL}
-            step={100}
-            defaultValue={maxDataPoints}
-            onBlur={(event) => commitMaxDataPoints(event.currentTarget)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') event.currentTarget.blur();
-            }}
-            className="h-5 w-20 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-            aria-label="Maximum plotted points per field"
-          />
-        </label>
+        {indexedTimeMode ? (
+          <span
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
+            title={`${indexedSampleCountTitle}\nRendered / visible / total source samples`}
+          >
+            <span>Pts</span>
+            <span className="font-mono tabular-nums text-slate-300">
+              {indexedCountLabel('returnedSampleCount')}
+            </span>
+            <span>/</span>
+            <span className="font-mono tabular-nums text-slate-400">
+              {indexedCountLabel('visibleSampleCount')}
+            </span>
+            <span>/</span>
+            <span className="font-mono tabular-nums text-slate-500">
+              {indexedCountLabel('totalSampleCount')}
+            </span>
+            {indexedQueryLoading && <span className="text-cyan-300">…</span>}
+          </span>
+        ) : (
+          <label
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
+            title={`${sampleCountTitle}\nMaximum plotted points per field`}
+          >
+            <span>Pts</span>
+            <span className="font-mono tabular-nums text-slate-300">{sampleCountLabel}</span>
+            <span>/</span>
+            <input
+              key={maxDataPoints}
+              type="number"
+              min={MIN_SAMPLES_PER_CHANNEL}
+              max={MAX_SAMPLES_PER_CHANNEL}
+              step={100}
+              defaultValue={maxDataPoints}
+              onBlur={(event) => commitMaxDataPoints(event.currentTarget)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+              className="h-5 w-20 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              aria-label="Maximum plotted points per field"
+            />
+          </label>
+        )}
 
         <label
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 text-slate-500"
@@ -2345,10 +2609,21 @@ export default function PlotChartPanel({
         <button
           type="button"
           onClick={togglePause}
+          disabled={indexedHlog}
           className={`rounded px-1 ${
-            config.paused ? 'bg-amber-900/40 text-amber-300' : 'text-slate-500'
+            indexedHlog
+              ? 'cursor-not-allowed text-slate-700'
+              : config.paused
+                ? 'bg-amber-900/40 text-amber-300'
+                : 'text-slate-500'
           }`}
-          title={config.paused ? 'Resume live plotting' : 'Pause plotting'}
+          title={
+            indexedHlog
+              ? 'File plots query a fixed indexed source'
+              : config.paused
+                ? 'Resume live plotting'
+                : 'Pause plotting'
+          }
         >
           {config.paused ? <Play size={12} /> : <Pause size={12} />}
         </button>
@@ -2476,7 +2751,11 @@ export default function PlotChartPanel({
 
         {selectedFieldOptions.length > 0 && !hasSamples && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-600">
-            Waiting for numeric samples from the selected fields.
+            {indexedQueryError
+              ? 'Unable to read indexed HLOG plot data.'
+              : indexedTimeMode
+                ? 'Loading indexed HLOG samples for this view...'
+                : 'Waiting for numeric samples from the selected fields.'}
           </div>
         )}
       </div>

@@ -134,6 +134,36 @@ export interface ChannelSample {
   value: number;
 }
 
+export interface SessionPlotQueryRequest {
+  sessionId: string;
+  channelKeys: string[];
+  startTimeUs?: number;
+  endTimeUs?: number;
+  targetPointsPerSeries: number;
+}
+
+export interface SessionPlotPoint {
+  timestampUs: number;
+  value: number;
+}
+
+export interface SessionPlotSeries {
+  channelKey: string;
+  totalSampleCount: number;
+  visibleSampleCount: number;
+  returnedSampleCount: number;
+  exact: boolean;
+  points: SessionPlotPoint[];
+}
+
+export interface SessionPlotQueryResponse {
+  fullStartTimeUs: number;
+  fullEndTimeUs: number;
+  requestedStartTimeUs: number;
+  requestedEndTimeUs: number;
+  series: SessionPlotSeries[];
+}
+
 export interface SessionLogEntry {
   sessionId: string;
   peerId?: string;
@@ -330,6 +360,12 @@ export function stopSessionRepeatSend(sessionId: string, runId: number): Promise
 
 export function sendSessionProtocolCommand(request: ProtocolCommandRequest): Promise<void> {
   return invoke('send_session_protocol_command', { request });
+}
+
+export function querySessionPlotData(
+  request: SessionPlotQueryRequest,
+): Promise<SessionPlotQueryResponse> {
+  return invoke('query_session_plot_data', { request });
 }
 
 export function ensureSessionArchiveDirectory(): Promise<SessionArchiveDirectoryResult> {
