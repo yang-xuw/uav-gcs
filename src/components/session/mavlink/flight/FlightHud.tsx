@@ -14,41 +14,41 @@ export default function FlightHud({ roll, pitch, heading }: Props) {
   const hasAttitude = roll !== null || pitch !== null;
 
   return (
-    <section className="flex min-h-[260px] flex-[1.15] flex-col overflow-hidden bg-slate-900/80">
-      <div className="flex min-h-10 items-center justify-between border-b border-slate-800 px-3">
-        <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+    <section className="flex min-h-[290px] flex-1 flex-col overflow-hidden bg-slate-900/80">
+      <div className="flex min-h-12 items-center justify-between border-b border-slate-800 px-4">
+        <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-slate-300">
           Attitude
         </h3>
-        <span className="font-mono text-[12px] font-semibold tabular-nums text-slate-300">
-          <span className="mr-1.5 text-[9px] font-normal text-slate-500">HDG</span>
+        <span className="font-mono text-[15px] font-semibold tabular-nums text-slate-100">
+          <span className="mr-2 text-[11px] font-normal text-slate-500">HDG</span>
           {heading === null ? '—' : `${Math.round(heading).toString().padStart(3, '0')}°`}
         </span>
       </div>
 
-      <div className="relative min-h-40 flex-1 overflow-hidden bg-[#111923]">
+      <div className="relative min-h-44 flex-1 overflow-hidden bg-slate-950">
         <div
           className="absolute left-[-50%] top-[-50%] h-[200%] w-[200%] origin-center transition-transform duration-75"
           style={{
             transform: `translateY(${pitchValue * 1.5}px) rotate(${-rollValue}deg)`,
           }}
         >
-          <div className="h-1/2 bg-gradient-to-b from-[#263b4b] to-[#1c303d]" />
-          <div className="h-1/2 border-t border-slate-300/70 bg-gradient-to-b from-[#3a3531] to-[#252422]" />
+          <div className="h-1/2 bg-gradient-to-b from-cyan-950 to-cyan-800" />
+          <div className="h-1/2 border-t-2 border-slate-200/80 bg-gradient-to-b from-slate-600 to-slate-900" />
         </div>
 
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="absolute left-1/2 top-1/2 h-px w-12 -translate-x-1/2 bg-white/50" />
-          <div className="absolute left-1/2 top-1/2 h-px w-8 -translate-x-1/2 -translate-y-7 bg-white/30" />
-          <div className="absolute left-1/2 top-1/2 h-px w-8 -translate-x-1/2 translate-y-7 bg-white/30" />
+          <div className="absolute left-1/2 top-1/2 h-px w-14 -translate-x-1/2 bg-slate-100/70" />
+          <div className="absolute left-1/2 top-1/2 h-px w-9 -translate-x-1/2 -translate-y-8 bg-slate-100/45" />
+          <div className="absolute left-1/2 top-1/2 h-px w-9 -translate-x-1/2 translate-y-8 bg-slate-100/45" />
           <div className="relative h-6 w-24">
-            <span className="absolute left-0 top-2 h-1 w-9 rounded-full bg-emerald-200 shadow-sm shadow-black/70" />
-            <span className="absolute right-0 top-2 h-1 w-9 rounded-full bg-emerald-200 shadow-sm shadow-black/70" />
-            <span className="absolute left-1/2 top-2 h-4 w-1 -translate-x-1/2 rounded-full bg-emerald-200 shadow-sm shadow-black/70" />
+            <span className="absolute left-0 top-2 h-1 w-9 rounded-full bg-slate-50 shadow-sm shadow-black/70" />
+            <span className="absolute right-0 top-2 h-1 w-9 rounded-full bg-slate-50 shadow-sm shadow-black/70" />
+            <span className="absolute left-1/2 top-2 h-4 w-1 -translate-x-1/2 rounded-full bg-slate-50 shadow-sm shadow-black/70" />
           </div>
         </div>
 
         {!hasAttitude && (
-          <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65 text-[10px] font-medium text-slate-400 backdrop-blur-[1px]">
+          <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65 text-[12px] font-medium text-slate-300 backdrop-blur-[1px]">
             Waiting for attitude telemetry
           </div>
         )}
@@ -59,9 +59,9 @@ export default function FlightHud({ roll, pitch, heading }: Props) {
           ['ROLL', formatAngle(roll)],
           ['PITCH', formatAngle(pitch)],
         ].map(([label, value]) => (
-          <div key={label} className="px-2 py-2 text-center">
-            <div className="text-[8px] font-semibold tracking-[0.14em] text-slate-600">{label}</div>
-            <div className="font-mono text-xs tabular-nums text-slate-200">{value}</div>
+          <div key={label} className="px-3 py-2.5 text-center">
+            <div className="text-[10px] font-semibold tracking-[0.1em] text-slate-500">{label}</div>
+            <div className="mt-0.5 font-mono text-[14px] font-medium tabular-nums text-slate-100">{value}</div>
           </div>
         ))}
       </div>

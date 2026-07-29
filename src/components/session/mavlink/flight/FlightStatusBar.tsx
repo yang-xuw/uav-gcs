@@ -86,7 +86,7 @@ export default function FlightStatusBar({
   return (
     <div className="plot-scrollbar-horizontal flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden">
       <div
-        className={`mr-1 inline-flex h-8 shrink-0 items-center gap-2 rounded-md border px-2.5 text-[10px] font-semibold tracking-wide ${
+        className={`mr-1 inline-flex h-10 shrink-0 items-center gap-2 rounded-md border px-3 text-[12px] font-semibold tracking-wide ${
           isLive
             ? 'border-emerald-900/80 bg-emerald-950/25 text-emerald-300'
             : 'border-slate-800 bg-slate-950/40 text-slate-500'
@@ -106,21 +106,21 @@ export default function FlightStatusBar({
             aria-controls="flight-overview-detail"
             aria-expanded={selected}
             onClick={() => onSelectDetail(selected ? null : item.id)}
-            className={`group inline-flex h-9 min-w-0 shrink-0 items-center gap-2.5 rounded-md border px-2.5 text-left transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-emerald-400 ${
+            className={`group inline-flex h-11 min-w-0 shrink-0 items-center gap-3 rounded-md border px-3 text-left transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-emerald-400 ${
               selected
                 ? 'border-emerald-700/70 bg-emerald-950/20'
                 : 'border-transparent hover:border-slate-700 hover:bg-slate-800/65'
             }`}
           >
             <div className="min-w-0">
-              <div className="text-[9px] font-semibold uppercase leading-none tracking-[0.12em] text-slate-500">
+              <div className="text-[10px] font-semibold uppercase leading-none tracking-[0.1em] text-slate-500">
                 {item.label}
               </div>
-              <div className={`mt-1 font-mono text-[12px] font-semibold leading-none tabular-nums ${item.tone ?? 'text-slate-100'}`}>
+              <div className={`mt-1.5 font-mono text-[14px] font-semibold leading-none tabular-nums ${item.tone ?? 'text-slate-100'}`}>
                 {item.primary}
               </div>
             </div>
-            <span className="max-w-28 truncate font-mono text-[10px] tabular-nums text-slate-500 max-[760px]:hidden">
+            <span className="max-w-32 truncate font-mono text-[11px] tabular-nums text-slate-400 max-[760px]:hidden">
               {item.secondary}
             </span>
           </button>

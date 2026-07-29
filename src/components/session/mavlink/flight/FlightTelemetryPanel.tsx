@@ -32,26 +32,24 @@ export default function FlightTelemetryPanel({
   ];
 
   return (
-    <section className="flex min-h-[220px] flex-1 flex-col overflow-hidden border-t border-slate-800 bg-slate-900/70 max-[920px]:border-l max-[680px]:border-l-0">
-      <div className="flex min-h-10 items-center border-b border-slate-800 px-3">
-        <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+    <section className="shrink-0 overflow-hidden border-t border-slate-800 bg-slate-900/70 max-[920px]:border-l max-[680px]:border-l-0">
+      <div className="flex min-h-12 items-center border-b border-slate-800 px-4">
+        <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-slate-300">
           Flight data
         </h3>
       </div>
-      <div className="grid flex-1 grid-cols-2">
-        {values.map(({ label, value, detail }, index) => {
+      <div className="divide-y divide-slate-800">
+        {values.map(({ label, value, detail }) => {
           const selected = detail !== null && selectedDetail === detail;
-          const className = `min-w-0 px-3 py-3 text-left transition-colors ${
-            index % 2 === 0 ? 'border-r border-slate-800' : ''
-          } ${index < 2 ? 'border-b border-slate-800' : ''} ${
+          const className = `flex min-h-12 w-full min-w-0 items-center justify-between gap-4 px-4 py-2 text-left transition-colors ${
             selected ? 'bg-emerald-950/20' : detail ? 'hover:bg-slate-800/55' : ''
           }`;
           const content = (
             <>
-              <div className="text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-500">
+              <div className="min-w-0 truncate text-[11px] font-medium text-slate-400">
                 {label}
               </div>
-              <div className="mt-1 font-mono text-[15px] font-semibold tabular-nums text-slate-100">
+              <div className="shrink-0 font-mono text-[16px] font-semibold tabular-nums text-slate-100">
                 {value}
               </div>
             </>

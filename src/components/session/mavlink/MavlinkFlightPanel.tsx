@@ -51,7 +51,7 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
       <div className="flex h-full min-h-0 flex-col">
         <header
           ref={statusAreaRef}
-          className="relative z-[600] flex min-h-[52px] shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-900/85 px-3 backdrop-blur-sm"
+          className="relative z-[600] flex min-h-[60px] shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-900/85 px-3 backdrop-blur-sm"
         >
           <FlightStatusBar
             flight={flight}
@@ -73,7 +73,7 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
           )}
         </header>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_17.5rem] gap-px bg-slate-800 max-[920px]:block max-[920px]:overflow-y-auto">
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_18.5rem] gap-px bg-slate-800 max-[920px]:block max-[920px]:overflow-y-auto">
           <FlightMap
             position={position}
             isLive={isLive}

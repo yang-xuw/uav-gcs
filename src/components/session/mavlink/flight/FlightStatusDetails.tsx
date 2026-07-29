@@ -136,10 +136,10 @@ export default function FlightStatusDetails({ detail, flight, isLive, onClose }:
       aria-label={content.title}
       className="absolute left-3 top-[calc(100%+0.5rem)] z-[700] w-[min(32rem,calc(100%-1.5rem))] overflow-hidden rounded-lg border border-slate-700 bg-slate-950/95 shadow-2xl shadow-black/45 backdrop-blur-md"
     >
-      <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-3 py-2.5">
+      <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-4 py-3">
         <div className="min-w-0">
-          <h3 className="text-[12px] font-semibold text-slate-100">{content.title}</h3>
-          <p className="mt-0.5 text-[10px] text-slate-500">{content.description}</p>
+          <h3 className="text-[14px] font-semibold text-slate-100">{content.title}</h3>
+          <p className="mt-1 text-[11px] text-slate-500">{content.description}</p>
         </div>
         <button
           type="button"
@@ -153,11 +153,11 @@ export default function FlightStatusDetails({ detail, flight, isLive, onClose }:
       </div>
       <div className="grid grid-cols-4 divide-x divide-slate-800 max-[640px]:grid-cols-2 max-[640px]:divide-y">
         {content.values.map((item) => (
-          <div key={item.label} className="min-w-0 px-3 py-3">
-            <div className="text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-500">
+          <div key={item.label} className="min-w-0 px-4 py-3.5">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">
               {item.label}
             </div>
-            <div className="mt-1 truncate font-mono text-[12px] font-medium tabular-nums text-slate-200" title={item.value}>
+            <div className="mt-1.5 truncate font-mono text-[14px] font-medium tabular-nums text-slate-200" title={item.value}>
               {item.value}
             </div>
           </div>

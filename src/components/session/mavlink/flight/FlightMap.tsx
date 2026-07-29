@@ -118,11 +118,11 @@ export default function FlightMap({
           }`}
           title={hasPosition ? 'Inspect position telemetry' : 'Position unavailable'}
         >
-          <div className="flex items-center gap-2 text-[9px] font-semibold tracking-[0.14em] text-slate-500">
+          <div className="flex items-center gap-2 text-[10px] font-semibold tracking-[0.1em] text-slate-400">
             <span className={`h-1.5 w-1.5 rounded-full ${isLive ? 'bg-emerald-400' : 'bg-slate-600'}`} />
             VEHICLE POSITION
           </div>
-          <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-200">
+          <div className="mt-1 font-mono text-[13px] tabular-nums text-slate-100">
             {position
               ? `${position[0].toFixed(6)}, ${position[1].toFixed(6)}`
               : 'Coordinates unavailable'}
@@ -133,7 +133,7 @@ export default function FlightMap({
           type="button"
           disabled={!hasPosition}
           onClick={recenter}
-          className={`pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[10px] shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-[12px] shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
             following
               ? 'border-cyan-800/80 bg-cyan-950/85 text-cyan-300'
               : 'border-slate-700/80 bg-slate-950/85 text-slate-300 hover:border-slate-600 hover:text-slate-100'
@@ -149,8 +149,8 @@ export default function FlightMap({
         <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center bg-slate-950/30">
           <div className="rounded-lg border border-slate-700/80 bg-slate-950/90 px-5 py-4 text-center shadow-xl shadow-black/30 backdrop-blur-sm">
             <MapPinOff size={20} className="mx-auto mb-2 text-slate-500" />
-            <div className="text-xs font-medium text-slate-300">Waiting for vehicle position</div>
-            <div className="mt-1 text-[10px] text-slate-600">
+            <div className="text-[14px] font-medium text-slate-200">Waiting for vehicle position</div>
+            <div className="mt-1 text-[11px] text-slate-500">
               The map will follow the first valid GPS update.
             </div>
           </div>
