@@ -220,6 +220,31 @@ function readPlotTheme() {
   };
 }
 
+function createPlotSeriesOptions(
+  field: PlotFieldOption,
+  index: number,
+  plotTheme: ReturnType<typeof readPlotTheme>,
+  faceted: boolean,
+  indexedTimeMode: boolean,
+): uPlot.Series {
+  return {
+    label: field.displayName,
+    stroke: plotTheme.series[index % plotTheme.series.length],
+    width: 1.6,
+    points: { show: false },
+    spanGaps: true,
+    ...(faceted
+      ? {
+          ...(indexedTimeMode ? {} : { paths: unorderedXYPathBuilder }),
+          facets: [
+            { scale: 'x', auto: false, sorted: indexedTimeMode ? 1 as const : 0 as const },
+            { scale: 'y', auto: false, sorted: 0 as const },
+          ],
+        }
+      : {}),
+  };
+}
+
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
@@ -513,6 +538,23 @@ function emptyPlotData(seriesCount: number, faceted: boolean): uPlot.AlignedData
   ] as uPlot.AlignedData;
 }
 
+function remapPlotData(
+  data: uPlot.AlignedData,
+  previousKeys: string[],
+  nextKeys: string[],
+  faceted: boolean,
+): uPlot.AlignedData {
+  const nextSeries = nextKeys.map((key) => {
+    const previousIndex = previousKeys.indexOf(key);
+    if (previousIndex >= 0) return data[previousIndex + 1];
+    return faceted ? [[], []] : [];
+  });
+
+  return (faceted
+    ? [null, ...nextSeries]
+    : [data[0] ?? [], ...nextSeries]) as uPlot.AlignedData;
+}
+
 function buildFacetedSeries(
   xSamples: ChannelSample[],
   ySamples: ChannelSample[],
@@ -735,6 +777,8 @@ export default function PlotChartPanel({
   const indexedQueryTimerRef = useRef<number | null>(null);
   const indexedQuerySchedulerRef = useRef<(range: PlotAxisRange) => void>(() => {});
   const indexedFullRangeRef = useRef<PlotAxisRange | null>(null);
+  const indexedQueryResponseRef = useRef<SessionPlotQueryResponse | null>(null);
+  const indexedQueriedKeysRef = useRef<Set<string>>(new Set());
   const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
   const decimalPlacesRef = useRef(decimalPlaces);
   const maxDataPoints = normalizeChannelSampleLimit(configuredMaxDataPoints);
@@ -829,6 +873,7 @@ export default function PlotChartPanel({
   );
 
   const selectedFieldOptionsRef = useRef(selectedFieldOptions);
+  const plottedKeysRef = useRef<string[]>([]);
   const selectedKeys = useMemo(
     () => selectedFieldOptions.map((field) => field.channelKey),
     [selectedFieldOptions],
@@ -874,6 +919,7 @@ export default function PlotChartPanel({
     () => selectedFieldOptions.map((field) => field.channelKey).join('\u0000'),
     [selectedFieldOptions],
   );
+  const hasSelectedFields = selectedFieldOptions.length > 0;
 
   const hiddenKeySignature = useMemo(
     () => [...hiddenKeySet].join('\u0000'),
@@ -977,6 +1023,7 @@ export default function PlotChartPanel({
       plotRef.current.destroy();
       plotRef.current = null;
     }
+    plottedKeysRef.current = [];
   }, [persistViewState]);
 
   const applyYScaleForCurrentWindow = useCallback((plot: uPlot) => {
@@ -1254,6 +1301,10 @@ export default function PlotChartPanel({
         if (nextY) viewRef.current.y = { ...nextY };
 
         indexedQueryReadyRef.current = true;
+        indexedQueryResponseRef.current = response;
+        indexedQueriedKeysRef.current = new Set(
+          response.series.map((series) => series.channelKey),
+        );
         setIndexedQueryResponse(response);
         setIndexedQueryLoading(false);
         if (!mouseInsideRef.current) {
@@ -1293,23 +1344,50 @@ export default function PlotChartPanel({
   const applySeriesVisibility = useCallback(
     (plot: uPlot) => {
       const options = selectedFieldOptionsRef.current;
-      options.forEach((field, seriesIndex) => {
-        plot.setSeries(
-          seriesIndex + 1,
-          { show: !hiddenKeysRef.current.has(field.channelKey) },
-          false,
-        );
+      const data = dataRef.current;
+      const xScale = plot.scales.x;
+      const currentX =
+        xScale.min != null && xScale.max != null
+          ? { min: xScale.min, max: xScale.max }
+          : cloneRange(viewRef.current.x);
+      const nextY =
+        yModeRef.current === 'auto' && data && currentX
+          ? computeYRange(
+              data,
+              selectedKeysRef.current,
+              hiddenKeysRef.current,
+              currentX.min,
+              currentX.max,
+              Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current,
+            )
+          : fixedYRangeRef.current;
+
+      plot.batch(() => {
+        options.forEach((field, seriesIndex) => {
+          plot.setSeries(
+            seriesIndex + 1,
+            { show: !hiddenKeysRef.current.has(field.channelKey) },
+            false,
+          );
+        });
+
+        // uPlot clears both facet scales when series visibility changes.
+        // Restore the active view in the same batch so hiding one series never
+        // blanks the whole custom-X or indexed-HLOG chart.
+        if (currentX) plot.setScale('x', currentX);
+        if (nextY) plot.setScale('y', nextY);
       });
 
-      if (yModeRef.current === 'auto') {
-        applyYScaleForCurrentWindow(plot);
-      } else if (fixedYRangeRef.current) {
-        commitScaleRanges(plot, null, fixedYRangeRef.current);
-        viewRef.current.y = { ...fixedYRangeRef.current };
+      if (currentX) viewRef.current.x = { ...currentX };
+      if (nextY) {
+        viewRef.current.y = { ...nextY };
+        if (yModeRef.current === 'fixed') {
+          fixedYRangeRef.current = { ...nextY };
+        }
       }
       updateCursorOverlay(plot);
     },
-    [applyYScaleForCurrentWindow, commitScaleRanges, updateCursorOverlay],
+    [updateCursorOverlay],
   );
 
   const refreshLivePlot = useCallback(() => {
@@ -1631,7 +1709,12 @@ export default function PlotChartPanel({
     }
 
     const aligned = indexedTimeMode
-      ? null
+      ? indexedQueryResponseRef.current
+        ? buildIndexedTimeData(
+            indexedQueryResponseRef.current,
+            fields.map((field) => field.channelKey),
+          )
+        : null
       : buildAlignedData(
           sampleMapRef.current,
           fields.map((field) => field.channelKey),
@@ -1807,27 +1890,15 @@ export default function PlotChartPanel({
       },
       series: [
         {},
-        ...fields.map((field, index) => ({
-          label: field.displayName,
-          stroke: plotTheme.series[index % plotTheme.series.length],
-          width: 1.6,
-          points: { show: false },
-          spanGaps: true,
-          ...(faceted
-            ? {
-                ...(indexedTimeMode ? {} : { paths: unorderedXYPathBuilder }),
-                facets: [
-                  { scale: 'x', auto: false, sorted: indexedTimeMode ? 1 as const : 0 as const },
-                  { scale: 'y', auto: false, sorted: 0 as const },
-                ],
-              }
-            : {}),
-        })),
+        ...fields.map((field, index) =>
+          createPlotSeriesOptions(field, index, plotTheme, faceted, indexedTimeMode),
+        ),
       ],
     };
 
     const plot = new uPlot(options, initialData, plotHostRef.current);
     plotRef.current = plot;
+    plottedKeysRef.current = fields.map((field) => field.channelKey);
     attachInteractions(plot);
     configurePlotDrag(plot, dragModeRef.current);
     applySeriesVisibility(plot);
@@ -1885,9 +1956,9 @@ export default function PlotChartPanel({
     commitScaleRanges,
     destroyPlot,
     indexedTimeMode,
+    hasSelectedFields,
     maxDataPoints,
     plotTheme,
-    selectedFieldKeySignature,
     sessionStartedAtMs,
     syncCursorToLatest,
     timelineMode,
@@ -1895,24 +1966,131 @@ export default function PlotChartPanel({
     xAxisChannelKey,
   ]);
 
+  // Keep field add/remove operations inside the existing uPlot instance. This
+  // preserves zoom, cursor, DOM, and interaction state instead of flashing a
+  // newly constructed chart whenever a legend item is removed.
+  useEffect(() => {
+    const plot = plotRef.current;
+    const previousData = dataRef.current;
+    const previousKeys = plottedKeysRef.current;
+    const fields = selectedFieldOptionsRef.current;
+    const nextKeys = fields.map((field) => field.channelKey);
+    if (
+      !plot ||
+      !previousData ||
+      (previousKeys.length === nextKeys.length
+        && previousKeys.every((key, index) => key === nextKeys[index]))
+    ) {
+      return;
+    }
+
+    const faceted = Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current;
+    const nextKeySet = new Set(nextKeys);
+    const previousIndexByKey = new Map(
+      previousKeys.map((key, index) => [key, index]),
+    );
+    const workingKeys = [...previousKeys];
+
+    plot.batch(() => {
+      for (let index = workingKeys.length - 1; index >= 0; index -= 1) {
+        if (nextKeySet.has(workingKeys[index])) continue;
+        plot.delSeries(index + 1);
+        workingKeys.splice(index, 1);
+      }
+
+      nextKeys.forEach((key, index) => {
+        const currentIndex = workingKeys.indexOf(key);
+        const moved = previousIndexByKey.get(key) !== index;
+        if (currentIndex === index && !moved) return;
+
+        if (currentIndex >= 0) {
+          plot.delSeries(currentIndex + 1);
+          workingKeys.splice(currentIndex, 1);
+        }
+        plot.addSeries(
+          createPlotSeriesOptions(
+            fields[index],
+            index,
+            plotThemeRef.current,
+            faceted,
+            indexedTimeModeRef.current,
+          ),
+          index + 1,
+        );
+        workingKeys.splice(index, 0, key);
+      });
+    });
+
+    const hasAddedField = nextKeys.some((key) => !previousIndexByKey.has(key));
+    const rebuiltData =
+      hasAddedField && !indexedTimeModeRef.current
+        ? buildAlignedData(
+            sampleMapRef.current,
+            nextKeys,
+            xAxisChannelKeyRef.current,
+            maxDataPointsRef.current,
+            sessionStartedAtMs,
+            timelineMode,
+          )
+        : null;
+    const nextData =
+      rebuiltData ?? remapPlotData(previousData, previousKeys, nextKeys, faceted);
+
+    plottedKeysRef.current = nextKeys;
+    dataRef.current = nextData;
+    tooltipWidthsRef.current = computeTooltipWidths(
+      nextData,
+      fields,
+      decimalPlacesRef.current,
+      faceted,
+    );
+    plot.setData(nextData, false);
+    applySeriesVisibility(plot);
+
+    if (!mouseInsideRef.current) {
+      syncCursorToLatest(plot);
+    } else {
+      updateCursorOverlay(plot);
+    }
+  }, [
+    applySeriesVisibility,
+    selectedFieldKeySignature,
+    sessionStartedAtMs,
+    syncCursorToLatest,
+    timelineMode,
+    updateCursorOverlay,
+  ]);
+
   useEffect(() => {
     if (!indexedTimeMode || selectedKeys.length === 0 || !plotRef.current) {
       indexedQueryReadyRef.current = false;
       indexedFullRangeRef.current = null;
+      indexedQueryResponseRef.current = null;
+      indexedQueriedKeysRef.current = new Set();
       setIndexedQueryResponse(null);
       setIndexedQueryLoading(false);
       setIndexedQueryError(null);
       return;
     }
 
-    indexedQueryReadyRef.current = false;
-    indexedFullRangeRef.current = null;
-    setIndexedQueryResponse(null);
-    void runIndexedPlotQuery(null, true);
+    const alreadyLoaded = selectedKeys.every((key) =>
+      indexedQueriedKeysRef.current.has(key),
+    );
+    if (indexedQueryReadyRef.current && alreadyLoaded && dataRef.current) {
+      return;
+    }
+
+    const resetView = !indexedQueryReadyRef.current;
+    if (resetView) {
+      indexedFullRangeRef.current = null;
+      indexedQueryResponseRef.current = null;
+      indexedQueriedKeysRef.current = new Set();
+      setIndexedQueryResponse(null);
+    }
+    void runIndexedPlotQuery(resetView ? null : viewRef.current.x, resetView);
 
     return () => {
       indexedQuerySequenceRef.current += 1;
-      indexedQueryReadyRef.current = false;
       if (indexedQueryTimerRef.current != null) {
         window.clearTimeout(indexedQueryTimerRef.current);
         indexedQueryTimerRef.current = null;
@@ -1922,8 +2100,7 @@ export default function PlotChartPanel({
     indexedTimeMode,
     plotTheme,
     runIndexedPlotQuery,
-    selectedFieldKeySignature,
-    selectedKeys.length,
+    selectedKeys,
   ]);
 
   // Sync drag mode to uPlot cursor
