@@ -1342,25 +1342,32 @@ export default function PlotChartPanel({
   }, [scheduleIndexedPlotQuery]);
 
   const applySeriesVisibility = useCallback(
-    (plot: uPlot) => {
+    (plot: uPlot, preserveCurrentScales = false) => {
       const options = selectedFieldOptionsRef.current;
       const data = dataRef.current;
       const xScale = plot.scales.x;
+      const yScale = plot.scales.y;
       const currentX =
         xScale.min != null && xScale.max != null
           ? { min: xScale.min, max: xScale.max }
           : cloneRange(viewRef.current.x);
+      const currentY =
+        yScale.min != null && yScale.max != null
+          ? { min: yScale.min, max: yScale.max }
+          : cloneRange(viewRef.current.y);
       const nextY =
-        yModeRef.current === 'auto' && data && currentX
-          ? computeYRange(
-              data,
-              selectedKeysRef.current,
-              hiddenKeysRef.current,
-              currentX.min,
-              currentX.max,
-              Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current,
-            )
-          : fixedYRangeRef.current;
+        preserveCurrentScales
+          ? currentY
+          : yModeRef.current === 'auto' && data && currentX
+            ? computeYRange(
+                data,
+                selectedKeysRef.current,
+                hiddenKeysRef.current,
+                currentX.min,
+                currentX.max,
+                Boolean(xAxisChannelKeyRef.current) || indexedTimeModeRef.current,
+              )
+            : fixedYRangeRef.current;
 
       plot.batch(() => {
         options.forEach((field, seriesIndex) => {
@@ -1371,9 +1378,9 @@ export default function PlotChartPanel({
           );
         });
 
-        // uPlot clears both facet scales when series visibility changes.
-        // Restore the active view in the same batch so hiding one series never
-        // blanks the whole custom-X or indexed-HLOG chart.
+        // uPlot clears scales when series visibility changes. Restore the
+        // active view in the same batch; direct legend toggles preserve both
+        // axes exactly instead of recomputing Auto Y.
         if (currentX) plot.setScale('x', currentX);
         if (nextY) plot.setScale('y', nextY);
       });
@@ -1746,7 +1753,21 @@ export default function PlotChartPanel({
       cursor: {
         x: true,
         y: true,
-        points: { show: false },
+        // Keep invisible cursor-point elements alive. uPlot's dynamic
+        // delSeries path assumes these elements exist even when native cursor
+        // markers are disabled; zero-sized elements avoid that crash while
+        // the custom overlay remains the only visible cursor UI.
+        points: {
+          show: () => {
+            const point = document.createElement('div');
+            point.style.display = 'none';
+            return point;
+          },
+          size: 0,
+          width: 0,
+          stroke: 'transparent',
+          fill: 'transparent',
+        },
         drag: { x: false, y: false, dist: 5, setScale: false },
         ...(faceted ? { dataIdx: () => null } : {}),
       },
@@ -1990,6 +2011,20 @@ export default function PlotChartPanel({
       previousKeys.map((key, index) => [key, index]),
     );
     const workingKeys = [...previousKeys];
+    const hasAddedField = nextKeys.some((key) => !previousIndexByKey.has(key));
+    const rebuiltData =
+      hasAddedField && !indexedTimeModeRef.current
+        ? buildAlignedData(
+            sampleMapRef.current,
+            nextKeys,
+            xAxisChannelKeyRef.current,
+            maxDataPointsRef.current,
+            sessionStartedAtMs,
+            timelineMode,
+          )
+        : null;
+    const nextData =
+      rebuiltData ?? remapPlotData(previousData, previousKeys, nextKeys, faceted);
 
     plot.batch(() => {
       for (let index = workingKeys.length - 1; index >= 0; index -= 1) {
@@ -2019,22 +2054,11 @@ export default function PlotChartPanel({
         );
         workingKeys.splice(index, 0, key);
       });
+      // addSeries/delSeries change uPlot's series count immediately. Keep the
+      // matching data shape in this same batch so uPlot never commits an
+      // intermediate frame with missing series arrays.
+      plot.setData(nextData, false);
     });
-
-    const hasAddedField = nextKeys.some((key) => !previousIndexByKey.has(key));
-    const rebuiltData =
-      hasAddedField && !indexedTimeModeRef.current
-        ? buildAlignedData(
-            sampleMapRef.current,
-            nextKeys,
-            xAxisChannelKeyRef.current,
-            maxDataPointsRef.current,
-            sessionStartedAtMs,
-            timelineMode,
-          )
-        : null;
-    const nextData =
-      rebuiltData ?? remapPlotData(previousData, previousKeys, nextKeys, faceted);
 
     plottedKeysRef.current = nextKeys;
     dataRef.current = nextData;
@@ -2044,7 +2068,6 @@ export default function PlotChartPanel({
       decimalPlacesRef.current,
       faceted,
     );
-    plot.setData(nextData, false);
     applySeriesVisibility(plot);
 
     if (!mouseInsideRef.current) {
@@ -2208,7 +2231,7 @@ export default function PlotChartPanel({
     const plot = plotRef.current;
     if (!plot) return;
 
-    applySeriesVisibility(plot);
+    applySeriesVisibility(plot, true);
   }, [applySeriesVisibility, hiddenKeySignature]);
 
   // Number presentation precision

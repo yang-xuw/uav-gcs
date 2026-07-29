@@ -361,6 +361,26 @@ pub struct ProtocolCommandRequest {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MavlinkAutopilotVersionEvent {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
+    pub system_id: u8,
+    pub component_id: u8,
+    pub flight_sw_version: u32,
+    pub major: u8,
+    pub minor: u8,
+    pub patch: u8,
+    pub version_type: u8,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MavlinkParameterValueEvent {
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]

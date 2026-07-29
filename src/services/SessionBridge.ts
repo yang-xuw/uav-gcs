@@ -193,6 +193,22 @@ export interface MavlinkParameterValue {
   componentId: number;
 }
 
+export interface MavlinkAutopilotVersion {
+  sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
+  systemId: number;
+  componentId: number;
+  flightSwVersion: number;
+  major: number;
+  minor: number;
+  patch: number;
+  versionType: number;
+  vendorId: number;
+  productId: number;
+  timestampMs: number;
+}
+
 export interface MavlinkParameterSetRequest {
   name: string;
   value: number;
@@ -474,6 +490,15 @@ export function onSessionMavlinkParams(
   callback: (events: MavlinkParameterValue[]) => void,
 ): Promise<() => void> {
   return listen<MavlinkParameterValue[]>('session-mavlink-params', (e) => callback(e.payload));
+}
+
+export function onSessionMavlinkAutopilotVersions(
+  callback: (events: MavlinkAutopilotVersion[]) => void,
+): Promise<() => void> {
+  return listen<MavlinkAutopilotVersion[]>(
+    'session-mavlink-autopilot-versions',
+    (e) => callback(e.payload),
+  );
 }
 
 // ---------------------------------------------------------------------------

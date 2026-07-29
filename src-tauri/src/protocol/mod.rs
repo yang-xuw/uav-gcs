@@ -6,9 +6,9 @@ pub mod registry;
 pub mod ulg;
 
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedMessage, MavlinkParameterValueEvent,
-    ProtocolCommandRequest, RemoteLogDownloadProgress, RemoteLogEntry, SessionLogEntry,
-    SessionPlotQueryRequest, SessionPlotQueryResponse,
+    ChannelDescriptor, ChannelSample, DecodedMessage, MavlinkAutopilotVersionEvent,
+    MavlinkParameterValueEvent, ProtocolCommandRequest, RemoteLogDownloadProgress, RemoteLogEntry,
+    SessionLogEntry, SessionPlotQueryRequest, SessionPlotQueryResponse,
 };
 
 // ---------------------------------------------------------------------------
@@ -21,6 +21,7 @@ pub struct ProtocolOutput {
     pub new_channels: Vec<ChannelDescriptor>,
     pub channel_samples: Vec<ChannelSample>,
     pub logs: Vec<SessionLogEntry>,
+    pub mavlink_autopilot_versions: Vec<MavlinkAutopilotVersionEvent>,
     pub mavlink_params: Vec<MavlinkParameterValueEvent>,
     /// Full remote-log catalog snapshot. May be empty when the target reports
     /// no logs, so emission is gated by `remote_log_catalog_changed`.
@@ -43,6 +44,7 @@ impl ProtocolOutput {
             && self.new_channels.is_empty()
             && self.channel_samples.is_empty()
             && self.logs.is_empty()
+            && self.mavlink_autopilot_versions.is_empty()
             && self.mavlink_params.is_empty()
             && !self.remote_log_catalog_changed
             && self.remote_log_progress.is_empty()

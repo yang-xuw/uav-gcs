@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Pencil, RefreshCw, X } from 'lucide-react';
 import {
+  EMPTY_MAVLINK_AUTOPILOT_VERSIONS,
   EMPTY_PENDING_MAVLINK_PARAM_WRITES,
   EMPTY_MAVLINK_PARAMS,
   filterMavlinkParamsByPeer,
@@ -11,6 +12,7 @@ import { requestConfirmation } from '../../../store/useConfirmDialogStore';
 import {
   refreshMavlinkParams,
   setMavlinkParam,
+  type MavlinkAutopilotVersion,
   type MavlinkParameterValue,
 } from '../../../services/SessionBridge';
 import {
@@ -19,7 +21,7 @@ import {
   getPx4ParameterMetadataPack,
   inferPx4ParameterGroup,
   loadPx4ParameterMetadataPacks,
-  selectPx4ParameterMetadataPack,
+  selectPx4ParameterMetadataPackAutomatically,
   type Px4ParameterMetadata,
   type Px4ParameterMetadataPack,
 } from '../../../data/px4ParameterMetadata';
@@ -154,6 +156,37 @@ function groupParams(
     }));
 }
 
+function latestPx4VersionForParams(
+  versions: MavlinkAutopilotVersion[],
+  params: MavlinkParameterValue[],
+  selectedPeerId: string | null,
+): MavlinkAutopilotVersion | null {
+  let candidates = versions.filter((version) =>
+    version.flightSwVersion !== 0
+    && version.major > 0
+    && (!selectedPeerId || version.peerId === selectedPeerId),
+  );
+  if (candidates.length === 0) return null;
+
+  if (params.length > 0) {
+    const matchingTarget = candidates.filter((version) =>
+      params.some((param) =>
+        param.systemId === version.systemId
+        && (param.peerId ?? 'local') === (version.peerId ?? 'local'),
+      ),
+    );
+    if (matchingTarget.length > 0) candidates = matchingTarget;
+  }
+
+  return candidates.reduce((latest, version) =>
+    version.timestampMs > latest.timestampMs ? version : latest,
+  );
+}
+
+function px4VersionLabel(version: MavlinkAutopilotVersion): string {
+  return `v${version.major}.${version.minor}.${version.patch}`;
+}
+
 export default function MavlinkParameterPanel({ sessionId }: Props) {
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
 
@@ -173,6 +206,11 @@ function MavlinkParameterPanelContent({
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const rawParams = useSessionStore(
     (s) => s.mavlinkParamsBySession[sessionId] ?? EMPTY_MAVLINK_PARAMS,
+  );
+  const rawAutopilotVersions = useSessionStore(
+    (s) =>
+      s.mavlinkAutopilotVersionsBySession[sessionId]
+      ?? EMPTY_MAVLINK_AUTOPILOT_VERSIONS,
   );
   const clearMavlinkParams = useSessionStore((s) => s.clearMavlinkParams);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
@@ -199,18 +237,34 @@ function MavlinkParameterPanelContent({
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [rawParams, selectedPeerId]);
 
+  const detectedFirmwareVersion = useMemo(
+    () =>
+      latestPx4VersionForParams(
+        Object.values(rawAutopilotVersions),
+        params,
+        selectedPeerId,
+      ),
+    [params, rawAutopilotVersions, selectedPeerId],
+  );
+
   const metadataSelection = useMemo((): {
     pack: Px4ParameterMetadataPack;
     matched: number;
     autoPack: Px4ParameterMetadataPack;
+    autoReason: 'firmware-version' | 'parameter-match';
   } => {
     const names = params.map((param) => param.name);
-    const autoSelection = selectPx4ParameterMetadataPack(names, metadataPacks);
+    const autoSelection = selectPx4ParameterMetadataPackAutomatically(
+      names,
+      detectedFirmwareVersion,
+      metadataPacks,
+    );
     if (metadataPackId === 'auto') {
       return {
         pack: autoSelection.pack,
         matched: autoSelection.matched,
         autoPack: autoSelection.pack,
+        autoReason: autoSelection.reason,
       };
     }
 
@@ -220,8 +274,9 @@ function MavlinkParameterPanelContent({
       pack: selectedPack,
       matched: countMetadataMatches(selectedPack, names),
       autoPack: autoSelection.pack,
+      autoReason: autoSelection.reason,
     };
-  }, [metadataPackId, metadataPacks, params]);
+  }, [detectedFirmwareVersion, metadataPackId, metadataPacks, params]);
 
   const metadataByName = metadataSelection.pack.params;
 
@@ -239,6 +294,17 @@ function MavlinkParameterPanelContent({
   const isComplete = progress.expected > 0 && progress.received >= progress.expected;
   const metadataCoverage =
     params.length > 0 ? Math.round((metadataSelection.matched / params.length) * 100) : 0;
+  const isMetadataVersionFallback =
+    metadataPackId === 'auto'
+    && detectedFirmwareVersion != null
+    && metadataSelection.autoReason !== 'firmware-version';
+  const firmwareStatusTitle = detectedFirmwareVersion
+    ? metadataPackId !== 'auto'
+      ? `Detected PX4 ${px4VersionLabel(detectedFirmwareVersion)}; metadata is manually set to ${metadataSelection.pack.label}.`
+      : metadataSelection.autoReason === 'firmware-version'
+        ? `Detected PX4 ${px4VersionLabel(detectedFirmwareVersion)}; using exact ${metadataSelection.pack.label} metadata.`
+        : `Detected PX4 ${px4VersionLabel(detectedFirmwareVersion)}, but no exact major/minor metadata pack is bundled; using parameter-name fallback ${metadataSelection.pack.label}.`
+    : `PX4 firmware version has not been received; using parameter-name fallback ${metadataSelection.autoPack.label}.`;
 
   useEffect(() => {
     let disposed = false;
@@ -357,7 +423,7 @@ function MavlinkParameterPanelContent({
         <select
           value={metadataPackId}
           onChange={(event) => setMetadataPackId(event.target.value)}
-          title="PX4 parameter metadata"
+          title={firmwareStatusTitle}
           className="h-6 rounded border border-slate-700 bg-slate-900 px-1 text-[10px] text-slate-300 outline-none focus:border-emerald-600"
         >
           <option value="auto">Auto: {metadataSelection.autoPack.label}</option>
@@ -367,6 +433,28 @@ function MavlinkParameterPanelContent({
             </option>
           ))}
         </select>
+        <span
+          className={`font-mono text-[10px] tabular-nums ${
+            metadataPackId !== 'auto'
+              ? 'text-cyan-400'
+              : isMetadataVersionFallback
+                ? 'text-amber-400'
+                : detectedFirmwareVersion
+                  ? 'text-emerald-400'
+                  : 'text-slate-500'
+          }`}
+          title={firmwareStatusTitle}
+        >
+          {detectedFirmwareVersion
+            ? `FW ${px4VersionLabel(detectedFirmwareVersion)}${
+              metadataPackId !== 'auto'
+                ? ' · manual'
+                : isMetadataVersionFallback
+                  ? ' · fallback'
+                  : ''
+            }`
+            : 'FW unknown'}
+        </span>
         <span
           className="font-mono text-[10px] tabular-nums text-slate-500"
           title={`${metadataSelection.matched} parameters matched in ${metadataSelection.pack.label}`}

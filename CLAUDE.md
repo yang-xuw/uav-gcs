@@ -358,7 +358,11 @@ the Logs sidebar after an unclean shutdown.
 - Progress events are throttled; stalled downloads request several missing
   ranges per retry round.
 - Terminal states send `LOG_REQUEST_END`.
-- PX4 logs use `.ulg`; incomplete usable prefixes use `.partial.ulg`.
+- Downloaded payloads are identified by file magic after transfer: `HLOG`
+  becomes `.hlog` and `ULog` becomes `.ulg`; incomplete usable prefixes use
+  the corresponding `.partial.hlog` or `.partial.ulg` suffix.
+- Opening Vehicle Logs automatically requests the current catalog. Completed
+  HLOG/ULG rows expose an `Open` action that creates a read-only file session.
 - Download payload messages are not added to Decoded history.
 
 ## PX4 Bootloader

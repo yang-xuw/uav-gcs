@@ -8,6 +8,7 @@ import {
   onSessionChannelDescriptors,
   onSessionChannelSamples,
   onSessionLogs,
+  onSessionMavlinkAutopilotVersions,
   onSessionMavlinkParams,
   onSessionPeers,
   onSessionRemoteLogCatalog,
@@ -168,6 +169,10 @@ export function useSessionEvents() {
 
     register(onSessionMavlinkParams((events) => {
       if (!disposed) mavlinkParamBatcher.push(events);
+    }));
+
+    register(onSessionMavlinkAutopilotVersions((events) => {
+      if (!disposed) useSessionStore.getState().applyMavlinkAutopilotVersions(events);
     }));
 
     register(onSessionPeers((event) => {

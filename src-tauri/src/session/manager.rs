@@ -10,11 +10,12 @@ use tokio::sync::oneshot;
 use crate::protocol::registry;
 use crate::protocol::{ProtocolAdapter, ProtocolOutput};
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, MavlinkParameterValueEvent,
-    ParserConfig, ParserDescriptor, ProtocolCommandRequest, RawDirection, RawFrameEvent,
-    RemoteLogDownloadProgress, RemoteLogEntry, RepeatSendStatus, SessionConfig, SessionLogEntry,
-    SessionPeerInfo, SessionPeerSnapshotEvent, SessionPlotQueryRequest, SessionPlotQueryResponse,
-    SessionRepeatSendEvent, SessionStatus, SessionStatusEvent, TransportConfig,
+    ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, MavlinkAutopilotVersionEvent,
+    MavlinkParameterValueEvent, ParserConfig, ParserDescriptor, ProtocolCommandRequest,
+    RawDirection, RawFrameEvent, RemoteLogDownloadProgress, RemoteLogEntry, RepeatSendStatus,
+    SessionConfig, SessionLogEntry, SessionPeerInfo, SessionPeerSnapshotEvent,
+    SessionPlotQueryRequest, SessionPlotQueryResponse, SessionRepeatSendEvent, SessionStatus,
+    SessionStatusEvent, TransportConfig,
 };
 use crate::transport::{TransportPeer, TransportReadEvent, TransportWriteTarget};
 
@@ -1433,6 +1434,22 @@ impl SessionWorker {
             );
         }
 
+        if !output.mavlink_autopilot_versions.is_empty() {
+            let _ = self.app_handle.emit(
+                "session-mavlink-autopilot-versions",
+                output
+                    .mavlink_autopilot_versions
+                    .iter()
+                    .map(|version| MavlinkAutopilotVersionEvent {
+                        session_id: sid.clone(),
+                        peer_id: peer.map(|p| p.id.clone()),
+                        peer_addr: peer.map(|p| p.addr.clone()),
+                        ..version.clone()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+
         if output.remote_log_catalog_changed {
             let _ = self.app_handle.emit(
                 "session-remote-log-catalog",
@@ -1566,6 +1583,22 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                     peer_id: None,
                     peer_addr: None,
                     ..param.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    if !output.mavlink_autopilot_versions.is_empty() {
+        let _ = app_handle.emit(
+            "session-mavlink-autopilot-versions",
+            output
+                .mavlink_autopilot_versions
+                .iter()
+                .map(|version| MavlinkAutopilotVersionEvent {
+                    session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
+                    ..version.clone()
                 })
                 .collect::<Vec<_>>(),
         );

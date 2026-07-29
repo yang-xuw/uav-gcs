@@ -83,3 +83,49 @@ describe('session repeat send state', () => {
   });
 });
 
+describe('MAVLink autopilot version state', () => {
+  beforeEach(() => {
+    useSessionStore.setState({
+      mavlinkAutopilotVersionsBySession: {},
+    });
+  });
+
+  it('keeps firmware versions isolated by peer and target', () => {
+    const store = useSessionStore.getState();
+    store.applyMavlinkAutopilotVersions([
+      {
+        sessionId: 'session-a',
+        peerId: 'peer-a',
+        systemId: 1,
+        componentId: 1,
+        flightSwVersion: 0x010f04c0,
+        major: 1,
+        minor: 15,
+        patch: 4,
+        versionType: 192,
+        vendorId: 0,
+        productId: 0,
+        timestampMs: 100,
+      },
+      {
+        sessionId: 'session-a',
+        peerId: 'peer-b',
+        systemId: 1,
+        componentId: 1,
+        flightSwVersion: 0x011000c0,
+        major: 1,
+        minor: 16,
+        patch: 0,
+        versionType: 192,
+        vendorId: 0,
+        productId: 0,
+        timestampMs: 101,
+      },
+    ]);
+
+    const versions = useSessionStore.getState().mavlinkAutopilotVersionsBySession['session-a'];
+    expect(Object.values(versions)).toHaveLength(2);
+    expect(versions['peer-a:1/1'].minor).toBe(15);
+    expect(versions['peer-b:1/1'].minor).toBe(16);
+  });
+});

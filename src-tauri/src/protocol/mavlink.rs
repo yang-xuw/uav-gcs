@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,8 +11,8 @@ use mavlink::{MAVLinkV2MessageRaw, MavFrame, MavHeader, MavlinkVersion};
 use crate::protocol::{ProtocolAdapter, ProtocolOutput, ProtocolTxRequest};
 use crate::session::types::{
     ByteRange, ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel,
-    MavlinkParameterValueEvent, RemoteLogDownloadProgress, RemoteLogDownloadState, RemoteLogEntry,
-    SessionLogEntry,
+    MavlinkAutopilotVersionEvent, MavlinkParameterValueEvent, RemoteLogDownloadProgress,
+    RemoteLogDownloadState, RemoteLogEntry, SessionLogEntry,
 };
 
 // ---------------------------------------------------------------------------
@@ -33,6 +33,8 @@ const DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS: u64 = 100;
 const DOWNLOAD_PROGRESS_EMIT_MIN_BYTES: u64 = 32 * 1024;
 /// Minimum contiguous prefix required before a partial binary log is worth keeping.
 const MIN_PARTIAL_SAVEABLE_PREFIX_BYTES: u64 = 32;
+/// MAVLink common message id for AUTOPILOT_VERSION.
+const AUTOPILOT_VERSION_MESSAGE_ID: f32 = 148.0;
 
 // ---------------------------------------------------------------------------
 // MAVLink protocol adapter
@@ -60,6 +62,8 @@ pub struct MavlinkAdapter {
     target_component: Option<u8>,
     /// Autopilot type from the selected HEARTBEAT.
     target_autopilot: Option<MavAutopilot>,
+    /// PX4 targets for which AUTOPILOT_VERSION has already been requested.
+    autopilot_version_requested_targets: HashSet<(u8, u8)>,
 
     // -- Remote-log: catalog state -------------------------------------------
     /// Collected entries during listing, keyed by log id.
@@ -125,6 +129,7 @@ impl MavlinkAdapter {
             target_system: None,
             target_component: None,
             target_autopilot: None,
+            autopilot_version_requested_targets: HashSet::new(),
             catalog_entries: HashMap::new(),
             catalog_start_ms: 0,
             catalog_last_entry_ms: 0,
@@ -271,13 +276,24 @@ impl MavlinkAdapter {
             .ok_or_else(|| "No HEARTBEAT target — cannot request parameters".to_string())?;
         let target_component = self.target_component();
 
+        let mut frames = Vec::with_capacity(2);
+        if self.target_autopilot == Some(MavAutopilot::MAV_AUTOPILOT_PX4) {
+            // Retry version discovery whenever parameters are explicitly
+            // refreshed in case the initial heartbeat-time request was lost.
+            frames.push(build_autopilot_version_request(
+                target_system,
+                target_component,
+            ));
+        }
+
         let msg = MavMessage::PARAM_REQUEST_LIST(
             mavlink::dialects::ardupilotmega::PARAM_REQUEST_LIST_DATA {
                 target_system,
                 target_component,
             },
         );
-        Ok(vec![serialize_message(&msg)])
+        frames.push(serialize_message(&msg));
+        Ok(frames)
     }
 
     fn handle_param_set(
@@ -331,13 +347,57 @@ impl MavlinkAdapter {
         &mut self,
         msg: &mavlink::dialects::ardupilotmega::HEARTBEAT_DATA,
         header: &MavHeader,
-    ) {
+    ) -> Option<Vec<u8>> {
         let is_autopilot = msg.autopilot != MavAutopilot::MAV_AUTOPILOT_INVALID;
         if is_autopilot || self.target_system.is_none() {
             self.target_system = Some(header.system_id);
             self.target_component = Some(header.component_id);
             self.target_autopilot = Some(msg.autopilot);
         }
+
+        let target = (header.system_id, header.component_id);
+        if msg.autopilot == MavAutopilot::MAV_AUTOPILOT_PX4
+            && self.autopilot_version_requested_targets.insert(target)
+        {
+            return Some(build_autopilot_version_request(target.0, target.1));
+        }
+
+        None
+    }
+
+    fn handle_autopilot_version(
+        &self,
+        msg: &mavlink::dialects::ardupilotmega::AUTOPILOT_VERSION_DATA,
+        header: &MavHeader,
+        timestamp_ms: u64,
+        output: &mut ProtocolOutput,
+    ) {
+        let is_known_px4_system = self
+            .autopilot_version_requested_targets
+            .iter()
+            .any(|(system_id, _)| *system_id == header.system_id);
+        if !is_known_px4_system {
+            return;
+        }
+
+        let (major, minor, patch, version_type) = decode_flight_sw_version(msg.flight_sw_version);
+        output
+            .mavlink_autopilot_versions
+            .push(MavlinkAutopilotVersionEvent {
+                session_id: String::new(),
+                peer_id: None,
+                peer_addr: None,
+                system_id: header.system_id,
+                component_id: header.component_id,
+                flight_sw_version: msg.flight_sw_version,
+                major,
+                minor,
+                patch,
+                version_type,
+                vendor_id: msg.vendor_id,
+                product_id: msg.product_id,
+                timestamp_ms,
+            });
     }
 
     fn handle_log_entry(&mut self, msg: &mavlink::dialects::ardupilotmega::LOG_ENTRY_DATA) {
@@ -969,11 +1029,7 @@ impl MavlinkAdapter {
     }
 
     fn remote_log_directory(&self) -> &'static str {
-        if self.remote_log_extension() == "ulg" {
-            "ulg"
-        } else {
-            "hlog"
-        }
+        remote_log_directory_for_extension(self.remote_log_extension())
     }
 
     fn prepare_download_file(&mut self, log_id: u32, size: u64) -> Result<(), String> {
@@ -1027,16 +1083,31 @@ impl MavlinkAdapter {
             .download_temp_path
             .clone()
             .ok_or_else(|| "Download temp path is missing".to_string())?;
-        let final_path = match partial_len {
-            Some(_) => partial_remote_log_path(
-                self.download_final_path
+        let configured_final_path = self
+            .download_final_path
+            .take()
+            .ok_or_else(|| "Download final path is missing".to_string())?;
+        let resolved_final_path = match detect_remote_log_extension(&temp_path) {
+            Some(extension)
+                if configured_final_path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    != Some(extension) =>
+            {
+                let root = self
+                    .download_root
                     .as_ref()
-                    .ok_or_else(|| "Download final path is missing".to_string())?,
-            ),
-            None => self
-                .download_final_path
-                .take()
-                .ok_or_else(|| "Download final path is missing".to_string())?,
+                    .ok_or_else(|| "Download directory is not configured".to_string())?
+                    .join(remote_log_directory_for_extension(extension));
+                std::fs::create_dir_all(&root)
+                    .map_err(|e| format!("Failed to create download dir {:?}: {}", root, e))?;
+                unique_remote_log_path(&root, self.download_log_id, extension)
+            }
+            _ => configured_final_path,
+        };
+        let final_path = match partial_len {
+            Some(_) => partial_remote_log_path(&resolved_final_path),
+            None => resolved_final_path,
         };
 
         std::fs::rename(&temp_path, &final_path)
@@ -1053,6 +1124,25 @@ impl MavlinkAdapter {
             let _ = std::fs::remove_file(temp_path);
         }
         self.download_final_path = None;
+    }
+}
+
+fn remote_log_directory_for_extension(extension: &str) -> &'static str {
+    if extension == "ulg" {
+        "ulg"
+    } else {
+        "hlog"
+    }
+}
+
+fn detect_remote_log_extension(path: &std::path::Path) -> Option<&'static str> {
+    let mut file = File::open(path).ok()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).ok()?;
+    match &magic {
+        b"HLOG" => Some("hlog"),
+        b"ULog" => Some("ulg"),
+        _ => None,
     }
 }
 
@@ -1241,7 +1331,12 @@ impl ProtocolAdapter for MavlinkAdapter {
                 // -- Remote-log message handling -------------------------
                 match &frame.msg {
                     MavMessage::HEARTBEAT(data) => {
-                        self.handle_heartbeat(data, &header);
+                        if let Some(request) = self.handle_heartbeat(data, &header) {
+                            output.pending_tx.push(request);
+                        }
+                    }
+                    MavMessage::AUTOPILOT_VERSION(data) => {
+                        self.handle_autopilot_version(data, &header, ts, &mut output);
                     }
                     MavMessage::LOG_ENTRY(data) => {
                         self.handle_log_entry(data);
@@ -1540,6 +1635,25 @@ fn build_command_long(
     Ok(bytes)
 }
 
+fn build_autopilot_version_request(target_system: u8, target_component: u8) -> Vec<u8> {
+    use mavlink::dialects::ardupilotmega::{self as dialect, MavCmd, MavMessage};
+
+    let msg = MavMessage::COMMAND_LONG(dialect::COMMAND_LONG_DATA {
+        target_system,
+        target_component,
+        command: MavCmd::MAV_CMD_REQUEST_MESSAGE,
+        confirmation: 0,
+        param1: AUTOPILOT_VERSION_MESSAGE_ID,
+        param2: 0.0,
+        param3: 0.0,
+        param4: 0.0,
+        param5: 0.0,
+        param6: 0.0,
+        param7: 0.0,
+    });
+    serialize_message(&msg)
+}
+
 /// Serialize any MAVLink message to V2 wire format.
 fn serialize_message(msg: &MavMessage) -> Vec<u8> {
     let mut raw = MAVLinkV2MessageRaw::new();
@@ -1552,6 +1666,15 @@ fn serialize_message(msg: &MavMessage) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn decode_flight_sw_version(encoded: u32) -> (u8, u8, u8, u8) {
+    (
+        ((encoded >> 24) & 0xff) as u8,
+        ((encoded >> 16) & 0xff) as u8,
+        ((encoded >> 8) & 0xff) as u8,
+        (encoded & 0xff) as u8,
+    )
+}
 
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -1675,6 +1798,44 @@ mod tests {
     }
 
     #[test]
+    fn downloaded_hlog_magic_overrides_generic_log_extension() {
+        let mut adapter = MavlinkAdapter::new();
+        let temp_dir = make_temp_dir("detected-hlog-extension");
+        adapter.download_root = Some(temp_dir.clone());
+        adapter.download_log_id = 9;
+        adapter.prepare_download_file(9, 32).unwrap();
+
+        let file = adapter.download_file.as_mut().unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(b"HLOG").unwrap();
+
+        let saved_path = adapter.finalize_download_file(None).unwrap();
+
+        assert!(saved_path.ends_with("hlog/LOG00009.hlog"));
+        assert!(std::path::Path::new(&saved_path).exists());
+        assert!(!temp_dir.join("hlog").join("LOG00009.log").exists());
+
+        std::fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[test]
+    fn remote_log_magic_detects_supported_openable_formats() {
+        let temp_dir = make_temp_dir("remote-log-magic");
+        let hlog_path = temp_dir.join("sample-a");
+        let ulg_path = temp_dir.join("sample-b");
+        let unknown_path = temp_dir.join("sample-c");
+        std::fs::write(&hlog_path, b"HLOG payload").unwrap();
+        std::fs::write(&ulg_path, b"ULog payload").unwrap();
+        std::fs::write(&unknown_path, b"data payload").unwrap();
+
+        assert_eq!(detect_remote_log_extension(&hlog_path), Some("hlog"));
+        assert_eq!(detect_remote_log_extension(&ulg_path), Some("ulg"));
+        assert_eq!(detect_remote_log_extension(&unknown_path), None);
+
+        std::fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[test]
     fn refresh_is_rejected_while_download_active() {
         let mut adapter = MavlinkAdapter::new();
         adapter.target_system = Some(1);
@@ -1786,5 +1947,87 @@ mod tests {
         let frames = adapter.handle_param_set(Some(&payload)).unwrap();
         assert_eq!(frames.len(), 1);
         assert!(!frames[0].is_empty());
+    }
+
+    #[test]
+    fn px4_heartbeat_requests_autopilot_version_once() {
+        let mut adapter = MavlinkAdapter::new();
+        let heartbeat = MavMessage::HEARTBEAT(mavlink::dialects::ardupilotmega::HEARTBEAT_DATA {
+            autopilot: MavAutopilot::MAV_AUTOPILOT_PX4,
+            ..Default::default()
+        });
+        let bytes = serialize_message(&heartbeat);
+
+        let first = adapter.on_rx(&bytes, 0);
+        let second = adapter.on_rx(&bytes, 0);
+
+        assert_eq!(first.pending_tx.len(), 1);
+        assert!(second.pending_tx.is_empty());
+
+        let (frame, consumed) = extract_frame(&first.pending_tx[0]);
+        assert_eq!(consumed, first.pending_tx[0].len());
+        let frame = frame.expect("AUTOPILOT_VERSION request frame");
+        match frame.msg {
+            MavMessage::COMMAND_LONG(data) => {
+                assert_eq!(
+                    data.command,
+                    mavlink::dialects::ardupilotmega::MavCmd::MAV_CMD_REQUEST_MESSAGE
+                );
+                assert_eq!(data.param1, AUTOPILOT_VERSION_MESSAGE_ID);
+            }
+            message => panic!("unexpected request message: {message:?}"),
+        }
+    }
+
+    #[test]
+    fn px4_autopilot_version_is_decoded_into_structured_output() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(255);
+        adapter.target_component = Some(0);
+        adapter.target_autopilot = Some(MavAutopilot::MAV_AUTOPILOT_PX4);
+        adapter.autopilot_version_requested_targets.insert((255, 0));
+        let encoded = (1_u32 << 24) | (15_u32 << 16) | (4_u32 << 8) | 192_u32;
+        let version = MavMessage::AUTOPILOT_VERSION(
+            mavlink::dialects::ardupilotmega::AUTOPILOT_VERSION_DATA {
+                flight_sw_version: encoded,
+                vendor_id: 26,
+                product_id: 7,
+                ..Default::default()
+            },
+        );
+
+        let output = adapter.on_rx(&serialize_message(&version), 0);
+
+        assert_eq!(output.mavlink_autopilot_versions.len(), 1);
+        let event = &output.mavlink_autopilot_versions[0];
+        assert_eq!(
+            (event.major, event.minor, event.patch, event.version_type),
+            (1, 15, 4, 192)
+        );
+        assert_eq!(event.flight_sw_version, encoded);
+        assert_eq!(event.vendor_id, 26);
+        assert_eq!(event.product_id, 7);
+    }
+
+    #[test]
+    fn px4_parameter_refresh_retries_version_discovery() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        adapter.target_component = Some(1);
+        adapter.target_autopilot = Some(MavAutopilot::MAV_AUTOPILOT_PX4);
+
+        let frames = adapter.handle_param_refresh().unwrap();
+
+        assert_eq!(frames.len(), 2);
+        let (request, _) = extract_frame(&frames[0]);
+        assert!(matches!(
+            request.expect("version request").msg,
+            MavMessage::COMMAND_LONG(_)
+        ));
+        let (param_request, _) = extract_frame(&frames[1]);
+        assert!(matches!(
+            param_request.expect("parameter request").msg,
+            MavMessage::PARAM_REQUEST_LIST(_)
+        ));
     }
 }

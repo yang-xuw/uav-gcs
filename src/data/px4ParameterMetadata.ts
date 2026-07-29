@@ -25,6 +25,16 @@ export const EMPTY_PX4_PARAMETER_METADATA_PACKS: Px4ParameterMetadataPack[] = [
   EMPTY_METADATA_PACK,
 ];
 
+export interface Px4FirmwareVersion {
+  major: number;
+  minor: number;
+  patch?: number;
+}
+
+export interface Px4ParameterMetadataAutoSelection extends Px4ParameterMetadataSelection {
+  reason: 'firmware-version' | 'parameter-match';
+}
+
 export async function loadPx4ParameterMetadataPacks(): Promise<Px4ParameterMetadataPack[]> {
   const generated = await import('./px4ParameterMetadata.generated');
   const packs = generated.GENERATED_PX4_PARAMETER_METADATA_PACKS;
@@ -45,6 +55,35 @@ export function selectPx4ParameterMetadataPack(
     }
   }
   return { pack: best, matched: Math.max(0, bestMatched) };
+}
+
+export function selectPx4ParameterMetadataPackAutomatically(
+  paramNames: string[],
+  firmwareVersion: Px4FirmwareVersion | null | undefined,
+  packs: Px4ParameterMetadataPack[] = EMPTY_PX4_PARAMETER_METADATA_PACKS,
+): Px4ParameterMetadataAutoSelection {
+  if (
+    firmwareVersion
+    && Number.isInteger(firmwareVersion.major)
+    && Number.isInteger(firmwareVersion.minor)
+    && firmwareVersion.major >= 0
+    && firmwareVersion.minor >= 0
+  ) {
+    const expectedVersion = `${firmwareVersion.major}.${firmwareVersion.minor}`;
+    const exactPack = packs.find((pack) => pack.version === expectedVersion);
+    if (exactPack) {
+      return {
+        pack: exactPack,
+        matched: countMetadataMatches(exactPack, paramNames),
+        reason: 'firmware-version',
+      };
+    }
+  }
+
+  return {
+    ...selectPx4ParameterMetadataPack(paramNames, packs),
+    reason: 'parameter-match',
+  };
 }
 
 export function getPx4ParameterMetadataPack(

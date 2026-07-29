@@ -3,6 +3,7 @@ import type {
   ChannelDescriptor,
   ChannelSample,
   DecodedMessage,
+  MavlinkAutopilotVersion,
   MavlinkParameterValue,
   ParserCapabilities,
   ParserDescriptor,
@@ -172,6 +173,10 @@ function mavlinkSourceKey(
 
 export function mavlinkParamKey(param: MavlinkParameterValue): string {
   return `${param.peerId ?? 'local'}:${param.systemId}/${param.componentId}:${param.name}`;
+}
+
+export function mavlinkAutopilotVersionKey(version: MavlinkAutopilotVersion): string {
+  return `${version.peerId ?? 'local'}:${version.systemId}/${version.componentId}`;
 }
 
 function mavlinkSequenceDelta(
@@ -400,6 +405,10 @@ function updateMavlinkProtocolStatsBatch(
 export const EMPTY_RAW_FRAMES: RawFrameEvent[] = [];
 export const EMPTY_DECODED_GROUPS: Record<string, DecodedMessageGroup> = {};
 export const EMPTY_MAVLINK_PARAMS: Record<string, MavlinkParameterValue> = {};
+export const EMPTY_MAVLINK_AUTOPILOT_VERSIONS: Record<
+  string,
+  MavlinkAutopilotVersion
+> = {};
 export const EMPTY_MAVLINK_PROTOCOL_STATS: MavlinkProtocolStats = {
   sources: {},
   totalPackets: 0,
@@ -559,6 +568,10 @@ interface SessionState {
   // Data buffers
   rawFramesBySession: Record<string, RawFrameEvent[]>;
   decodedGroupsBySession: Record<string, Record<string, DecodedMessageGroup>>;
+  mavlinkAutopilotVersionsBySession: Record<
+    string,
+    Record<string, MavlinkAutopilotVersion>
+  >;
   mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
   mavlinkProtocolStatsBySession: Record<string, MavlinkProtocolStats>;
   channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
@@ -620,6 +633,7 @@ interface SessionState {
   applySessionRepeatSend: (event: SessionRepeatSendEvent) => void;
   applyRawFrames: (events: RawFrameEvent[]) => void;
   applyDecodedMessages: (events: DecodedMessage[]) => void;
+  applyMavlinkAutopilotVersions: (events: MavlinkAutopilotVersion[]) => void;
   applyMavlinkParams: (events: MavlinkParameterValue[]) => void;
   applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
   applyChannelSamples: (events: ChannelSample[]) => void;
@@ -834,6 +848,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   sessionStatusById: {},
   rawFramesBySession: {},
   decodedGroupsBySession: {},
+  mavlinkAutopilotVersionsBySession: {},
   mavlinkParamsBySession: {},
   mavlinkProtocolStatsBySession: {},
   channelDescriptorsBySession: {},
@@ -889,6 +904,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         remoteLogDownloadBySession: withoutKey(s.remoteLogDownloadBySession, sessionId),
         rawFramesBySession: withoutKey(s.rawFramesBySession, sessionId),
         decodedGroupsBySession: withoutKey(s.decodedGroupsBySession, sessionId),
+        mavlinkAutopilotVersionsBySession: withoutKey(
+          s.mavlinkAutopilotVersionsBySession,
+          sessionId,
+        ),
         mavlinkParamsBySession: withoutKey(s.mavlinkParamsBySession, sessionId),
         mavlinkProtocolStatsBySession: withoutKey(s.mavlinkProtocolStatsBySession, sessionId),
         channelDescriptorsBySession: withoutKey(s.channelDescriptorsBySession, sessionId),
@@ -1055,6 +1074,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         event.status === 'connecting' || event.status === 'loading'
           ? { ...s.mavlinkParamsBySession, [sid]: {} }
           : s.mavlinkParamsBySession;
+      const clearMavlinkAutopilotVersions =
+        event.status === 'connecting' || event.status === 'loading'
+          ? { ...s.mavlinkAutopilotVersionsBySession, [sid]: {} }
+          : s.mavlinkAutopilotVersionsBySession;
       const clearPendingMavlinkWrites =
         event.status === 'connecting' || event.status === 'loading' || event.status === 'idle'
           ? withoutKey(s.pendingMavlinkParamWritesBySession, sid)
@@ -1127,6 +1150,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessionStatusMessageById: nextMessage,
         rawFramesBySession: clearRawFrames,
         decodedGroupsBySession: clearDecodedGroups,
+        mavlinkAutopilotVersionsBySession: clearMavlinkAutopilotVersions,
         mavlinkParamsBySession: clearMavlinkParams,
         pendingMavlinkParamWritesBySession: clearPendingMavlinkWrites,
         repeatSendBySession: nextRepeatSendState,
@@ -1269,6 +1293,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ? { mavlinkProtocolStatsBySession: nextMavlinkStats }
           : {}),
       };
+    }),
+
+  applyMavlinkAutopilotVersions: (events) =>
+    set((s) => {
+      const next = { ...s.mavlinkAutopilotVersionsBySession };
+      for (const version of events) {
+        const sid = version.sessionId;
+        const current = { ...(next[sid] ?? {}) };
+        current[mavlinkAutopilotVersionKey(version)] = version;
+        next[sid] = current;
+      }
+      return { mavlinkAutopilotVersionsBySession: next };
     }),
 
   applyMavlinkParams: (events) => {

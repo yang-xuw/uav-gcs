@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   EMPTY_REMOTE_LOG_CATALOG,
   filterRemoteLogCatalogByPeer,
@@ -23,6 +23,14 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function localFileName(path: string): string {
+  return path.split(/[/\\]/).pop() ?? path;
+}
+
+function displayLogName(pathOrName: string): string {
+  return localFileName(pathOrName).replace(/\.[^.]+$/, '');
 }
 
 function isOpenableDownloadedLog(path: string): boolean {
@@ -61,7 +69,9 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     downloadProgress?.state === 'retrying';
   const canStartDownload = isLive && !isListing && !hasActiveDownload;
 
-  const handleRefresh = async () => {
+  const autoRefreshRequestedRef = useRef(false);
+
+  const handleRefresh = useCallback(async () => {
     setSessionWorkspaceError(sessionId, null);
     try {
       await refreshMavlinkRemoteLogs(sessionId);
@@ -69,7 +79,19 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
       const msg = e instanceof Error ? e.message : String(e);
       setSessionWorkspaceError(sessionId, `Catalog refresh failed: ${msg}`);
     }
-  };
+  }, [sessionId, setSessionWorkspaceError]);
+
+  useEffect(() => {
+    if (!isLive) {
+      autoRefreshRequestedRef.current = false;
+      return;
+    }
+    if (autoRefreshRequestedRef.current) return;
+
+    autoRefreshRequestedRef.current = true;
+    if (isListing || hasActiveDownload) return;
+    void handleRefresh();
+  }, [handleRefresh, hasActiveDownload, isListing, isLive]);
 
   const handleDownload = async (logId: number) => {
     setSessionWorkspaceError(sessionId, null);
@@ -93,7 +115,8 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
 
   const handleOpenDownloaded = async (logId: number, localPath: string) => {
     setSessionWorkspaceError(sessionId, null);
-    const name = localPath.split(/[/\\]/).pop() ?? `LOG${String(logId).padStart(5, '0')}.hlog`;
+    const name = localFileName(localPath)
+      || `LOG${String(logId).padStart(5, '0')}.hlog`;
 
     try {
       await openDocumentPath(localPath);
@@ -318,7 +341,12 @@ function LogRow({
   return (
     <tr className="border-b border-slate-800/50 hover:bg-slate-750">
       <td className="py-1 pr-2 text-slate-400 tabular-nums">{entry.logId}</td>
-      <td className="py-1 pr-2 text-slate-300 font-mono">{entry.fileName}</td>
+      <td
+        className="py-1 pr-2 text-slate-300 font-mono"
+        title={downloadedPath}
+      >
+        {displayLogName(downloadedPath ?? entry.fileName)}
+      </td>
       <td className="py-1 pr-2 text-right text-slate-500 tabular-nums">
         {formatSize(entry.sizeBytes)}
       </td>

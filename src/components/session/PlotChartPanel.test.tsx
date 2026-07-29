@@ -35,6 +35,7 @@ vi.mock('uplot', () => {
     mode: number;
     data: unknown;
     series: Array<Record<string, unknown>>;
+    cursorPointsShow: unknown;
     scales = {
       x: { min: null as number | null, max: null as number | null },
       y: { min: null as number | null, max: null as number | null },
@@ -53,6 +54,7 @@ vi.mock('uplot', () => {
         height: number;
         mode?: number;
         series: Array<Record<string, unknown>>;
+        cursor?: { points?: { show?: unknown } };
       },
       data: unknown,
       target: HTMLElement,
@@ -61,6 +63,7 @@ vi.mock('uplot', () => {
       this.height = options.height;
       this.mode = options.mode ?? 1;
       this.series = options.series.map((series) => ({ ...series, show: true }));
+      this.cursorPointsShow = options.cursor?.points?.show;
       this.data = data;
       target.appendChild(this.over);
       plotMocks.instances.push(this);
@@ -68,6 +71,10 @@ vi.mock('uplot', () => {
 
     batch(callback: (plot: MockUPlot) => void) {
       callback(this);
+      const dataLength = Array.isArray(this.data) ? this.data.length : 0;
+      if (this.series.length !== dataLength) {
+        throw new Error('uPlot committed mismatched series and data lengths');
+      }
     }
 
     setSeries = vi.fn((index: number, options: { show?: boolean }) => {
@@ -91,6 +98,9 @@ vi.mock('uplot', () => {
     });
 
     delSeries = vi.fn((index: number) => {
+      if (this.cursorPointsShow === false) {
+        throw new Error('uPlot cannot remove a series without a cursor-point element');
+      }
       this.series.splice(index, 1);
     });
 
@@ -126,6 +136,7 @@ interface PlotMockInstance {
   };
   series: Array<Record<string, unknown>>;
   setData: ReturnType<typeof vi.fn>;
+  addSeries: ReturnType<typeof vi.fn>;
   delSeries: ReturnType<typeof vi.fn>;
   destroy: ReturnType<typeof vi.fn>;
 }
@@ -178,8 +189,15 @@ const indexedResponse: SessionPlotQueryResponse = {
   })),
 };
 
-function Harness() {
-  const [config, setConfig] = useState(initialConfig);
+function Harness({
+  initialSelectedChannelKeys = initialConfig.selectedChannelKeys,
+}: {
+  initialSelectedChannelKeys?: string[];
+}) {
+  const [config, setConfig] = useState(() => ({
+    ...initialConfig,
+    selectedChannelKeys: initialSelectedChannelKeys,
+  }));
   return (
     <PlotChartPanel
       sessionId="hlog-test"
@@ -219,11 +237,17 @@ describe('PlotChartPanel legend interactions', () => {
     });
 
     const instance = plotMocks.instances[0] as PlotMockInstance;
+    const originalYRange = { ...instance.scales.y };
     fireEvent.click(screen.getAllByTitle('Hide series')[0]);
 
     await waitFor(() => expect(instance.series[1].show).toBe(false));
     expect(instance.series[2].show).toBe(true);
     expect(instance.scales.x).toEqual({ min: 1, max: 2 });
+    expect(instance.scales.y).toEqual(originalYRange);
+
+    fireEvent.click(screen.getByTitle('Show series'));
+    await waitFor(() => expect(instance.series[1].show).toBe(true));
+    expect(instance.scales.y).toEqual(originalYRange);
     expect(plotMocks.instances).toHaveLength(1);
     expect(instance.destroy).not.toHaveBeenCalled();
   });
@@ -240,5 +264,18 @@ describe('PlotChartPanel legend interactions', () => {
     expect(plotMocks.instances).toHaveLength(1);
     expect(instance.destroy).not.toHaveBeenCalled();
     expect(bridgeMocks.querySessionPlotData).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds a second field atomically without recreating or crashing the plot', async () => {
+    render(<Harness initialSelectedChannelKeys={[fields[0].channelKey]} />);
+    await waitFor(() => expect(bridgeMocks.querySessionPlotData).toHaveBeenCalledTimes(1));
+
+    const instance = plotMocks.instances[0] as PlotMockInstance;
+    fireEvent.click(screen.getByRole('button', { name: 'accel.y' }));
+
+    await waitFor(() => expect(instance.addSeries).toHaveBeenCalled());
+    expect(instance.series).toHaveLength(3);
+    expect(plotMocks.instances).toHaveLength(1);
+    expect(instance.destroy).not.toHaveBeenCalled();
   });
 });
