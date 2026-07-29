@@ -21,10 +21,13 @@ const MAX_BUFFERED_RECORD_BYTES: usize = RECORD_HEADER_SIZE + u16::MAX as usize;
 // index below and are not limited by this retained preview size.
 const MAX_HLOG_SAMPLES_PER_CHANNEL: usize = 5000;
 const HLOG_PLOT_BASE_BUCKET_SAMPLES: usize = 64;
-const HLOG_PLOT_LEVEL_FANOUT: usize = 8;
+const HLOG_PLOT_LEVEL_FANOUT: usize = 4;
 const HLOG_FILE_INDEX_STRIDE: u64 = 4096;
 const MIN_PLOT_QUERY_POINTS: usize = 100;
 const MAX_PLOT_QUERY_POINTS: usize = 100_000;
+// Returning a modest raw window is both more faithful and still cheap enough
+// for IPC/uPlot. Larger views stay bounded by the requested Min/Max budget.
+const MAX_EXACT_PLOT_POINTS_PER_SERIES: usize = 50_000;
 const MAX_PLOT_QUERY_CHANNELS: usize = 32;
 
 #[derive(Debug, Clone, Copy)]
@@ -1079,7 +1082,7 @@ impl HlogAdapter {
             .filter(|channel_key| {
                 self.plot_series[*channel_key]
                     .estimated_visible_count(requested_start_time_us, requested_end_time_us)
-                    <= target_points as u64
+                    <= target_points.max(MAX_EXACT_PLOT_POINTS_PER_SERIES) as u64
             })
             .cloned()
             .collect::<HashSet<_>>();
@@ -1875,14 +1878,14 @@ mod tests {
 
     #[test]
     fn indexed_full_range_query_uses_bounded_min_max_summaries() {
-        let data = indexed_test_file(10_000, 625);
+        let data = indexed_test_file(60_000, 625);
         let (adapter, path) = parse_indexed_test_file(&data, "summary-query");
         let response = adapter
             .query_plot_data(&plot_query("hlog.imu.acc.1", None, None, 100))
             .unwrap();
         let series = &response.series[0];
 
-        assert_eq!(series.total_sample_count, 10_000);
+        assert_eq!(series.total_sample_count, 60_000);
         assert!(!series.exact);
         assert!(series.returned_sample_count <= 100);
         assert!(series.points.iter().any(|point| point.value == -100.0));

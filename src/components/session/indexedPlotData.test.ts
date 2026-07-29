@@ -31,7 +31,7 @@ describe('indexed HLOG plot data', () => {
 
   it('scales the query budget with canvas width and clamps extremes', () => {
     expect(indexedPlotTargetPoints(1)).toBe(MIN_INDEXED_PLOT_TARGET_POINTS);
-    expect(indexedPlotTargetPoints(1_000)).toBe(2_000);
+    expect(indexedPlotTargetPoints(1_000)).toBe(4_000);
     expect(indexedPlotTargetPoints(100_000)).toBe(MAX_INDEXED_PLOT_TARGET_POINTS);
   });
 });

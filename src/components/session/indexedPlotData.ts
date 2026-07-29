@@ -1,9 +1,9 @@
 import type uPlot from 'uplot';
 import type { SessionPlotQueryResponse } from '../../services/SessionBridge';
 
-export const INDEXED_PLOT_POINTS_PER_PIXEL = 2;
-export const MIN_INDEXED_PLOT_TARGET_POINTS = 800;
-export const MAX_INDEXED_PLOT_TARGET_POINTS = 20_000;
+export const INDEXED_PLOT_POINTS_PER_PIXEL = 4;
+export const MIN_INDEXED_PLOT_TARGET_POINTS = 1_600;
+export const MAX_INDEXED_PLOT_TARGET_POINTS = 50_000;
 
 export function indexedPlotTargetPoints(width: number): number {
   return Math.min(
@@ -31,4 +31,3 @@ export function buildIndexedTimeData(
     }),
   ] as unknown as uPlot.AlignedData;
 }
-

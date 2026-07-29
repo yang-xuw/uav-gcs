@@ -291,10 +291,11 @@ Important behavior:
 - Active HLOG file sessions use indexed, disk-backed time plots. The parser
   keeps a sparse file-offset index plus an in-memory multi-resolution Min/Max
   pyramid instead of expanding every source sample into frontend state.
-- HLOG time plots query roughly two points per horizontal pixel. Full-range
-  views use Min/Max summaries that preserve spikes; sufficiently zoomed views
-  reopen the source file and return every raw sample in the visible window
-  with its original microsecond timestamp.
+- HLOG time plots query roughly four points per horizontal pixel. Views with
+  up to 50,000 visible samples per series reopen the source file and return
+  every raw sample with its original microsecond timestamp. Larger views use
+  bounded Min/Max summaries that preserve spikes and automatically reveal the
+  complete raw detail as the user zooms in.
 - The original HLOG path must remain readable while its session is open.
   Custom-X HLOG plots continue to use retained preview samples because an
   arbitrary non-monotonic X field cannot use the time-offset index.
