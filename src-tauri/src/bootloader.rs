@@ -1,7 +1,8 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -45,6 +46,52 @@ pub struct BootloaderFound {
     pub board_id: u32,
     pub board_rev: u32,
     pub flash_size: u32,
+}
+
+pub struct BootloaderConnection<P> {
+    pub info: BootloaderFound,
+    port: P,
+}
+
+impl<P> BootloaderConnection<P> {
+    pub fn new(info: BootloaderFound, port: P) -> Self {
+        Self { info, port }
+    }
+
+    pub fn into_port(self) -> P {
+        self.port
+    }
+}
+
+pub type RetainedBootloaderConnection = BootloaderConnection<Box<dyn SerialPort>>;
+pub type SharedBootloaderConnection = Arc<Mutex<Option<RetainedBootloaderConnection>>>;
+
+pub fn take_matching_connection<P>(
+    slot: &Mutex<Option<BootloaderConnection<P>>>,
+    port_name: &str,
+) -> Option<BootloaderConnection<P>> {
+    let mut connection = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if connection
+        .as_ref()
+        .is_some_and(|retained| retained.info.port == port_name)
+    {
+        connection.take()
+    } else {
+        None
+    }
+}
+
+pub fn take_retained_connection(
+    slot: &SharedBootloaderConnection,
+    port_name: Option<&str>,
+) -> Option<RetainedBootloaderConnection> {
+    match port_name {
+        Some(port_name) => take_matching_connection(slot, port_name),
+        None => slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take(),
+    }
 }
 
 #[derive(Debug)]
@@ -298,9 +345,15 @@ pub fn run_detection_loop(
     app_handle: AppHandle,
     cancel_flag: Arc<AtomicBool>,
     port_override: Option<String>,
-) {
+    retained_connection: SharedBootloaderConnection,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let result = detection_loop(&app_handle, &cancel_flag, port_override);
+        let result = detection_loop(
+            &app_handle,
+            &cancel_flag,
+            port_override,
+            &retained_connection,
+        );
         if let Err(e) = result {
             let msg = match e {
                 BootloaderError::Cancelled => "Detection cancelled".into(),
@@ -308,19 +361,21 @@ pub fn run_detection_loop(
             };
             let _ = app_handle.emit("log-msg", format!("Bootloader detection: {}", msg));
         }
-    });
+    })
 }
 
 fn detection_loop(
     app_handle: &AppHandle,
     cancel: &AtomicBool,
     port_override: Option<String>,
+    retained_connection: &SharedBootloaderConnection,
 ) -> Result<(), BootloaderError> {
     if let Some(port) = port_override {
         let mut ser = open_port(&port, 115200, Duration::from_millis(250))?;
         try_sync(ser.as_mut(), 8, Duration::from_millis(250), cancel)?;
-        let info = read_device_info(ser.as_mut())?;
-        let _ = app_handle.emit("bootloader-found", info);
+        let mut info = read_device_info(ser.as_mut())?;
+        info.port = port;
+        retain_and_emit(app_handle, retained_connection, info, ser);
         return Ok(());
     }
 
@@ -355,7 +410,7 @@ fn detection_loop(
                         }
                     };
                     info.port = p.clone();
-                    let _ = app_handle.emit("bootloader-found", info);
+                    retain_and_emit(app_handle, retained_connection, info, ser);
                     return Ok(());
                 }
                 Err(BootloaderError::Cancelled) => return Err(BootloaderError::Cancelled),
@@ -367,6 +422,19 @@ fn detection_loop(
     }
 
     Err(BootloaderError::Cancelled)
+}
+
+fn retain_and_emit(
+    app_handle: &AppHandle,
+    retained_connection: &SharedBootloaderConnection,
+    info: BootloaderFound,
+    port: Box<dyn SerialPort>,
+) {
+    *retained_connection
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some(BootloaderConnection::new(info.clone(), port));
+    let _ = app_handle.emit("bootloader-found", info);
 }
 
 fn read_device_info(port: &mut dyn SerialPort) -> Result<BootloaderFound, BootloaderError> {
@@ -391,23 +459,32 @@ pub struct FlashFlags {
     pub expected_board_id: Option<u32>,
 }
 
+pub struct FlashOutcome {
+    pub bytes_written: usize,
+}
+
 pub fn flash_firmware(
-    port_name: &str,
+    port_name: Option<&str>,
     firmware_path: &Path,
     app_handle: &AppHandle,
     cancel_flag: &AtomicBool,
     flags: FlashFlags,
-) -> Result<(), BootloaderError> {
+    retained_connection: Option<RetainedBootloaderConnection>,
+) -> Result<FlashOutcome, BootloaderError> {
     emit_progress(
         app_handle,
-        "syncing",
+        "waiting",
         0.0,
-        &format!("Opening {}", port_name),
+        "Waiting for a PX4 bootloader...",
     );
 
-    let mut port = open_port(port_name, 115200, Duration::from_millis(250))?;
-
-    try_sync(port.as_mut(), 8, Duration::from_millis(250), cancel_flag)?;
+    let (detected_port_name, mut port) = acquire_bootloader_port(
+        port_name,
+        retained_connection,
+        app_handle,
+        cancel_flag,
+        Duration::from_secs(60),
+    )?;
 
     emit_progress(app_handle, "reading-info", 5.0, "Reading device info...");
     port.set_timeout(Duration::from_secs(2))?;
@@ -416,6 +493,15 @@ pub fn flash_firmware(
     let board_id = get_device_u32(port.as_mut(), INFO_BOARD_ID)?;
     let board_rev = get_device_u32(port.as_mut(), INFO_BOARD_REV)?;
     let flash_size = get_device_u32(port.as_mut(), INFO_FLASH_SIZE)? as usize;
+
+    let info = BootloaderFound {
+        port: detected_port_name,
+        bl_rev,
+        board_id,
+        board_rev,
+        flash_size: flash_size as u32,
+    };
+    let _ = app_handle.emit("bootloader-found", info);
 
     emit_progress(
         app_handle,
@@ -556,15 +642,127 @@ pub fn flash_firmware(
     let _ = port.flush();
     std::thread::sleep(Duration::from_secs(1));
 
-    emit_progress(
-        app_handle,
-        "done",
-        100.0,
-        &format!(
-            "Flash complete. {} bytes written, rebooting.",
-            original_size
-        ),
-    );
+    Ok(FlashOutcome {
+        bytes_written: original_size,
+    })
+}
 
-    Ok(())
+fn acquire_bootloader_port(
+    port_hint: Option<&str>,
+    retained_connection: Option<RetainedBootloaderConnection>,
+    app_handle: &AppHandle,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<(String, Box<dyn SerialPort>), BootloaderError> {
+    if let Some(connection) = retained_connection {
+        let port_name = connection.info.port.clone();
+        let mut port = connection.into_port();
+        emit_progress(
+            app_handle,
+            "syncing",
+            1.0,
+            &format!("Using detected bootloader on {}", port_name),
+        );
+        if try_sync(port.as_mut(), 4, Duration::from_millis(250), cancel).is_ok() {
+            return Ok((port_name, port));
+        }
+    }
+
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(BootloaderError::Cancelled);
+        }
+
+        let mut candidates = Vec::new();
+        if let Some(port_hint) = port_hint {
+            candidates.push(port_hint.to_string());
+        }
+        for port in find_candidate_ports() {
+            if !candidates.contains(&port) {
+                candidates.push(port);
+            }
+        }
+
+        for port_name in candidates {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(BootloaderError::Cancelled);
+            }
+
+            let mut port = match open_port(&port_name, 115200, Duration::from_millis(250)) {
+                Ok(port) => port,
+                Err(_) => continue,
+            };
+            if try_sync(port.as_mut(), 4, Duration::from_millis(250), cancel).is_ok() {
+                emit_progress(
+                    app_handle,
+                    "syncing",
+                    2.0,
+                    &format!("Bootloader synchronized on {}", port_name),
+                );
+                return Ok((port_name, port));
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    Err(BootloaderError::Protocol(
+        "timed out waiting for a PX4 bootloader; reconnect the flight controller in bootloader mode"
+            .into(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct DropProbe(Arc<AtomicBool>);
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn device(port: &str) -> BootloaderFound {
+        BootloaderFound {
+            port: port.to_string(),
+            bl_rev: 5,
+            board_id: 9,
+            board_rev: 1,
+            flash_size: 2 * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn detected_port_is_retained_until_matching_flash_handoff() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let slot = Mutex::new(Some(BootloaderConnection::new(
+            device("COM7"),
+            DropProbe(dropped.clone()),
+        )));
+
+        let connection =
+            take_matching_connection(&slot, "COM7").expect("matching retained connection");
+
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(connection);
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn different_port_does_not_steal_retained_connection() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let slot = Mutex::new(Some(BootloaderConnection::new(
+            device("COM7"),
+            DropProbe(dropped.clone()),
+        )));
+
+        assert!(take_matching_connection(&slot, "COM8").is_none());
+        assert!(slot.lock().unwrap().is_some());
+        assert!(!dropped.load(Ordering::SeqCst));
+    }
 }

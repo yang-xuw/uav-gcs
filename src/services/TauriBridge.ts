@@ -28,7 +28,7 @@ export function stopBootloaderDetection(): Promise<void> {
   return invoke('stop_bootloader_detection');
 }
 
-export function flashBootloaderFirmware(portName: string, filePath: string): Promise<void> {
+export function flashBootloaderFirmware(portName: string | null, filePath: string): Promise<void> {
   return invoke('flash_bootloader_firmware', { portName, filePath });
 }
 

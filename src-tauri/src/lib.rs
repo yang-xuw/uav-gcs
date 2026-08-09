@@ -13,7 +13,8 @@ use session::types::{
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -624,8 +625,17 @@ fn load_session_archive(path: String) -> Result<LoadSessionArchiveResult, String
 
 // --- Bootloader state and commands ---
 
-pub struct BootloaderState {
+struct DetectionTask {
     cancel_flag: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+pub struct BootloaderState {
+    lifecycle_lock: Mutex<()>,
+    detection_task: Mutex<Option<DetectionTask>>,
+    detected_connection: bootloader::SharedBootloaderConnection,
+    flash_cancel_flag: Arc<AtomicBool>,
+    flash_running: Arc<AtomicBool>,
 }
 
 impl Default for BootloaderState {
@@ -637,8 +647,36 @@ impl Default for BootloaderState {
 impl BootloaderState {
     pub fn new() -> Self {
         Self {
-            cancel_flag: Arc::new(AtomicBool::new(false)),
+            lifecycle_lock: Mutex::new(()),
+            detection_task: Mutex::new(None),
+            detected_connection: Arc::new(Mutex::new(None)),
+            flash_cancel_flag: Arc::new(AtomicBool::new(false)),
+            flash_running: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn stop_detection(&self, release_connection: bool) -> Result<(), String> {
+        let task = self
+            .detection_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+
+        if let Some(task) = task {
+            task.cancel_flag.store(true, Ordering::SeqCst);
+            task.handle
+                .join()
+                .map_err(|_| "Bootloader detection thread panicked".to_string())?;
+        }
+
+        if release_connection {
+            self.detected_connection
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+        }
+
+        Ok(())
     }
 }
 
@@ -647,22 +685,45 @@ fn start_bootloader_detection(
     app_handle: AppHandle,
     bootloader_state: State<'_, BootloaderState>,
 ) -> Result<(), String> {
-    bootloader_state.cancel_flag.store(false, Ordering::SeqCst);
-    let cancel = bootloader_state.cancel_flag.clone();
-    bootloader::run_detection_loop(app_handle, cancel, None);
+    let _lifecycle = bootloader_state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if bootloader_state.flash_running.load(Ordering::SeqCst) {
+        return Err("Cannot scan for a bootloader while firmware flashing is active".into());
+    }
+
+    bootloader_state.stop_detection(true)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = bootloader::run_detection_loop(
+        app_handle,
+        cancel.clone(),
+        None,
+        bootloader_state.detected_connection.clone(),
+    );
+    *bootloader_state
+        .detection_task
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(DetectionTask {
+        cancel_flag: cancel,
+        handle,
+    });
     Ok(())
 }
 
 #[tauri::command]
 fn stop_bootloader_detection(state: State<'_, BootloaderState>) -> Result<(), String> {
-    state.cancel_flag.store(true, Ordering::SeqCst);
-    Ok(())
+    let _lifecycle = state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.stop_detection(true)
 }
 
 #[tauri::command]
 fn flash_bootloader_firmware(
     app_handle: AppHandle,
-    port_name: String,
+    port_name: Option<String>,
     file_path: String,
     bootloader_state: State<'_, BootloaderState>,
 ) -> Result<(), String> {
@@ -678,31 +739,84 @@ fn flash_bootloader_firmware(
         return Err("Firmware file is empty".into());
     }
 
-    bootloader_state.cancel_flag.store(false, Ordering::SeqCst);
-    let cancel = bootloader_state.cancel_flag.clone();
+    let _lifecycle = bootloader_state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    bootloader_state
+        .flash_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| "Firmware flashing is already active".to_string())?;
+
+    if let Err(error) = bootloader_state.stop_detection(false) {
+        bootloader_state
+            .flash_running
+            .store(false, Ordering::SeqCst);
+        return Err(error);
+    }
+
+    let retained_connection = bootloader::take_retained_connection(
+        &bootloader_state.detected_connection,
+        port_name.as_deref(),
+    );
+    if retained_connection.is_none() {
+        bootloader_state
+            .detected_connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+    }
+
+    bootloader_state
+        .flash_cancel_flag
+        .store(false, Ordering::SeqCst);
+    let cancel = bootloader_state.flash_cancel_flag.clone();
+    let flash_running = bootloader_state.flash_running.clone();
     let handle = app_handle.clone();
 
     std::thread::spawn(move || {
-        let result =
-            bootloader::flash_firmware(&port_name, &path, &handle, &cancel, Default::default());
+        let result = bootloader::flash_firmware(
+            port_name.as_deref(),
+            &path,
+            &handle,
+            &cancel,
+            Default::default(),
+            retained_connection,
+        );
 
-        if let Err(e) = result {
-            let msg = match &e {
-                BootloaderError::Io(io_err) => format!("Serial I/O error: {}", io_err),
-                BootloaderError::Protocol(p) => p.clone(),
-                BootloaderError::CrcMismatch { local, board } => {
-                    format!("CRC mismatch: local=0x{:08X}, board=0x{:08X}", local, board)
-                }
-                BootloaderError::Cancelled => "Flash cancelled by user".into(),
-            };
-            let _ = handle.emit(
-                "flash-progress",
-                bootloader::FlashProgress {
-                    stage: "error".into(),
-                    percent: 0.0,
-                    message: msg,
-                },
-            );
+        flash_running.store(false, Ordering::SeqCst);
+        match result {
+            Ok(outcome) => {
+                let _ = handle.emit(
+                    "flash-progress",
+                    bootloader::FlashProgress {
+                        stage: "done".into(),
+                        percent: 100.0,
+                        message: format!(
+                            "Flash complete. {} bytes written, rebooting.",
+                            outcome.bytes_written
+                        ),
+                    },
+                );
+            }
+            Err(e) => {
+                let msg = match &e {
+                    BootloaderError::Io(io_err) => format!("Serial I/O error: {}", io_err),
+                    BootloaderError::Protocol(p) => p.clone(),
+                    BootloaderError::CrcMismatch { local, board } => {
+                        format!("CRC mismatch: local=0x{:08X}, board=0x{:08X}", local, board)
+                    }
+                    BootloaderError::Cancelled => "Flash cancelled by user".into(),
+                };
+                let _ = handle.emit(
+                    "flash-progress",
+                    bootloader::FlashProgress {
+                        stage: "error".into(),
+                        percent: 0.0,
+                        message: msg,
+                    },
+                );
+            }
         }
     });
 
@@ -711,7 +825,7 @@ fn flash_bootloader_firmware(
 
 #[tauri::command]
 fn cancel_bootloader_flash(state: State<'_, BootloaderState>) -> Result<(), String> {
-    state.cancel_flag.store(true, Ordering::SeqCst);
+    state.flash_cancel_flag.store(true, Ordering::SeqCst);
     Ok(())
 }
 

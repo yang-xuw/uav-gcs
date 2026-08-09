@@ -17,8 +17,10 @@ import Button from './ui/Button';
 import PageHeader from './ui/PageHeader';
 
 export default function BootloaderPanel({
+  active,
   onFlashingChange,
 }: {
+  active: boolean;
   onFlashingChange: (flashing: boolean) => void;
 }) {
   const [deviceInfo, setDeviceInfo] = useState<BootloaderFound | null>(null);
@@ -27,21 +29,33 @@ export default function BootloaderPanel({
   const [progress, setProgress] = useState<FlashProgress | null>(null);
   const [logs, setLogs] = useState<string[]>(['Scanning for PX4 bootloader...']);
   const logsEndRef = useRef<HTMLDivElement>(null);
+  const detectionOperationRef = useRef<Promise<void>>(Promise.resolve());
 
   const addLog = useCallback((msg: string) => {
     setLogs((prev) => [...prev.slice(-199), msg]);
+  }, []);
+
+  const enqueueDetectionOperation = useCallback((operation: () => Promise<void>) => {
+    const result = detectionOperationRef.current.catch(() => undefined).then(operation);
+    detectionOperationRef.current = result.catch(() => undefined);
+    return result;
   }, []);
 
   useEffect(() => {
     logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [logs]);
 
-  // Detection and progress listeners remain active while the application is
-  // open, even when the user switches to another workspace.
+  // Only scan while the firmware workspace is visible so this background tool
+  // cannot reserve a COM port needed by a live session or another flasher.
   useEffect(() => {
-    void startBootloaderDetection();
+    if (!active) {
+      return;
+    }
 
-    const setupListener = async () => {
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+
+    const setupListenerAndDetection = async () => {
       const unsub = await onBootloaderFound((info) => {
         setDeviceInfo(info);
         addLog(`Bootloader found: ${info.port}`);
@@ -51,17 +65,30 @@ export default function BootloaderPanel({
           message: `Bootloader detected on ${info.port}`,
         });
       });
-      return unsub;
+      if (disposed) {
+        unsub();
+        return;
+      }
+
+      cleanup = unsub;
+      try {
+        await enqueueDetectionOperation(async () => {
+          if (!disposed) await startBootloaderDetection();
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        addLog(`[error] Could not start bootloader detection: ${message}`);
+      }
     };
 
-    let cleanup: (() => void) | undefined;
-    setupListener().then((fn) => { cleanup = fn; });
+    void setupListenerAndDetection();
 
     return () => {
-      void stopBootloaderDetection();
+      disposed = true;
+      void enqueueDetectionOperation(stopBootloaderDetection);
       if (cleanup) cleanup();
     };
-  }, [addLog]);
+  }, [active, addLog, enqueueDetectionOperation]);
 
   useEffect(() => {
     const setup = async () => {
@@ -114,21 +141,21 @@ export default function BootloaderPanel({
   };
 
   const handleStartFlash = async () => {
-    if (!deviceInfo || !filePath) return;
+    if (!filePath) return;
 
-    void stopBootloaderDetection();
     setIsFlashing(true);
     onFlashingChange(true);
-    setProgress({ stage: 'starting', percent: 0, message: `Flashing ${deviceInfo.port}...` });
-    addLog(`[info] Starting flash on ${deviceInfo.port}`);
+    const target = deviceInfo?.port ?? 'the next detected PX4 bootloader';
+    setProgress({ stage: 'starting', percent: 0, message: `Waiting for ${target}...` });
+    addLog(`[info] Starting flash on ${target}`);
     appendAppLog({
       level: 'info',
       scope: 'bootloader',
-      message: `Starting flash on ${deviceInfo.port}`,
+      message: `Starting flash on ${target}`,
     });
 
     try {
-      await flashBootloaderFirmware(deviceInfo.port, filePath);
+      await flashBootloaderFirmware(deviceInfo?.port ?? null, filePath);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setIsFlashing(false);
@@ -236,7 +263,7 @@ export default function BootloaderPanel({
               variant="primary"
               size="lg"
               onClick={handleStartFlash}
-              disabled={!deviceInfo || !filePath}
+              disabled={!filePath}
               icon={<Upload size={17} />}
               className="w-full bg-amber-600 hover:bg-amber-500"
             >

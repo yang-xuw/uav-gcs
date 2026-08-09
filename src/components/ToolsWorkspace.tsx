@@ -7,6 +7,7 @@ export type ToolView = 'overview' | 'firmware' | 'diagnostics';
 interface Props {
   activeTool: ToolView;
   firmwareOpened: boolean;
+  firmwareActive: boolean;
   onFirmwareFlashingChange: (flashing: boolean) => void;
 }
 
@@ -29,6 +30,7 @@ function ToolsOverview() {
 export default function ToolsWorkspace({
   activeTool,
   firmwareOpened,
+  firmwareActive,
   onFirmwareFlashingChange,
 }: Props) {
   return (
@@ -37,7 +39,10 @@ export default function ToolsWorkspace({
 
       {firmwareOpened && (
         <div className={activeTool === 'firmware' ? 'h-full' : 'hidden'}>
-          <BootloaderPanel onFlashingChange={onFirmwareFlashingChange} />
+          <BootloaderPanel
+            active={firmwareActive}
+            onFlashingChange={onFirmwareFlashingChange}
+          />
         </div>
       )}
 

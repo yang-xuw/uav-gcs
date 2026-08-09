@@ -187,6 +187,7 @@ function GroundStationApp() {
               <ToolsWorkspace
                 activeTool={activeTool}
                 firmwareOpened={firmwareOpened}
+                firmwareActive={visibleSection === 'tools' && activeTool === 'firmware'}
                 onFirmwareFlashingChange={setFirmwareFlashing}
               />
             </div>
