@@ -11,7 +11,8 @@ use mavlink::{MAVLinkV2MessageRaw, MavFrame, MavHeader, MavlinkVersion};
 use crate::protocol::{ProtocolAdapter, ProtocolOutput, ProtocolTxRequest};
 use crate::session::types::{
     ByteRange, ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel,
-    MavlinkAutopilotVersionEvent, MavlinkParameterValueEvent, RemoteLogDownloadProgress,
+    MavlinkAutopilotVersionEvent, MavlinkParameterValueEvent, RemoteLogDeleteFailure,
+    RemoteLogDeleteProgress, RemoteLogDeleteState, RemoteLogDownloadProgress,
     RemoteLogDownloadState, RemoteLogEntry, SessionLogEntry,
 };
 
@@ -35,6 +36,13 @@ const DOWNLOAD_PROGRESS_EMIT_MIN_BYTES: u64 = 32 * 1024;
 const MIN_PARTIAL_SAVEABLE_PREFIX_BYTES: u64 = 32;
 /// MAVLink common message id for AUTOPILOT_VERSION.
 const AUTOPILOT_VERSION_MESSAGE_ID: f32 = 148.0;
+/// MAVLink FTP RemoveFile request/response constants.
+const FTP_HEADER_LEN: usize = 12;
+const FTP_OPCODE_REMOVE_FILE: u8 = 8;
+const FTP_OPCODE_ACK: u8 = 128;
+const FTP_OPCODE_NAK: u8 = 129;
+const FTP_DELETE_RESPONSE_TIMEOUT_MS: u64 = 750;
+const FTP_DELETE_MAX_RETRIES: u32 = 5;
 
 // ---------------------------------------------------------------------------
 // MAVLink protocol adapter
@@ -47,6 +55,26 @@ struct CollectedLogEntry {
     size_bytes: u64,
     num_logs: u32,
     last_log_num: u32,
+}
+
+#[derive(Debug, Clone)]
+struct RemoteLogDeleteRequest {
+    log_id: u32,
+    sequence: u16,
+    frame: Vec<u8>,
+    sent_at_ms: u64,
+    retry_count: u32,
+}
+
+#[derive(Debug, Clone)]
+struct RemoteLogDeleteBatch {
+    log_ids: Vec<u32>,
+    next_index: usize,
+    completed_count: u32,
+    current: Option<RemoteLogDeleteRequest>,
+    deleted_log_ids: Vec<u32>,
+    failures: Vec<RemoteLogDeleteFailure>,
+    awaiting_catalog_refresh: bool,
 }
 
 pub struct MavlinkAdapter {
@@ -116,6 +144,12 @@ pub struct MavlinkAdapter {
     pending_catalog_emit: bool,
     /// Pending download progress event.
     pending_download_progress: Option<RemoteLogDownloadProgress>,
+    /// Sequence number for the next MAVLink FTP request.
+    ftp_next_sequence: u16,
+    /// Active serial FTP log-deletion batch.
+    remote_log_delete: Option<RemoteLogDeleteBatch>,
+    /// Pending deletion progress event (used when a command starts a batch).
+    pending_remote_log_delete_progress: Option<RemoteLogDeleteProgress>,
 
     // -- Remote-log: save path -----------------------------------------------
     download_root: Option<PathBuf>,
@@ -153,6 +187,9 @@ impl MavlinkAdapter {
             download_io_error: None,
             pending_catalog_emit: false,
             pending_download_progress: None,
+            ftp_next_sequence: 0,
+            remote_log_delete: None,
+            pending_remote_log_delete_progress: None,
             download_root: None,
         }
     }
@@ -160,6 +197,13 @@ impl MavlinkAdapter {
     // -- Command handlers (called from build_tx) -----------------------------
 
     fn handle_refresh(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        if self.remote_log_delete.is_some() {
+            return Err("Cannot refresh catalog while log deletion is active".into());
+        }
+        self.begin_catalog_refresh()
+    }
+
+    fn begin_catalog_refresh(&mut self) -> Result<Vec<Vec<u8>>, String> {
         let target_system = self
             .target_system
             .ok_or_else(|| "No HEARTBEAT target — cannot refresh catalog".to_string())?;
@@ -204,6 +248,9 @@ impl MavlinkAdapter {
         }
         if self.download_active {
             return Err("A download is already active".into());
+        }
+        if self.remote_log_delete.is_some() {
+            return Err("Cannot download while log deletion is active".into());
         }
 
         // Look up the log in the catalog.
@@ -268,6 +315,198 @@ impl MavlinkAdapter {
         }
         self.download_cancelled = true;
         Ok(vec![])
+    }
+
+    fn handle_delete_logs(
+        &mut self,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<Vec<Vec<u8>>, String> {
+        if self.catalog_listing {
+            return Err("Cannot delete logs while catalog refresh is active".into());
+        }
+        if self.download_active {
+            return Err("Cannot delete logs while a download is active".into());
+        }
+        if self.remote_log_delete.is_some() {
+            return Err("A log deletion batch is already active".into());
+        }
+
+        let target_system = self
+            .target_system
+            .ok_or_else(|| "No HEARTBEAT target — cannot delete logs".to_string())?;
+        let target_component = self.target_component();
+        let raw_ids = payload
+            .and_then(|value| value.get("logIds"))
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "Missing logIds array".to_string())?;
+        if raw_ids.is_empty() {
+            return Err("Select at least one log to delete".into());
+        }
+        if raw_ids.len() > 4096 {
+            return Err("Too many logs selected for one deletion batch".into());
+        }
+
+        let mut seen = HashSet::new();
+        let mut log_ids = Vec::with_capacity(raw_ids.len());
+        for raw_id in raw_ids {
+            let log_id = raw_id
+                .as_u64()
+                .filter(|id| *id <= u16::MAX as u64)
+                .ok_or_else(|| "logIds must contain valid uint16 values".to_string())?
+                as u32;
+            if !self.catalog_entries.contains_key(&log_id) {
+                return Err(format!(
+                    "Log {} is not present in the current catalog",
+                    log_id
+                ));
+            }
+            if seen.insert(log_id) {
+                log_ids.push(log_id);
+            }
+        }
+
+        let first_log_id = log_ids[0];
+        let first = self.build_delete_request(first_log_id, target_system, target_component)?;
+        let first_frame = first.frame.clone();
+        let batch = RemoteLogDeleteBatch {
+            log_ids,
+            next_index: 1,
+            completed_count: 0,
+            current: Some(first),
+            deleted_log_ids: Vec::new(),
+            failures: Vec::new(),
+            awaiting_catalog_refresh: false,
+        };
+        self.pending_remote_log_delete_progress = Some(build_delete_progress(
+            &batch,
+            RemoteLogDeleteState::Deleting,
+            Some(format!("Deleting log {}", first_log_id)),
+        ));
+        self.remote_log_delete = Some(batch);
+
+        Ok(vec![first_frame])
+    }
+
+    fn build_delete_request(
+        &mut self,
+        log_id: u32,
+        target_system: u8,
+        target_component: u8,
+    ) -> Result<RemoteLogDeleteRequest, String> {
+        let sequence = self.ftp_next_sequence;
+        self.ftp_next_sequence = self.ftp_next_sequence.wrapping_add(1);
+        let frame = build_ftp_remove_file(target_system, target_component, sequence, log_id)?;
+        Ok(RemoteLogDeleteRequest {
+            log_id,
+            sequence,
+            frame,
+            sent_at_ms: now_millis(),
+            retry_count: 0,
+        })
+    }
+
+    fn continue_delete_batch(
+        &mut self,
+        mut batch: RemoteLogDeleteBatch,
+        output: &mut ProtocolOutput,
+    ) {
+        if batch.next_index < batch.log_ids.len() {
+            let log_id = batch.log_ids[batch.next_index];
+            batch.next_index += 1;
+            let target_system = self.target_system.unwrap_or(1);
+            let target_component = self.target_component();
+            match self.build_delete_request(log_id, target_system, target_component) {
+                Ok(request) => {
+                    output.pending_tx.push(request.frame.clone());
+                    batch.current = Some(request);
+                    output
+                        .remote_log_delete_progress
+                        .push(build_delete_progress(
+                            &batch,
+                            RemoteLogDeleteState::Deleting,
+                            Some(format!("Deleting log {}", log_id)),
+                        ));
+                    self.remote_log_delete = Some(batch);
+                }
+                Err(error) => {
+                    batch.completed_count += 1;
+                    batch.failures.push(RemoteLogDeleteFailure {
+                        log_id,
+                        error_code: None,
+                        message: error,
+                    });
+                    self.continue_delete_batch(batch, output);
+                }
+            }
+            return;
+        }
+
+        batch.current = None;
+        batch.awaiting_catalog_refresh = true;
+        output
+            .remote_log_delete_progress
+            .push(build_delete_progress(
+                &batch,
+                RemoteLogDeleteState::Refreshing,
+                Some("Deletion batch finished; refreshing the catalog once".into()),
+            ));
+        self.remote_log_delete = Some(batch);
+
+        match self.begin_catalog_refresh() {
+            Ok(frames) => output.pending_tx.extend(frames),
+            Err(error) => self.finish_delete_batch(output, Some(error)),
+        }
+    }
+
+    fn finish_delete_batch(&mut self, output: &mut ProtocolOutput, forced_error: Option<String>) {
+        let Some(batch) = self.remote_log_delete.take() else {
+            return;
+        };
+
+        let (state, message, level) = if let Some(error) = forced_error {
+            (
+                RemoteLogDeleteState::Error,
+                format!("Deletion finished but catalog refresh failed: {}", error),
+                LogLevel::Error,
+            )
+        } else if batch.failures.is_empty() {
+            (
+                RemoteLogDeleteState::Complete,
+                format!("Deleted {} selected log(s)", batch.deleted_log_ids.len()),
+                LogLevel::Info,
+            )
+        } else if batch.deleted_log_ids.is_empty() {
+            (
+                RemoteLogDeleteState::Error,
+                format!(
+                    "Failed to delete all {} selected log(s)",
+                    batch.failures.len()
+                ),
+                LogLevel::Error,
+            )
+        } else {
+            (
+                RemoteLogDeleteState::Partial,
+                format!(
+                    "Deleted {} log(s); {} failed",
+                    batch.deleted_log_ids.len(),
+                    batch.failures.len()
+                ),
+                LogLevel::Warn,
+            )
+        };
+
+        output
+            .remote_log_delete_progress
+            .push(build_delete_progress(&batch, state, Some(message.clone())));
+        output.logs.push(SessionLogEntry {
+            session_id: String::new(),
+            peer_id: None,
+            peer_addr: None,
+            timestamp_ms: now_millis(),
+            level,
+            message,
+        });
     }
 
     fn handle_param_refresh(&mut self) -> Result<Vec<Vec<u8>>, String> {
@@ -431,6 +670,77 @@ impl MavlinkAdapter {
             self.catalog_listing = false;
             self.pending_catalog_emit = true;
         }
+    }
+
+    fn handle_ftp_response(
+        &mut self,
+        msg: &mavlink::dialects::ardupilotmega::FILE_TRANSFER_PROTOCOL_DATA,
+        header: &MavHeader,
+        output: &mut ProtocolOutput,
+    ) -> bool {
+        let Some(mut batch) = self.remote_log_delete.take() else {
+            return false;
+        };
+        if batch.awaiting_catalog_refresh {
+            self.remote_log_delete = Some(batch);
+            return false;
+        }
+        let Some(current) = batch.current.as_ref() else {
+            self.remote_log_delete = Some(batch);
+            return false;
+        };
+
+        let payload = &msg.payload;
+        let response_sequence = u16::from_le_bytes([payload[0], payload[1]]);
+        let opcode = payload[3];
+        let size = payload[4] as usize;
+        let request_opcode = payload[5];
+        let expected_system = self.target_system.unwrap_or(header.system_id);
+        let expected_component = self.target_component();
+        let source_matches = header.system_id == expected_system
+            && (expected_component == 0 || header.component_id == expected_component);
+        let response_matches = source_matches
+            && request_opcode == FTP_OPCODE_REMOVE_FILE
+            && response_sequence == current.sequence.wrapping_add(1)
+            && matches!(opcode, FTP_OPCODE_ACK | FTP_OPCODE_NAK);
+        if !response_matches {
+            self.remote_log_delete = Some(batch);
+            return false;
+        }
+
+        let current = batch.current.take().expect("delete request checked above");
+        let failure = match opcode {
+            FTP_OPCODE_ACK if size == 0 => None,
+            FTP_OPCODE_ACK => Some(RemoteLogDeleteFailure {
+                log_id: current.log_id,
+                error_code: None,
+                message: format!("Malformed FTP ACK: expected size 0, received {}", size),
+            }),
+            FTP_OPCODE_NAK if size >= 1 => {
+                let error_code = payload[FTP_HEADER_LEN];
+                let errno = (size >= 2).then_some(payload[FTP_HEADER_LEN + 1]);
+                Some(RemoteLogDeleteFailure {
+                    log_id: current.log_id,
+                    error_code: Some(error_code),
+                    message: ftp_error_message(error_code, errno),
+                })
+            }
+            FTP_OPCODE_NAK => Some(RemoteLogDeleteFailure {
+                log_id: current.log_id,
+                error_code: None,
+                message: "Malformed FTP NAK: missing error code".into(),
+            }),
+            _ => unreachable!(),
+        };
+
+        batch.completed_count += 1;
+        if let Some(failure) = failure {
+            batch.failures.push(failure);
+        } else {
+            batch.deleted_log_ids.push(current.log_id);
+        }
+        self.continue_delete_batch(batch, output);
+        true
     }
 
     fn handle_param_value(
@@ -624,8 +934,65 @@ impl MavlinkAdapter {
 
     // -- Idle-time processing ------------------------------------------------
 
+    fn process_delete_timeout(&mut self, output: &mut ProtocolOutput) {
+        let Some(mut batch) = self.remote_log_delete.take() else {
+            return;
+        };
+        if batch.awaiting_catalog_refresh {
+            self.remote_log_delete = Some(batch);
+            return;
+        }
+        let Some(current) = batch.current.as_mut() else {
+            self.remote_log_delete = Some(batch);
+            return;
+        };
+        if now_millis().saturating_sub(current.sent_at_ms) < FTP_DELETE_RESPONSE_TIMEOUT_MS {
+            self.remote_log_delete = Some(batch);
+            return;
+        }
+
+        if current.retry_count < FTP_DELETE_MAX_RETRIES {
+            current.retry_count += 1;
+            current.sent_at_ms = now_millis();
+            let retry_frame = current.frame.clone();
+            let retry_log_id = current.log_id;
+            let retry_count = current.retry_count;
+            output.pending_tx.push(retry_frame);
+            output
+                .remote_log_delete_progress
+                .push(build_delete_progress(
+                    &batch,
+                    RemoteLogDeleteState::Deleting,
+                    Some(format!(
+                        "Retrying log {} ({}/{})",
+                        retry_log_id, retry_count, FTP_DELETE_MAX_RETRIES
+                    )),
+                ));
+            self.remote_log_delete = Some(batch);
+            return;
+        }
+
+        let current = batch.current.take().expect("delete request checked above");
+        batch.completed_count += 1;
+        batch.failures.push(RemoteLogDeleteFailure {
+            log_id: current.log_id,
+            error_code: None,
+            message: format!(
+                "FTP RemoveFile timed out after {} retries",
+                FTP_DELETE_MAX_RETRIES
+            ),
+        });
+        self.continue_delete_batch(batch, output);
+    }
+
     fn process_idle(&mut self) -> ProtocolOutput {
         let mut output = ProtocolOutput::new();
+
+        if let Some(progress) = self.pending_remote_log_delete_progress.take() {
+            output.remote_log_delete_progress.push(progress);
+        }
+
+        self.process_delete_timeout(&mut output);
 
         // Catalog completion timeout.
         if self.catalog_listing && self.catalog_has_entries && self.catalog_last_entry_ms > 0 {
@@ -655,6 +1022,13 @@ impl MavlinkAdapter {
                     RemoteLogDownloadState::Error,
                     Some("Catalog refresh timed out".into()),
                 ));
+                if self
+                    .remote_log_delete
+                    .as_ref()
+                    .is_some_and(|batch| batch.awaiting_catalog_refresh)
+                {
+                    self.finish_delete_batch(&mut output, Some("Catalog refresh timed out".into()));
+                }
             }
         }
 
@@ -681,6 +1055,13 @@ impl MavlinkAdapter {
             output.remote_log_catalog = entries;
             self.pending_download_progress =
                 Some(self.build_catalog_progress(RemoteLogDownloadState::Idle, None));
+            if self
+                .remote_log_delete
+                .as_ref()
+                .is_some_and(|batch| batch.awaiting_catalog_refresh)
+            {
+                self.finish_delete_batch(&mut output, None);
+            }
         }
 
         if self.download_active {
@@ -1327,6 +1708,7 @@ impl ProtocolAdapter for MavlinkAdapter {
                 let header = frame.header();
                 let msg_name = frame.msg.message_name().to_string();
                 let msg_key = format!("{}/{}/{}", msg_name, header.system_id, header.component_id);
+                let mut suppress_decoded = false;
 
                 // -- Remote-log message handling -------------------------
                 match &frame.msg {
@@ -1344,6 +1726,9 @@ impl ProtocolAdapter for MavlinkAdapter {
                     MavMessage::LOG_DATA(data) => {
                         self.handle_log_data(data);
                     }
+                    MavMessage::FILE_TRANSFER_PROTOCOL(data) => {
+                        suppress_decoded = self.handle_ftp_response(data, &header, &mut output);
+                    }
                     MavMessage::PARAM_VALUE(data) => {
                         self.handle_param_value(data, &header, ts, &mut output);
                     }
@@ -1352,7 +1737,7 @@ impl ProtocolAdapter for MavlinkAdapter {
 
                 let is_download_payload =
                     matches!(&frame.msg, MavMessage::LOG_DATA(_)) && self.download_active;
-                if is_download_payload {
+                if is_download_payload || suppress_decoded {
                     self.rx_buf.drain(..consumed);
                     continue;
                 }
@@ -1460,6 +1845,7 @@ impl ProtocolAdapter for MavlinkAdapter {
                 self.handle_download(log_id as u32)
             }
             "mavlink.logs.cancel" => self.handle_cancel(),
+            "mavlink.logs.delete" => self.handle_delete_logs(request.payload.as_ref()),
             "mavlink.params.refresh" => self.handle_param_refresh(),
             "mavlink.params.set" => self.handle_param_set(request.payload.as_ref()),
             _ => Err(format!("Unknown MAVLink command: {}", request.command_id)),
@@ -1654,6 +2040,40 @@ fn build_autopilot_version_request(target_system: u8, target_component: u8) -> V
     serialize_message(&msg)
 }
 
+fn build_ftp_remove_file(
+    target_system: u8,
+    target_component: u8,
+    sequence: u16,
+    log_id: u32,
+) -> Result<Vec<u8>, String> {
+    let path = format!("LOGS/LOG{:05}.hlog", log_id);
+    let path_bytes = path.as_bytes();
+    if path_bytes.len() > 251 - FTP_HEADER_LEN {
+        return Err("FTP RemoveFile path is too long".into());
+    }
+
+    let mut payload = [0_u8; 251];
+    payload[0..2].copy_from_slice(&sequence.to_le_bytes());
+    payload[2] = 0; // session
+    payload[3] = FTP_OPCODE_REMOVE_FILE;
+    payload[4] = path_bytes.len() as u8;
+    payload[5] = 0; // req_opcode
+    payload[6] = 0; // burst_complete
+    payload[7] = 0; // padding
+    payload[8..12].copy_from_slice(&0_u32.to_le_bytes());
+    payload[FTP_HEADER_LEN..FTP_HEADER_LEN + path_bytes.len()].copy_from_slice(path_bytes);
+
+    let msg = MavMessage::FILE_TRANSFER_PROTOCOL(
+        mavlink::dialects::ardupilotmega::FILE_TRANSFER_PROTOCOL_DATA {
+            target_network: 0,
+            target_system,
+            target_component,
+            payload,
+        },
+    );
+    Ok(serialize_message(&msg))
+}
+
 /// Serialize any MAVLink message to V2 wire format.
 fn serialize_message(msg: &MavMessage) -> Vec<u8> {
     let mut raw = MAVLinkV2MessageRaw::new();
@@ -1666,6 +2086,49 @@ fn serialize_message(msg: &MavMessage) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn build_delete_progress(
+    batch: &RemoteLogDeleteBatch,
+    state: RemoteLogDeleteState,
+    message: Option<String>,
+) -> RemoteLogDeleteProgress {
+    RemoteLogDeleteProgress {
+        session_id: String::new(),
+        peer_id: None,
+        peer_addr: None,
+        state,
+        total_count: batch.log_ids.len() as u32,
+        completed_count: batch.completed_count,
+        current_log_id: batch.current.as_ref().map(|request| request.log_id),
+        deleted_log_ids: batch.deleted_log_ids.clone(),
+        failures: batch.failures.clone(),
+        message,
+    }
+}
+
+fn ftp_error_message(error_code: u8, errno: Option<u8>) -> String {
+    let description = match error_code {
+        0 => "No error",
+        1 => "Operation failed",
+        2 => "Operation failed with errno",
+        3 => "Invalid data size",
+        4 => "Invalid session",
+        5 => "No sessions available",
+        6 => "End of file",
+        7 => "Unknown command",
+        8 => "File already exists",
+        9 => "File is protected",
+        10 => "File not found",
+        _ => "Unknown FTP error",
+    };
+    match errno {
+        Some(errno) => format!(
+            "{} (FTP error {}, errno {})",
+            description, error_code, errno
+        ),
+        None => format!("{} (FTP error {})", description, error_code),
+    }
+}
 
 fn decode_flight_sw_version(encoded: u32) -> (u8, u8, u8, u8) {
     (
@@ -1686,6 +2149,39 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn insert_catalog_entry(adapter: &mut MavlinkAdapter, log_id: u32, total: u32) {
+        adapter.catalog_entries.insert(
+            log_id,
+            CollectedLogEntry {
+                log_id,
+                size_bytes: 1024,
+                num_logs: total,
+                last_log_num: log_id,
+            },
+        );
+    }
+
+    fn ftp_response(
+        request_sequence: u16,
+        opcode: u8,
+        error: Option<u8>,
+    ) -> mavlink::dialects::ardupilotmega::FILE_TRANSFER_PROTOCOL_DATA {
+        let mut payload = [0_u8; 251];
+        payload[0..2].copy_from_slice(&request_sequence.wrapping_add(1).to_le_bytes());
+        payload[3] = opcode;
+        payload[4] = u8::from(error.is_some());
+        payload[5] = FTP_OPCODE_REMOVE_FILE;
+        if let Some(error) = error {
+            payload[FTP_HEADER_LEN] = error;
+        }
+        mavlink::dialects::ardupilotmega::FILE_TRANSFER_PROTOCOL_DATA {
+            target_network: 0,
+            target_system: 255,
+            target_component: 0,
+            payload,
+        }
+    }
 
     fn make_temp_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("uav-gcs-{}-{}", label, now_millis()));
@@ -1715,6 +2211,169 @@ mod tests {
             output.remote_log_progress[0].state,
             RemoteLogDownloadState::Idle
         ));
+    }
+
+    #[test]
+    fn ftp_remove_file_frame_matches_flight_controller_contract() {
+        let bytes = build_ftp_remove_file(1, 2, 0x1234, 42).unwrap();
+        let (frame, consumed) = extract_frame(&bytes);
+        assert_eq!(consumed, bytes.len());
+        let frame = frame.expect("valid MAVLink FTP frame");
+        let MavMessage::FILE_TRANSFER_PROTOCOL(message) = frame.msg else {
+            panic!("expected FILE_TRANSFER_PROTOCOL");
+        };
+
+        assert_eq!(message.target_system, 1);
+        assert_eq!(message.target_component, 2);
+        assert_eq!(
+            u16::from_le_bytes([message.payload[0], message.payload[1]]),
+            0x1234
+        );
+        assert_eq!(message.payload[2], 0);
+        assert_eq!(message.payload[3], FTP_OPCODE_REMOVE_FILE);
+        assert_eq!(message.payload[5], 0);
+        assert_eq!(&message.payload[8..12], &[0, 0, 0, 0]);
+        let path_len = message.payload[4] as usize;
+        assert_eq!(
+            &message.payload[FTP_HEADER_LEN..FTP_HEADER_LEN + path_len],
+            b"LOGS/LOG00042.hlog"
+        );
+    }
+
+    #[test]
+    fn delete_batch_is_serial_and_refreshes_catalog_once_at_the_end() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        adapter.target_component = Some(2);
+        insert_catalog_entry(&mut adapter, 7, 2);
+        insert_catalog_entry(&mut adapter, 8, 2);
+
+        let initial_frames = adapter
+            .handle_delete_logs(Some(&serde_json::json!({ "logIds": [7, 8] })))
+            .unwrap();
+        assert_eq!(initial_frames.len(), 1);
+        let first_sequence = adapter
+            .remote_log_delete
+            .as_ref()
+            .and_then(|batch| batch.current.as_ref())
+            .unwrap()
+            .sequence;
+
+        let mut first_output = ProtocolOutput::new();
+        assert!(adapter.handle_ftp_response(
+            &ftp_response(first_sequence, FTP_OPCODE_ACK, None),
+            &MavHeader {
+                system_id: 1,
+                component_id: 2,
+                sequence: 0,
+            },
+            &mut first_output,
+        ));
+        assert_eq!(first_output.pending_tx.len(), 1);
+        assert!(!adapter.catalog_listing);
+        let second_sequence = adapter
+            .remote_log_delete
+            .as_ref()
+            .and_then(|batch| batch.current.as_ref())
+            .unwrap()
+            .sequence;
+
+        let mut second_output = ProtocolOutput::new();
+        assert!(adapter.handle_ftp_response(
+            &ftp_response(second_sequence, FTP_OPCODE_ACK, None),
+            &MavHeader {
+                system_id: 1,
+                component_id: 2,
+                sequence: 0,
+            },
+            &mut second_output,
+        ));
+        assert_eq!(second_output.pending_tx.len(), 1);
+        assert!(adapter.catalog_listing);
+        let (refresh_frame, _) = extract_frame(&second_output.pending_tx[0]);
+        assert!(matches!(
+            refresh_frame.map(|frame| frame.msg),
+            Some(MavMessage::LOG_REQUEST_LIST(_))
+        ));
+
+        adapter.handle_log_entry(&mavlink::dialects::ardupilotmega::LOG_ENTRY_DATA {
+            id: 0,
+            num_logs: 0,
+            last_log_num: 0,
+            time_utc: 0,
+            size: 0,
+        });
+        let completed = adapter.process_idle();
+        assert!(completed.remote_log_catalog_changed);
+        assert!(completed.remote_log_catalog.is_empty());
+        assert!(completed.remote_log_delete_progress.iter().any(|progress| {
+            matches!(progress.state, RemoteLogDeleteState::Complete)
+                && progress.deleted_log_ids == vec![7, 8]
+        }));
+        assert!(adapter.remote_log_delete.is_none());
+    }
+
+    #[test]
+    fn delete_nak_is_recorded_without_aborting_batch_cleanup() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        adapter.target_component = Some(2);
+        insert_catalog_entry(&mut adapter, 9, 1);
+        adapter
+            .handle_delete_logs(Some(&serde_json::json!({ "logIds": [9] })))
+            .unwrap();
+        let sequence = adapter
+            .remote_log_delete
+            .as_ref()
+            .unwrap()
+            .current
+            .as_ref()
+            .unwrap()
+            .sequence;
+
+        let mut output = ProtocolOutput::new();
+        adapter.handle_ftp_response(
+            &ftp_response(sequence, FTP_OPCODE_NAK, Some(10)),
+            &MavHeader {
+                system_id: 1,
+                component_id: 2,
+                sequence: 0,
+            },
+            &mut output,
+        );
+
+        let batch = adapter.remote_log_delete.as_ref().unwrap();
+        assert!(batch.awaiting_catalog_refresh);
+        assert_eq!(batch.failures.len(), 1);
+        assert_eq!(batch.failures[0].error_code, Some(10));
+        assert_eq!(output.pending_tx.len(), 1);
+    }
+
+    #[test]
+    fn delete_timeout_retry_reuses_identical_frame_and_sequence() {
+        let mut adapter = MavlinkAdapter::new();
+        adapter.target_system = Some(1);
+        insert_catalog_entry(&mut adapter, 11, 1);
+        let initial = adapter
+            .handle_delete_logs(Some(&serde_json::json!({ "logIds": [11] })))
+            .unwrap()
+            .remove(0);
+        let batch = adapter.remote_log_delete.as_mut().unwrap();
+        batch.current.as_mut().unwrap().sent_at_ms =
+            now_millis().saturating_sub(FTP_DELETE_RESPONSE_TIMEOUT_MS + 1);
+        let sequence = batch.current.as_ref().unwrap().sequence;
+
+        let retry = adapter.process_idle();
+        assert_eq!(retry.pending_tx, vec![initial]);
+        let current = adapter
+            .remote_log_delete
+            .as_ref()
+            .unwrap()
+            .current
+            .as_ref()
+            .unwrap();
+        assert_eq!(current.sequence, sequence);
+        assert_eq!(current.retry_count, 1);
     }
 
     #[test]

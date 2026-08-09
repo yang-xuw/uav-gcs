@@ -350,6 +350,8 @@ pub enum LogLevel {
 #[serde(rename_all = "camelCase")]
 pub struct ProtocolCommandRequest {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
     pub command_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payload: Option<serde_json::Value>,
@@ -433,6 +435,44 @@ pub struct RemoteLogDownloadProgress {
     pub local_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLogDeleteFailure {
+    pub log_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<u8>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLogDeleteProgress {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
+    pub state: RemoteLogDeleteState,
+    pub total_count: u32,
+    pub completed_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_log_id: Option<u32>,
+    pub deleted_log_ids: Vec<u32>,
+    pub failures: Vec<RemoteLogDeleteFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteLogDeleteState {
+    Deleting,
+    Refreshing,
+    Complete,
+    Partial,
+    Error,
 }
 
 #[derive(Debug, Clone, Serialize)]

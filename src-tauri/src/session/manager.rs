@@ -12,10 +12,10 @@ use crate::protocol::{ProtocolAdapter, ProtocolOutput};
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedMessage, LogLevel, MavlinkAutopilotVersionEvent,
     MavlinkParameterValueEvent, ParserConfig, ParserDescriptor, ProtocolCommandRequest,
-    RawDirection, RawFrameEvent, RemoteLogDownloadProgress, RemoteLogEntry, RepeatSendStatus,
-    SessionConfig, SessionLogEntry, SessionPeerInfo, SessionPeerSnapshotEvent,
-    SessionPlotQueryRequest, SessionPlotQueryResponse, SessionRepeatSendEvent, SessionStatus,
-    SessionStatusEvent, TransportConfig,
+    RawDirection, RawFrameEvent, RemoteLogDeleteProgress, RemoteLogDownloadProgress,
+    RemoteLogEntry, RepeatSendStatus, SessionConfig, SessionLogEntry, SessionPeerInfo,
+    SessionPeerSnapshotEvent, SessionPlotQueryRequest, SessionPlotQueryResponse,
+    SessionRepeatSendEvent, SessionStatus, SessionStatusEvent, TransportConfig,
 };
 use crate::transport::{TransportPeer, TransportReadEvent, TransportWriteTarget};
 
@@ -1064,10 +1064,26 @@ impl SessionWorker {
     ) -> Result<(), String> {
         let peers = self.transport.peers();
         if peers.is_empty() {
+            if let Some(peer_id) = request.peer_id.as_deref() {
+                return Err(format!("Peer {} is not connected", peer_id));
+            }
             return self.handle_tx_protocol_command_for_default(request);
         }
 
-        for peer in peers {
+        let selected_peers = if let Some(peer_id) = request.peer_id.as_deref() {
+            let matching = peers
+                .into_iter()
+                .filter(|peer| peer.id == peer_id)
+                .collect::<Vec<_>>();
+            if matching.is_empty() {
+                return Err(format!("Peer {} is not connected", peer_id));
+            }
+            matching
+        } else {
+            peers
+        };
+
+        for peer in selected_peers {
             if !self.peer_parsers.contains_key(&peer.id) {
                 let parser = self.create_peer_parser(&peer.id)?;
                 self.peer_parsers.insert(peer.id.clone(), parser);
@@ -1482,6 +1498,22 @@ impl SessionWorker {
             );
         }
 
+        if !output.remote_log_delete_progress.is_empty() {
+            let _ = self.app_handle.emit(
+                "session-remote-log-delete-progress",
+                output
+                    .remote_log_delete_progress
+                    .iter()
+                    .map(|p| RemoteLogDeleteProgress {
+                        session_id: sid.clone(),
+                        peer_id: peer.map(|peer| peer.id.clone()),
+                        peer_addr: peer.map(|peer| peer.addr.clone()),
+                        ..p.clone()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+
         // Send any pending TX frames (retry requests, LOG_REQUEST_END, etc.).
         let mut emitted_pending_tx = false;
         for frame in &output.pending_tx {
@@ -1627,6 +1659,22 @@ fn emit_output_for(session_id: &str, app_handle: &AppHandle, output: ProtocolOut
                 .remote_log_progress
                 .iter()
                 .map(|p| RemoteLogDownloadProgress {
+                    session_id: sid.to_string(),
+                    peer_id: None,
+                    peer_addr: None,
+                    ..p.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    if !output.remote_log_delete_progress.is_empty() {
+        let _ = app_handle.emit(
+            "session-remote-log-delete-progress",
+            output
+                .remote_log_delete_progress
+                .iter()
+                .map(|p| RemoteLogDeleteProgress {
                     session_id: sid.to_string(),
                     peer_id: None,
                     peer_addr: None,

@@ -175,6 +175,7 @@ export interface SessionLogEntry {
 
 export interface ProtocolCommandRequest {
   sessionId: string;
+  peerId?: string;
   commandId: string;
   payload?: Record<string, unknown>;
 }
@@ -247,6 +248,25 @@ export interface RemoteLogDownloadProgress {
   receivedSizeBytes: number;
   missingRanges: Array<{ start: number; end: number }>;
   localPath?: string;
+  message?: string;
+}
+
+export interface RemoteLogDeleteFailure {
+  logId: number;
+  errorCode?: number;
+  message: string;
+}
+
+export interface RemoteLogDeleteProgress {
+  sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
+  state: 'deleting' | 'refreshing' | 'complete' | 'partial' | 'error';
+  totalCount: number;
+  completedCount: number;
+  currentLogId?: number;
+  deletedLogIds: number[];
+  failures: RemoteLogDeleteFailure[];
   message?: string;
 }
 
@@ -519,24 +539,53 @@ export function onSessionRemoteLogDownloadProgress(
   );
 }
 
+export function onSessionRemoteLogDeleteProgress(
+  callback: (events: RemoteLogDeleteProgress[]) => void,
+): Promise<() => void> {
+  return listen<RemoteLogDeleteProgress[]>('session-remote-log-delete-progress', (e) =>
+    callback(e.payload),
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Remote log convenience wrappers
 // ---------------------------------------------------------------------------
 
-export function refreshMavlinkRemoteLogs(sessionId: string): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, commandId: 'mavlink.logs.refresh' });
+export function refreshMavlinkRemoteLogs(sessionId: string, peerId?: string): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.logs.refresh' });
 }
 
-export function downloadMavlinkRemoteLog(sessionId: string, logId: number): Promise<void> {
+export function downloadMavlinkRemoteLog(
+  sessionId: string,
+  logId: number,
+  peerId?: string,
+): Promise<void> {
   return sendSessionProtocolCommand({
     sessionId,
+    peerId,
     commandId: 'mavlink.logs.download',
     payload: { logId },
   });
 }
 
-export function cancelMavlinkRemoteLogDownload(sessionId: string): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, commandId: 'mavlink.logs.cancel' });
+export function cancelMavlinkRemoteLogDownload(
+  sessionId: string,
+  peerId?: string,
+): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.logs.cancel' });
+}
+
+export function deleteMavlinkRemoteLogs(
+  sessionId: string,
+  logIds: number[],
+  peerId?: string,
+): Promise<void> {
+  return sendSessionProtocolCommand({
+    sessionId,
+    peerId,
+    commandId: 'mavlink.logs.delete',
+    payload: { logIds },
+  });
 }
 
 export function refreshMavlinkParams(sessionId: string): Promise<void> {

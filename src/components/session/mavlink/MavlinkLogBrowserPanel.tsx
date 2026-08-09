@@ -1,18 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Trash2 } from 'lucide-react';
 import {
   EMPTY_REMOTE_LOG_CATALOG,
   filterRemoteLogCatalogByPeer,
+  filterRemoteLogDeleteByPeer,
   filterRemoteLogDownloadByPeer,
   useSessionStore,
 } from '../../../store/useSessionStore';
 import {
-  refreshMavlinkRemoteLogs,
-  downloadMavlinkRemoteLog,
   cancelMavlinkRemoteLogDownload,
+  deleteMavlinkRemoteLogs,
+  downloadMavlinkRemoteLog,
+  refreshMavlinkRemoteLogs,
+  type RemoteLogDeleteProgress,
   type RemoteLogEntry,
   type RemoteLogDownloadProgress,
 } from '../../../services/SessionBridge';
 import { openDocumentPath } from '../../../services/openDocument';
+import { requestConfirmation } from '../../../store/useConfirmDialogStore';
 import { showToast } from '../../../store/useToastStore';
 
 interface Props {
@@ -51,6 +56,9 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const unfilteredDownloadProgress = useSessionStore(
     (s) => s.remoteLogDownloadBySession[sessionId] ?? null,
   );
+  const unfilteredDeleteProgress = useSessionStore(
+    (s) => s.remoteLogDeleteBySession[sessionId] ?? null,
+  );
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
   const catalog = useMemo(
@@ -61,42 +69,70 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     () => filterRemoteLogDownloadByPeer(unfilteredDownloadProgress, selectedPeerId),
     [unfilteredDownloadProgress, selectedPeerId],
   );
+  const deleteProgress = useMemo(
+    () => filterRemoteLogDeleteByPeer(unfilteredDeleteProgress, selectedPeerId),
+    [unfilteredDeleteProgress, selectedPeerId],
+  );
+  const selectionTargetKey = selectedPeerId ?? '__default__';
+  const [selection, setSelection] = useState<{
+    targetKey: string;
+    logIds: Set<number>;
+    anchorLogId?: number;
+  }>(() => ({
+    targetKey: selectionTargetKey,
+    logIds: new Set(),
+  }));
+  const selectedLogIds = selection.targetKey === selectionTargetKey
+    ? selection.logIds
+    : new Set<number>();
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
 
   const isLive = status === 'connected';
   const isListing = downloadProgress?.state === 'listing';
   const hasActiveDownload =
     downloadProgress?.state === 'downloading' ||
     downloadProgress?.state === 'retrying';
-  const canStartDownload = isLive && !isListing && !hasActiveDownload;
+  const hasActiveDelete =
+    deleteProgress?.state === 'deleting' || deleteProgress?.state === 'refreshing';
+  const canStartDownload = isLive && !isListing && !hasActiveDownload && !hasActiveDelete;
+  const selectedVisibleCount = catalog.filter((entry) => selectedLogIds.has(entry.logId)).length;
+  const allSelected = catalog.length > 0 && selectedVisibleCount === catalog.length;
+  const canDelete =
+    isLive &&
+    selectedVisibleCount > 0 &&
+    !isListing &&
+    !hasActiveDownload &&
+    !hasActiveDelete &&
+    !deleteSubmitting;
 
-  const autoRefreshRequestedRef = useRef(false);
+  const autoRefreshTargetRef = useRef<string | null>(null);
 
   const handleRefresh = useCallback(async () => {
     setSessionWorkspaceError(sessionId, null);
     try {
-      await refreshMavlinkRemoteLogs(sessionId);
+      await refreshMavlinkRemoteLogs(sessionId, selectedPeerId ?? undefined);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setSessionWorkspaceError(sessionId, `Catalog refresh failed: ${msg}`);
     }
-  }, [sessionId, setSessionWorkspaceError]);
+  }, [selectedPeerId, sessionId, setSessionWorkspaceError]);
 
   useEffect(() => {
     if (!isLive) {
-      autoRefreshRequestedRef.current = false;
+      autoRefreshTargetRef.current = null;
       return;
     }
-    if (autoRefreshRequestedRef.current) return;
-
-    autoRefreshRequestedRef.current = true;
-    if (isListing || hasActiveDownload) return;
+    const targetKey = selectedPeerId ?? '__default__';
+    if (autoRefreshTargetRef.current === targetKey) return;
+    if (isListing || hasActiveDownload || hasActiveDelete) return;
+    autoRefreshTargetRef.current = targetKey;
     void handleRefresh();
-  }, [handleRefresh, hasActiveDownload, isListing, isLive]);
+  }, [handleRefresh, hasActiveDelete, hasActiveDownload, isListing, isLive, selectedPeerId]);
 
   const handleDownload = async (logId: number) => {
     setSessionWorkspaceError(sessionId, null);
     try {
-      await downloadMavlinkRemoteLog(sessionId, logId);
+      await downloadMavlinkRemoteLog(sessionId, logId, selectedPeerId ?? undefined);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setSessionWorkspaceError(sessionId, `Download failed: ${msg}`);
@@ -106,10 +142,70 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const handleCancel = async () => {
     setSessionWorkspaceError(sessionId, null);
     try {
-      await cancelMavlinkRemoteLogDownload(sessionId);
+      await cancelMavlinkRemoteLogDownload(sessionId, selectedPeerId ?? undefined);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setSessionWorkspaceError(sessionId, `Cancel failed: ${msg}`);
+    }
+  };
+
+  const toggleSelection = (logId: number, checked: boolean, shiftKey: boolean) => {
+    setSelection((current) => {
+      const isSameTarget = current.targetKey === selectionTargetKey;
+      const next = new Set(isSameTarget ? current.logIds : []);
+      const anchorLogId = isSameTarget ? current.anchorLogId : undefined;
+
+      if (shiftKey && anchorLogId != null) {
+        const anchorIndex = catalog.findIndex((entry) => entry.logId === anchorLogId);
+        const clickedIndex = catalog.findIndex((entry) => entry.logId === logId);
+        if (anchorIndex >= 0 && clickedIndex >= 0) {
+          const start = Math.min(anchorIndex, clickedIndex);
+          const end = Math.max(anchorIndex, clickedIndex);
+          for (const entry of catalog.slice(start, end + 1)) {
+            if (checked) next.add(entry.logId);
+            else next.delete(entry.logId);
+          }
+          return { targetKey: selectionTargetKey, logIds: next, anchorLogId };
+        }
+      }
+
+      if (checked) next.add(logId);
+      else next.delete(logId);
+      return { targetKey: selectionTargetKey, logIds: next, anchorLogId: logId };
+    });
+  };
+
+  const toggleAll = () => {
+    setSelection({
+      targetKey: selectionTargetKey,
+      logIds: allSelected ? new Set() : new Set(catalog.map((entry) => entry.logId)),
+      anchorLogId: undefined,
+    });
+  };
+
+  const handleDeleteSelected = async () => {
+    const logIds = catalog
+      .filter((entry) => selectedLogIds.has(entry.logId))
+      .map((entry) => entry.logId);
+    if (logIds.length === 0 || !canDelete) return;
+
+    const confirmed = await requestConfirmation({
+      title: `Delete ${logIds.length} SD log${logIds.length === 1 ? '' : 's'}?`,
+      message: 'This permanently removes the selected logs from the flight controller SD card.',
+      confirmLabel: 'Delete Logs',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    setSessionWorkspaceError(sessionId, null);
+    setDeleteSubmitting(true);
+    try {
+      await deleteMavlinkRemoteLogs(sessionId, logIds, selectedPeerId ?? undefined);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setSessionWorkspaceError(sessionId, `Delete failed: ${message}`);
+    } finally {
+      setDeleteSubmitting(false);
     }
   };
 
@@ -143,6 +239,15 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
           SD LOG BROWSER
         </h3>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => void handleDeleteSelected()}
+            disabled={!canDelete}
+            title={selectedVisibleCount > 0 ? 'Delete selected logs' : 'Select logs to delete'}
+            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] bg-red-900/40 border border-red-700 rounded text-red-300 hover:bg-red-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            <Trash2 size={11} />
+            {deleteSubmitting ? 'Starting...' : `Delete${selectedVisibleCount ? ` (${selectedVisibleCount})` : ''}`}
+          </button>
           {hasActiveDownload && (
             <button
               onClick={handleCancel}
@@ -153,7 +258,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
           )}
           <button
             onClick={handleRefresh}
-            disabled={!isLive || isListing || hasActiveDownload}
+            disabled={!isLive || isListing || hasActiveDownload || hasActiveDelete}
             title={
               !isLive
                 ? 'Session not connected'
@@ -161,6 +266,8 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
                   ? 'Listing in progress...'
                   : hasActiveDownload
                     ? 'Download in progress...'
+                    : hasActiveDelete
+                      ? 'Deletion in progress...'
                     : 'Refresh catalog'
             }
             className="px-2 py-0.5 text-[10px] bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
@@ -189,6 +296,10 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
         <DownloadProgressBar progress={downloadProgress} onOpen={handleOpenDownloaded} canOpen={!!canOpen} />
       )}
 
+      {deleteProgress && (
+        <DeleteProgressBar progress={deleteProgress} />
+      )}
+
       {/* Empty catalog */}
       {isLive && !isListing && catalog.length === 0 && !hasActiveDownload && (
         <div className="text-[10px] text-slate-500 text-center py-4">
@@ -202,6 +313,16 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
           <table className="w-full text-[10px]">
             <thead>
               <tr className="text-slate-500 border-b border-slate-700">
+                <th className="w-7 py-1 pr-2 text-left">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all logs"
+                    checked={allSelected}
+                    onChange={toggleAll}
+                    disabled={hasActiveDelete}
+                    className="accent-red-500"
+                  />
+                </th>
                 <th className="text-left py-1 pr-2">ID</th>
                 <th className="text-left py-1 pr-2">File</th>
                 <th className="text-right py-1 pr-2">Size</th>
@@ -214,7 +335,10 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
                   key={entry.logId}
                   entry={entry}
                   downloadProgress={downloadProgress}
+                  selected={selectedLogIds.has(entry.logId)}
+                  selectionDisabled={hasActiveDelete}
                   canDownload={canStartDownload}
+                  onToggleSelection={toggleSelection}
                   onDownload={handleDownload}
                   onOpen={handleOpenDownloaded}
                 />
@@ -307,6 +431,53 @@ function DownloadProgressBar({
   );
 }
 
+function DeleteProgressBar({ progress }: { progress: RemoteLogDeleteProgress }) {
+  const pct = progress.totalCount > 0
+    ? Math.round((progress.completedCount / progress.totalCount) * 100)
+    : 0;
+  const isFailure = progress.state === 'partial' || progress.state === 'error';
+  const color = isFailure
+    ? 'text-red-400'
+    : progress.state === 'complete'
+      ? 'text-emerald-400'
+      : 'text-amber-400';
+
+  return (
+    <div className="mb-3 rounded border border-slate-700 bg-slate-900 p-2">
+      <div className="mb-1 flex items-center justify-between text-[10px]">
+        <span className={`font-medium uppercase ${color}`}>{progress.state}</span>
+        <span className="tabular-nums text-slate-400">
+          {progress.completedCount} / {progress.totalCount}
+        </span>
+      </div>
+      <div className="mb-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-700">
+        <div
+          className={`h-full rounded-full transition-all duration-300 ${
+            isFailure
+              ? 'bg-red-500'
+              : progress.state === 'complete'
+                ? 'bg-emerald-500'
+                : 'bg-amber-500'
+          }`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      {progress.message && (
+        <div className="text-[9px] text-slate-500">{progress.message}</div>
+      )}
+      {progress.failures.length > 0 && (
+        <div className="mt-1 max-h-16 overflow-auto text-[9px] text-red-400">
+          {progress.failures.map((failure) => (
+            <div key={failure.logId} title={failure.message}>
+              LOG{String(failure.logId).padStart(5, '0')}: {failure.message}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Log row
 // ---------------------------------------------------------------------------
@@ -314,13 +485,19 @@ function DownloadProgressBar({
 function LogRow({
   entry,
   downloadProgress,
+  selected,
+  selectionDisabled,
   canDownload,
+  onToggleSelection,
   onDownload,
   onOpen,
 }: {
   entry: RemoteLogEntry;
   downloadProgress: RemoteLogDownloadProgress | null;
+  selected: boolean;
+  selectionDisabled: boolean;
   canDownload: boolean;
+  onToggleSelection: (logId: number, checked: boolean, shiftKey: boolean) => void;
   onDownload: (logId: number) => void;
   onOpen: (logId: number, path: string) => void;
 }) {
@@ -340,6 +517,20 @@ function LogRow({
 
   return (
     <tr className="border-b border-slate-800/50 hover:bg-slate-750">
+      <td className="py-1 pr-2">
+        <input
+          type="checkbox"
+          aria-label={`Select log ${entry.logId}`}
+          checked={selected}
+          onChange={(event) => onToggleSelection(
+            entry.logId,
+            event.target.checked,
+            (event.nativeEvent as MouseEvent).shiftKey,
+          )}
+          disabled={selectionDisabled}
+          className="accent-red-500"
+        />
+      </td>
       <td className="py-1 pr-2 text-slate-400 tabular-nums">{entry.logId}</td>
       <td
         className="py-1 pr-2 text-slate-300 font-mono"

@@ -12,6 +12,7 @@ import {
   onSessionMavlinkParams,
   onSessionPeers,
   onSessionRemoteLogCatalog,
+  onSessionRemoteLogDeleteProgress,
   onSessionRemoteLogDownloadProgress,
   onSessionRepeatSend,
   listParsers,
@@ -20,6 +21,7 @@ import {
   type DecodedMessage,
   type MavlinkParameterValue,
   type RawFrameEvent,
+  type RemoteLogDeleteProgress,
   type RemoteLogDownloadProgress,
   type SessionLogEntry,
 } from './SessionBridge';
@@ -103,6 +105,9 @@ export function useSessionEvents() {
     const remoteLogProgressBatcher = createEventBatcher<RemoteLogDownloadProgress>(
       (events) => useSessionStore.getState().applyRemoteLogDownloadProgress(events),
     );
+    const remoteLogDeleteBatcher = createEventBatcher<RemoteLogDeleteProgress>(
+      (events) => useSessionStore.getState().applyRemoteLogDeleteProgress(events),
+    );
     const batchers = [
       rawFrameBatcher,
       decodedMessageBatcher,
@@ -111,6 +116,7 @@ export function useSessionEvents() {
       logBatcher,
       mavlinkParamBatcher,
       remoteLogProgressBatcher,
+      remoteLogDeleteBatcher,
     ];
 
     // Load parser list on startup.
@@ -185,6 +191,10 @@ export function useSessionEvents() {
 
     register(onSessionRemoteLogDownloadProgress((events) => {
       if (!disposed) remoteLogProgressBatcher.push(events);
+    }));
+
+    register(onSessionRemoteLogDeleteProgress((events) => {
+      if (!disposed) remoteLogDeleteBatcher.push(events);
     }));
 
     return () => {

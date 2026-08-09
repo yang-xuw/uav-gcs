@@ -8,6 +8,7 @@ import type {
   ParserCapabilities,
   ParserDescriptor,
   RawFrameEvent,
+  RemoteLogDeleteProgress,
   RemoteLogDownloadProgress,
   RemoteLogEntry,
   SessionRepeatSendEvent,
@@ -599,6 +600,7 @@ interface SessionState {
   // Remote log state (MAVLink SD-log catalog + download)
   remoteLogCatalogBySession: Record<string, RemoteLogEntry[]>;
   remoteLogDownloadBySession: Record<string, RemoteLogDownloadProgress | null>;
+  remoteLogDeleteBySession: Record<string, RemoteLogDeleteProgress | null>;
 
   // Errors are scoped to the resource that produced them. App-shell failures
   // are surfaced through the toast and diagnostics stores.
@@ -656,6 +658,7 @@ interface SessionState {
   // Remote log
   applyRemoteLogCatalog: (events: RemoteLogEntry[]) => void;
   applyRemoteLogDownloadProgress: (events: RemoteLogDownloadProgress[]) => void;
+  applyRemoteLogDeleteProgress: (events: RemoteLogDeleteProgress[]) => void;
   clearRemoteLogState: (sessionId: string) => void;
 }
 
@@ -836,6 +839,14 @@ export function filterRemoteLogDownloadByPeer(
   return matchesPeerFilter(progress.peerId, selectedPeerId) ? progress : null;
 }
 
+export function filterRemoteLogDeleteByPeer(
+  progress: RemoteLogDeleteProgress | null,
+  selectedPeerId: string | null | undefined,
+): RemoteLogDeleteProgress | null {
+  if (!progress || !selectedPeerId) return progress;
+  return matchesPeerFilter(progress.peerId, selectedPeerId) ? progress : null;
+}
+
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
@@ -867,6 +878,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   sessionStatusMessageById: {},
   remoteLogCatalogBySession: {},
   remoteLogDownloadBySession: {},
+  remoteLogDeleteBySession: {},
   workspaceErrorsBySession: {},
 
   // --- Parser descriptors ---
@@ -902,6 +914,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessionStatusMessageById: withoutKey(s.sessionStatusMessageById, sessionId),
         remoteLogCatalogBySession: withoutKey(s.remoteLogCatalogBySession, sessionId),
         remoteLogDownloadBySession: withoutKey(s.remoteLogDownloadBySession, sessionId),
+        remoteLogDeleteBySession: withoutKey(s.remoteLogDeleteBySession, sessionId),
         rawFramesBySession: withoutKey(s.rawFramesBySession, sessionId),
         decodedGroupsBySession: withoutKey(s.decodedGroupsBySession, sessionId),
         mavlinkAutopilotVersionsBySession: withoutKey(
@@ -1051,6 +1064,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextRemoteLogDownload = isNewLiveConnect
         ? { ...s.remoteLogDownloadBySession, [sid]: null as RemoteLogDownloadProgress | null }
         : s.remoteLogDownloadBySession;
+      const nextRemoteLogDelete = isNewLiveConnect
+        ? { ...s.remoteLogDeleteBySession, [sid]: null as RemoteLogDeleteProgress | null }
+        : s.remoteLogDeleteBySession;
 
       const clearSamples =
         event.status === 'connecting' || event.status === 'loading'
@@ -1163,6 +1179,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         plotUiBySession: nextPlotUiBySession,
         remoteLogCatalogBySession: nextRemoteLogCatalog,
         remoteLogDownloadBySession: nextRemoteLogDownload,
+        remoteLogDeleteBySession: nextRemoteLogDelete,
         workspaceErrorsBySession: nextWorkspaceErrors,
       };
     }),
@@ -1639,9 +1656,38 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     }),
 
+  applyRemoteLogDeleteProgress: (events) =>
+    set((s) => {
+      const nextDelete = { ...s.remoteLogDeleteBySession };
+      let nextCatalog = s.remoteLogCatalogBySession;
+      for (const event of events) {
+        nextDelete[event.sessionId] = event;
+        const isTerminal =
+          event.state === 'complete' || event.state === 'partial' || event.state === 'error';
+        if (isTerminal && event.deletedLogIds.length > 0) {
+          const deleted = new Set(event.deletedLogIds);
+          const catalog = nextCatalog[event.sessionId] ?? [];
+          const filtered = catalog.filter(
+            (entry) => !(entry.peerId === event.peerId && deleted.has(entry.logId)),
+          );
+          if (filtered.length !== catalog.length) {
+            if (nextCatalog === s.remoteLogCatalogBySession) {
+              nextCatalog = { ...s.remoteLogCatalogBySession };
+            }
+            nextCatalog[event.sessionId] = filtered;
+          }
+        }
+      }
+      return {
+        remoteLogCatalogBySession: nextCatalog,
+        remoteLogDeleteBySession: nextDelete,
+      };
+    }),
+
   clearRemoteLogState: (sessionId) =>
     set((s) => ({
       remoteLogCatalogBySession: { ...s.remoteLogCatalogBySession, [sessionId]: [] },
       remoteLogDownloadBySession: { ...s.remoteLogDownloadBySession, [sessionId]: null },
+      remoteLogDeleteBySession: { ...s.remoteLogDeleteBySession, [sessionId]: null },
     })),
 }));

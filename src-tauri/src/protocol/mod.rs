@@ -7,8 +7,9 @@ pub mod ulg;
 
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedMessage, MavlinkAutopilotVersionEvent,
-    MavlinkParameterValueEvent, ProtocolCommandRequest, RemoteLogDownloadProgress, RemoteLogEntry,
-    SessionLogEntry, SessionPlotQueryRequest, SessionPlotQueryResponse,
+    MavlinkParameterValueEvent, ProtocolCommandRequest, RemoteLogDeleteProgress,
+    RemoteLogDownloadProgress, RemoteLogEntry, SessionLogEntry, SessionPlotQueryRequest,
+    SessionPlotQueryResponse,
 };
 
 // ---------------------------------------------------------------------------
@@ -29,6 +30,7 @@ pub struct ProtocolOutput {
     /// Whether `remote_log_catalog` should be emitted even if it is empty.
     pub remote_log_catalog_changed: bool,
     pub remote_log_progress: Vec<RemoteLogDownloadProgress>,
+    pub remote_log_delete_progress: Vec<RemoteLogDeleteProgress>,
     /// Byte frames to send through the transport (for on_idle-driven TX like
     /// retry LOG_REQUEST_DATA and LOG_REQUEST_END).
     pub pending_tx: Vec<Vec<u8>>,
@@ -48,6 +50,7 @@ impl ProtocolOutput {
             && self.mavlink_params.is_empty()
             && !self.remote_log_catalog_changed
             && self.remote_log_progress.is_empty()
+            && self.remote_log_delete_progress.is_empty()
             && self.pending_tx.is_empty()
     }
 }
