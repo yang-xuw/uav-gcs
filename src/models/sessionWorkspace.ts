@@ -1,4 +1,10 @@
-export type BaseSessionPanelTabId = 'io' | 'decoded' | 'plot' | 'protocol' | 'logs';
+export type BaseSessionPanelTabId =
+  | 'terminal'
+  | 'io'
+  | 'decoded'
+  | 'plot'
+  | 'protocol'
+  | 'logs';
 export type MavlinkToolPanelTabId = 'mavlink-params' | 'mavlink-sdlogs';
 export type SessionPanelTabId = BaseSessionPanelTabId | MavlinkToolPanelTabId;
 

@@ -18,6 +18,7 @@ import {
   preloadPlotPanel,
   preloadProtocolPanelHost,
   preloadSessionLogPanel,
+  preloadTerminalPanel,
 } from './sessionPanelModules';
 import {
   DecodedSessionPanel,
@@ -28,6 +29,7 @@ import {
   MavlinkParameterSessionPanel,
   PlotSessionPanel,
   ProtocolSessionPanel,
+  TerminalSessionPanel,
 } from './sessionPanelViews';
 
 export type {
@@ -85,10 +87,20 @@ function preloadProtocolHostAndPanels(): void {
 
 const BASE_SESSION_PANELS: Array<SessionPanelDescriptor & { id: BaseSessionPanelTabId }> = [
   {
+    id: 'terminal',
+    label: 'Terminal',
+    kind: 'base',
+    isAvailable: ({ config }) => config.parser.id === 'terminal',
+    preload: preloadTerminalPanel,
+    Component: TerminalSessionPanel,
+  },
+  {
     id: 'protocol',
     label: 'Overview',
     kind: 'base',
-    isAvailable: ({ capabilities }) => Boolean(capabilities?.protocolPanel),
+    isAvailable: ({ config, capabilities }) => (
+      config.parser.id !== 'terminal' && Boolean(capabilities?.protocolPanel)
+    ),
     preload: preloadProtocolHostAndPanels,
     Component: ProtocolSessionPanel,
   },
@@ -96,7 +108,9 @@ const BASE_SESSION_PANELS: Array<SessionPanelDescriptor & { id: BaseSessionPanel
     id: 'decoded',
     label: 'Messages',
     kind: 'base',
-    isAvailable: ({ capabilities }) => Boolean(capabilities?.decodedView),
+    isAvailable: ({ config, capabilities }) => (
+      config.parser.id !== 'terminal' && Boolean(capabilities?.decodedView)
+    ),
     preload: preloadDecodedMessagesPanel,
     Component: DecodedSessionPanel,
   },
@@ -104,7 +118,9 @@ const BASE_SESSION_PANELS: Array<SessionPanelDescriptor & { id: BaseSessionPanel
     id: 'plot',
     label: 'Plots',
     kind: 'base',
-    isAvailable: ({ capabilities }) => Boolean(capabilities?.numericChannels),
+    isAvailable: ({ config, capabilities }) => (
+      config.parser.id !== 'terminal' && Boolean(capabilities?.numericChannels)
+    ),
     preload: preloadPlotPanel,
     Component: PlotSessionPanel,
   },
@@ -113,7 +129,8 @@ const BASE_SESSION_PANELS: Array<SessionPanelDescriptor & { id: BaseSessionPanel
     label: 'Console',
     kind: 'base',
     isAvailable: ({ config }) => (
-      config.transport.kind !== 'file' || isSessionArchiveConfig(config)
+      config.parser.id !== 'terminal'
+      && (config.transport.kind !== 'file' || isSessionArchiveConfig(config))
     ),
     preload: preloadIoPanel,
     Component: IoSessionPanel,
@@ -122,7 +139,7 @@ const BASE_SESSION_PANELS: Array<SessionPanelDescriptor & { id: BaseSessionPanel
     id: 'logs',
     label: 'Events',
     kind: 'base',
-    isAvailable: () => true,
+    isAvailable: ({ config }) => config.parser.id !== 'terminal',
     preload: preloadSessionLogPanel,
     Component: EventSessionPanel,
   },
@@ -198,4 +215,3 @@ export function scheduleSessionPanelPreload(
   const timeoutId = window.setTimeout(callback, PANEL_PRELOAD_FALLBACK_DELAY_MS);
   return () => window.clearTimeout(timeoutId);
 }
-

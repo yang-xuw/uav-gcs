@@ -97,14 +97,16 @@ export default function SessionWorkspace({
         onDismiss={() => setSessionWorkspaceError(activeSessionId, null)}
       />
 
-      <SessionTabBar
-        label={`${config.name} views`}
-        activePanel={activePanel}
-        basePanels={availableBaseTabs}
-        dynamicPanels={availableDynamicTabs}
-        onSelectPanel={(panel) => void selectPanel(panel)}
-        onCloseDynamicPanel={closeDynamicPanel}
-      />
+      {availableBaseTabs.length + availableDynamicTabs.length > 1 && (
+        <SessionTabBar
+          label={`${config.name} views`}
+          activePanel={activePanel}
+          basePanels={availableBaseTabs}
+          dynamicPanels={availableDynamicTabs}
+          onSelectPanel={(panel) => void selectPanel(panel)}
+          onCloseDynamicPanel={closeDynamicPanel}
+        />
+      )}
 
       <SessionPanelHost
         sessionId={activeSessionId}

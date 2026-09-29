@@ -1054,6 +1054,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((s) => {
       const sid = event.sessionId;
       const isFileSession = s.sessionsById[sid]?.transport.kind === 'file';
+      const isTerminalSession = s.sessionsById[sid]?.parser.id === 'terminal';
       const isFileReload = isFileSession && event.status === 'loading';
       const isNewLiveConnect = event.status === 'connecting';
 
@@ -1073,7 +1074,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ? { ...s.channelSamplesBySession, [sid]: {} }
           : s.channelSamplesBySession;
 
-      const clearRawFrames = isFileReload
+      const clearRawFrames = isFileReload || (isTerminalSession && isNewLiveConnect)
         ? { ...s.rawFramesBySession, [sid]: [] }
         : s.rawFramesBySession;
 

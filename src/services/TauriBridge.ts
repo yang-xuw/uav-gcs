@@ -20,6 +20,12 @@ export interface BootloaderFound {
   flashSize: number;
 }
 
+export interface BootloaderLog {
+  level: 'debug' | 'info' | 'warn' | 'error';
+  phase: string;
+  message: string;
+}
+
 export function startBootloaderDetection(): Promise<void> {
   return invoke('start_bootloader_detection');
 }
@@ -42,4 +48,8 @@ export function onFlashProgress(callback: (data: FlashProgress) => void): Promis
 
 export function onBootloaderFound(callback: (data: BootloaderFound) => void): Promise<() => void> {
   return listen<BootloaderFound>('bootloader-found', (event) => callback(event.payload));
+}
+
+export function onBootloaderLog(callback: (data: BootloaderLog) => void): Promise<() => void> {
+  return listen<BootloaderLog>('bootloader-log', (event) => callback(event.payload));
 }

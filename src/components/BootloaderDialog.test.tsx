@@ -9,6 +9,7 @@ const bridgeMocks = vi.hoisted(() => ({
   cancelBootloaderFlash: vi.fn(),
   onFlashProgress: vi.fn(),
   onBootloaderFound: vi.fn(),
+  onBootloaderLog: vi.fn(),
 }));
 
 const dialogMocks = vi.hoisted(() => ({
@@ -30,6 +31,7 @@ describe('BootloaderPanel', () => {
     bridgeMocks.cancelBootloaderFlash.mockResolvedValue(undefined);
     bridgeMocks.onBootloaderFound.mockResolvedValue(vi.fn());
     bridgeMocks.onFlashProgress.mockResolvedValue(vi.fn());
+    bridgeMocks.onBootloaderLog.mockResolvedValue(vi.fn());
     dialogMocks.open.mockResolvedValue('/tmp/firmware.bin');
   });
 
@@ -38,6 +40,9 @@ describe('BootloaderPanel', () => {
 
     await waitFor(() => expect(bridgeMocks.startBootloaderDetection).toHaveBeenCalledOnce());
     expect(bridgeMocks.onBootloaderFound.mock.invocationCallOrder[0]).toBeLessThan(
+      bridgeMocks.startBootloaderDetection.mock.invocationCallOrder[0],
+    );
+    expect(bridgeMocks.onBootloaderLog.mock.invocationCallOrder[0]).toBeLessThan(
       bridgeMocks.startBootloaderDetection.mock.invocationCallOrder[0],
     );
   });
@@ -65,5 +70,24 @@ describe('BootloaderPanel', () => {
         '/tmp/firmware.bin',
       ),
     );
+  });
+
+  it('renders detailed backend diagnostics in the flash log', async () => {
+    let emitLog: ((entry: { level: string; phase: string; message: string }) => void) | undefined;
+    bridgeMocks.onBootloaderLog.mockImplementation(async (callback) => {
+      emitLog = callback;
+      return vi.fn();
+    });
+
+    render(<BootloaderPanel active onFlashingChange={vi.fn()} />);
+    await waitFor(() => expect(bridgeMocks.onBootloaderLog).toHaveBeenCalledOnce());
+
+    emitLog?.({
+      level: 'warn',
+      phase: 'sync',
+      message: 'COM7 failed after 4 attempts: operation timed out',
+    });
+
+    expect(await screen.findByText(/COM7 failed after 4 attempts/)).toBeTruthy();
   });
 });

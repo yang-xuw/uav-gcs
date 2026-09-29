@@ -9,9 +9,11 @@ import {
   loadPlotPanel,
   loadProtocolPanelHost,
   loadSessionLogPanel,
+  loadTerminalPanel,
 } from './sessionPanelModules';
 
 const IoPanel = lazy(loadIoPanel);
+const TerminalPanel = lazy(loadTerminalPanel);
 const SessionLogPanel = lazy(loadSessionLogPanel);
 const DecodedMessagesPanel = lazy(loadDecodedMessagesPanel);
 const PlotPanel = lazy(loadPlotPanel);
@@ -22,6 +24,10 @@ const MavlinkFlightPanel = lazy(loadMavlinkFlightPanel);
 
 export function IoSessionPanel({ sessionId }: SessionPanelRenderProps) {
   return <IoPanel sessionId={sessionId} />;
+}
+
+export function TerminalSessionPanel({ sessionId }: SessionPanelRenderProps) {
+  return <TerminalPanel sessionId={sessionId} />;
 }
 
 export function EventSessionPanel({ sessionId }: SessionPanelRenderProps) {
@@ -57,4 +63,3 @@ export function MavlinkFlightProtocolPanel({
 }: SessionPanelRenderProps) {
   return <MavlinkFlightPanel sessionId={sessionId} onOpenPanel={onOpenPanel} />;
 }
-

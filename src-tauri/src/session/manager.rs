@@ -211,6 +211,7 @@ impl SessionManager {
 
             let parser_id = match &config_for_worker.parser {
                 crate::session::types::ParserConfig::Raw { .. } => "raw",
+                crate::session::types::ParserConfig::Terminal => "terminal",
                 crate::session::types::ParserConfig::Mavlink { .. } => "mavlink",
                 crate::session::types::ParserConfig::Hlog { .. } => "hlog",
                 crate::session::types::ParserConfig::Custom { id, .. } => id.as_str(),

@@ -20,6 +20,17 @@ pub fn list_parsers() -> Vec<ParserDescriptor> {
             default_options: None,
         },
         ParserDescriptor {
+            id: "terminal".into(),
+            display_name: "Terminal".into(),
+            capabilities: ParserCapabilities {
+                decoded_view: false,
+                numeric_channels: false,
+                protocol_panel: None,
+                tx_templates: false,
+            },
+            default_options: None,
+        },
+        ParserDescriptor {
             id: "mavlink".into(),
             display_name: "MAVLink".into(),
             capabilities: ParserCapabilities {
@@ -69,7 +80,7 @@ pub fn list_parsers() -> Vec<ParserDescriptor> {
 /// Instantiate a protocol adapter by id.
 pub fn create_parser(id: &str) -> Result<Box<dyn ProtocolAdapter>, String> {
     match id {
-        "raw" => Ok(Box::new(super::raw::RawAdapter)),
+        "raw" | "terminal" => Ok(Box::new(super::raw::RawAdapter)),
         "mavlink" => Ok(Box::new(super::mavlink::MavlinkAdapter::new())),
         "line-csv" => Ok(Box::new(super::line_csv::LineCsvAdapter::new())),
         "hlog" => Ok(Box::new(super::hlog::HlogAdapter::new())),
@@ -90,6 +101,15 @@ mod tests {
     fn list_parsers_returns_all() {
         let parsers = list_parsers();
         assert!(parsers.iter().any(|p| p.id == "raw"));
+        let terminal = parsers
+            .iter()
+            .find(|parser| parser.id == "terminal")
+            .expect("terminal parser should be registered");
+        assert_eq!(terminal.display_name, "Terminal");
+        assert!(!terminal.capabilities.decoded_view);
+        assert!(!terminal.capabilities.numeric_channels);
+        assert!(terminal.capabilities.protocol_panel.is_none());
+        assert!(!terminal.capabilities.tx_templates);
         assert!(parsers.iter().any(|p| p.id == "mavlink"));
         assert!(parsers.iter().any(|p| p.id == "line-csv"));
         assert!(parsers.iter().any(|p| p.id == "hlog"));
@@ -99,6 +119,12 @@ mod tests {
     #[test]
     fn create_raw_parser() {
         let adapter = create_parser("raw");
+        assert!(adapter.is_ok());
+    }
+
+    #[test]
+    fn create_terminal_parser() {
+        let adapter = create_parser("terminal");
         assert!(adapter.is_ok());
     }
 

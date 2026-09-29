@@ -65,6 +65,8 @@ function buildParserConfig(id: string): ParserConfig {
   switch (id) {
     case 'raw':
       return { id: 'raw' };
+    case 'terminal':
+      return { id: 'terminal' };
     case 'mavlink':
       return { id: 'mavlink' };
     case 'hlog':

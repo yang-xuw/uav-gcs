@@ -29,6 +29,7 @@ export type TransportConfig =
 
 export type ParserConfig =
   | { id: 'raw'; options?: { textMode?: string } }
+  | { id: 'terminal' }
   | { id: 'mavlink'; options?: { dialect?: string; allowV1?: boolean; allowV2?: boolean } }
   | { id: 'line-csv' }
   | { id: 'hlog'; options?: { strictHeader?: boolean } }

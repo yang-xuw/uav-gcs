@@ -8,13 +8,32 @@ import {
   cancelBootloaderFlash,
   onFlashProgress,
   onBootloaderFound,
+  onBootloaderLog,
   type FlashProgress,
   type BootloaderFound,
+  type BootloaderLog,
 } from '../services/TauriBridge';
 import { appendAppLog } from '../store/useAppLogStore';
 import { showToast } from '../store/useToastStore';
 import Button from './ui/Button';
 import PageHeader from './ui/PageHeader';
+
+const MAX_FLASH_LOG_LINES = 1000;
+
+function formatBootloaderLog(entry: BootloaderLog): string {
+  const now = new Date();
+  const timestamp = [now.getHours(), now.getMinutes(), now.getSeconds()]
+    .map((part) => String(part).padStart(2, '0'))
+    .join(':') + `.${String(now.getMilliseconds()).padStart(3, '0')}`;
+  return `[${timestamp}] [${entry.level}] [${entry.phase}] ${entry.message}`;
+}
+
+function flashLogTone(message: string): string {
+  if (message.includes('[error]')) return 'text-red-300';
+  if (message.includes('[warn]')) return 'text-amber-300';
+  if (message.includes('[debug]')) return 'text-slate-500';
+  return 'text-slate-300';
+}
 
 export default function BootloaderPanel({
   active,
@@ -30,9 +49,10 @@ export default function BootloaderPanel({
   const [logs, setLogs] = useState<string[]>(['Scanning for PX4 bootloader...']);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const detectionOperationRef = useRef<Promise<void>>(Promise.resolve());
+  const bootloaderLogListenerReadyRef = useRef<Promise<void>>(Promise.resolve());
 
   const addLog = useCallback((msg: string) => {
-    setLogs((prev) => [...prev.slice(-199), msg]);
+    setLogs((prev) => [...prev.slice(-(MAX_FLASH_LOG_LINES - 1)), msg]);
   }, []);
 
   const enqueueDetectionOperation = useCallback((operation: () => Promise<void>) => {
@@ -44,6 +64,39 @@ export default function BootloaderPanel({
   useEffect(() => {
     logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [logs]);
+
+  useEffect(() => {
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+    let markReady: () => void = () => undefined;
+    bootloaderLogListenerReadyRef.current = new Promise<void>((resolve) => {
+      markReady = resolve;
+    });
+
+    void onBootloaderLog((entry) => {
+      addLog(formatBootloaderLog(entry));
+      if ((entry.level === 'warn' || entry.level === 'error') && entry.phase !== 'error') {
+        appendAppLog({
+          level: entry.level,
+          scope: `bootloader:${entry.phase}`,
+          message: entry.message,
+        });
+      }
+    }).then((unsub) => {
+      if (disposed) {
+        unsub();
+      } else {
+        cleanup = unsub;
+      }
+    }).catch((error) => {
+      addLog(`[error] Could not listen for bootloader diagnostics: ${String(error)}`);
+    }).finally(markReady);
+
+    return () => {
+      disposed = true;
+      cleanup?.();
+    };
+  }, [addLog]);
 
   // Only scan while the firmware workspace is visible so this background tool
   // cannot reserve a COM port needed by a live session or another flasher.
@@ -72,6 +125,7 @@ export default function BootloaderPanel({
 
       cleanup = unsub;
       try {
+        await bootloaderLogListenerReadyRef.current;
         await enqueueDetectionOperation(async () => {
           if (!disposed) await startBootloaderDetection();
         });
@@ -94,7 +148,6 @@ export default function BootloaderPanel({
     const setup = async () => {
       const unsub = await onFlashProgress((data) => {
         setProgress(data);
-        setLogs((prev) => [...prev.slice(-199), `[${data.stage}] ${data.message}`]);
         if (data.stage === 'done' || data.stage === 'error') {
           appendAppLog({
             level: data.stage === 'error' ? 'error' : 'info',
@@ -325,12 +378,15 @@ export default function BootloaderPanel({
                 Clear
               </button>
             </div>
-            <div className="plot-scrollbar min-h-[190px] flex-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed">
+            <div className="plot-scrollbar min-h-[190px] flex-1 select-text overflow-y-auto p-3 font-mono text-[11px] leading-relaxed">
               {logs.length === 0 ? (
                 <span className="italic text-slate-600">Plug in a flight controller in bootloader mode to begin.</span>
               ) : (
                 logs.map((message, index) => (
-                  <div key={`${index}:${message}`} className="border-b border-slate-800/60 py-0.5 text-slate-400 last:border-0">
+                  <div
+                    key={`${index}:${message}`}
+                    className={`border-b border-slate-800/60 py-0.5 last:border-0 ${flashLogTone(message)}`}
+                  >
                     {message}
                   </div>
                 ))

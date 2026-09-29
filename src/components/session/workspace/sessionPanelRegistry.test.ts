@@ -45,7 +45,17 @@ describe('session panel registry', () => {
       'mavlink-sdlogs',
       'plot',
       'protocol',
+      'terminal',
     ]);
+  });
+
+  it('shows only the terminal panel for terminal sessions', () => {
+    const panels = getAvailableBaseSessionPanels({
+      config: sessionConfig({ parser: { id: 'terminal' } }),
+      capabilities: noCapabilities,
+    });
+
+    expect(panels.map((panel) => panel.id)).toEqual(['terminal']);
   });
 
   it('keeps the basic console and events available for raw live sessions', () => {
@@ -131,4 +141,3 @@ describe('active session panel resolution', () => {
     )).toBe('mavlink-sdlogs');
   });
 });
-

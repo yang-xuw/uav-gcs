@@ -787,19 +787,26 @@ fn flash_bootloader_firmware(
         flash_running.store(false, Ordering::SeqCst);
         match result {
             Ok(outcome) => {
+                let message = format!(
+                    "Flash complete. {} bytes written, rebooting.",
+                    outcome.bytes_written
+                );
+                bootloader::emit_log(&handle, "info", "done", &message);
                 let _ = handle.emit(
                     "flash-progress",
                     bootloader::FlashProgress {
                         stage: "done".into(),
                         percent: 100.0,
-                        message: format!(
-                            "Flash complete. {} bytes written, rebooting.",
-                            outcome.bytes_written
-                        ),
+                        message,
                     },
                 );
             }
             Err(e) => {
+                let level = if matches!(&e, BootloaderError::Cancelled) {
+                    "warn"
+                } else {
+                    "error"
+                };
                 let msg = match &e {
                     BootloaderError::Io(io_err) => format!("Serial I/O error: {}", io_err),
                     BootloaderError::Protocol(p) => p.clone(),
@@ -808,6 +815,7 @@ fn flash_bootloader_firmware(
                     }
                     BootloaderError::Cancelled => "Flash cancelled by user".into(),
                 };
+                bootloader::emit_log(&handle, level, "error", &msg);
                 let _ = handle.emit(
                     "flash-progress",
                     bootloader::FlashProgress {

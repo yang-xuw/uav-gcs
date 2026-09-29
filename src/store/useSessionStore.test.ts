@@ -1,5 +1,62 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import type { RawFrameEvent, SessionConfig } from '../services/SessionBridge';
 import { useSessionStore } from './useSessionStore';
+
+function rawFrame(sessionId: string): RawFrameEvent {
+  return {
+    sessionId,
+    frameId: '1',
+    timestampMs: 1,
+    direction: 'rx',
+    sizeBytes: 1,
+    textPreview: 'A',
+    hexPreview: '41',
+    truncated: false,
+  };
+}
+
+function liveSession(id: string, parserId: string): SessionConfig {
+  return {
+    id,
+    name: id,
+    transport: { kind: 'serial', port: 'COM1', baudRate: 115200 },
+    parser: { id: parserId },
+  };
+}
+
+describe('terminal connection state', () => {
+  beforeEach(() => {
+    useSessionStore.setState({
+      sessionsById: {
+        terminal: liveSession('terminal', 'terminal'),
+        raw: liveSession('raw', 'raw'),
+      },
+      rawFramesBySession: {
+        terminal: [rawFrame('terminal')],
+        raw: [rawFrame('raw')],
+      },
+      sessionStatusById: {},
+    });
+  });
+
+  it('starts each terminal reconnection with a fresh byte stream', () => {
+    useSessionStore.getState().applySessionStatus({
+      sessionId: 'terminal',
+      status: 'connecting',
+    });
+
+    expect(useSessionStore.getState().rawFramesBySession.terminal).toEqual([]);
+  });
+
+  it('keeps the existing raw-console reconnect history behavior', () => {
+    useSessionStore.getState().applySessionStatus({
+      sessionId: 'raw',
+      status: 'connecting',
+    });
+
+    expect(useSessionStore.getState().rawFramesBySession.raw).toHaveLength(1);
+  });
+});
 
 describe('session repeat send state', () => {
   beforeEach(() => {
