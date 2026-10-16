@@ -96,6 +96,25 @@ pub enum ParserConfig {
     },
 }
 
+impl ParserConfig {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Raw { .. } => "raw",
+            Self::Terminal => "terminal",
+            Self::Mavlink { .. } => "mavlink",
+            Self::Hlog { .. } => "hlog",
+            Self::Custom { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParserSourceKind {
+    Live,
+    File,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawParserOptions {
@@ -127,11 +146,14 @@ pub struct ParserCapabilities {
     pub numeric_channels: bool,
     pub protocol_panel: Option<String>,
     pub tx_templates: bool,
+    pub indexed_plot: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserDescriptor {
+    pub source_kind: ParserSourceKind,
+    pub file_extensions: Vec<String>,
     pub id: String,
     #[serde(rename = "displayName")]
     pub display_name: String,
@@ -151,21 +173,6 @@ pub struct SessionConfig {
     pub name: String,
     pub transport: TransportConfig,
     pub parser: ParserConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limits: Option<BufferLimits>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BufferLimits {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_frames: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decoded_messages: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub logs: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub numeric_samples_per_channel: Option<usize>,
 }
 
 // ---------------------------------------------------------------------------
@@ -420,6 +427,16 @@ pub struct RemoteLogEntry {
     pub last_log_num: u32,
 }
 
+/// Complete catalog for a single source, including an explicitly empty catalog.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLogCatalogSnapshot {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    pub entries: Vec<RemoteLogEntry>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteLogDownloadProgress {
@@ -566,16 +583,5 @@ pub struct SessionRepeatSendEvent {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ParserConfig;
-
-    #[test]
-    fn terminal_parser_config_round_trips_as_a_first_class_mode() {
-        let parser: ParserConfig = serde_json::from_str(r#"{"id":"terminal"}"#)
-            .expect("terminal parser config should deserialize");
-        assert!(matches!(parser, ParserConfig::Terminal));
-
-        let value = serde_json::to_value(parser).expect("terminal parser config should serialize");
-        assert_eq!(value, serde_json::json!({ "id": "terminal" }));
-    }
-}
+#[path = "../../../test/rust/session/types.rs"]
+mod tests;

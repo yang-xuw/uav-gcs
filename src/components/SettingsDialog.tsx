@@ -1,9 +1,10 @@
 import { Clipboard, Info, Monitor, PanelsTopLeft, RotateCcw, ScrollText } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
+import type { AppRuntimeInfo } from '../models/session';
 import type { AppLogLevel, ThemePreference, UiDensity } from '../services/appPreferences';
-import { getAppRuntimeInfo, type AppRuntimeInfo } from '../services/SessionBridge';
+import { getAppRuntimeInfo } from '../services/SessionBridge';
 import { useAppLogStore } from '../store/useAppLogStore';
+import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
 import { showToast } from '../store/useToastStore';
 import Button from './ui/Button';
 import Modal from './ui/Modal';
@@ -61,7 +62,7 @@ function SegmentedControl<T extends string>({
   onChange,
 }: {
   value: T;
-  options: Array<{ value: T; label: string }>;
+  options: Array<{ value: T; label: string; }>;
   onChange: (value: T) => void;
 }) {
   return (
@@ -71,11 +72,10 @@ function SegmentedControl<T extends string>({
           key={option.value}
           type="button"
           onClick={() => onChange(option.value)}
-          className={`h-7 rounded-md px-2.5 text-[11px] font-medium transition-colors ${
-            value === option.value
+          className={`h-7 rounded-md px-2.5 text-[11px] font-medium transition-colors ${value === option.value
               ? 'bg-slate-700 text-slate-100'
               : 'text-slate-500 hover:text-slate-300'
-          }`}
+            }`}
         >
           {option.label}
         </button>
@@ -84,7 +84,7 @@ function SegmentedControl<T extends string>({
   );
 }
 
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string; }) {
   return (
     <button
       type="button"
@@ -92,16 +92,14 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (che
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`relative h-6 w-11 rounded-full border transition-colors ${
-        checked
+      className={`relative h-6 w-11 rounded-full border transition-colors ${checked
           ? 'border-emerald-600 bg-emerald-700'
           : 'border-slate-700 bg-slate-800'
-      }`}
+        }`}
     >
       <span
-        className={`absolute top-0.5 h-4 w-4 rounded-full bg-slate-100 shadow-sm transition-transform ${
-          checked ? 'translate-x-5' : 'translate-x-1'
-        }`}
+        className={`absolute top-0.5 h-4 w-4 rounded-full bg-slate-100 shadow-sm transition-transform ${checked ? 'translate-x-5' : 'translate-x-1'
+          }`}
       />
     </button>
   );

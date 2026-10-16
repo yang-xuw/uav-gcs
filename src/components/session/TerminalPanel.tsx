@@ -1,14 +1,12 @@
-import { useEffect, useRef } from 'react';
-import { Trash2 } from 'lucide-react';
-import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { Trash2 } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { sendSessionBytes } from '../../services/SessionBridge';
-import {
-  EMPTY_RAW_FRAMES,
-  filterRawFramesByPeer,
-  useSessionStore,
-} from '../../store/useSessionStore';
+import { EMPTY_RAW_FRAMES } from '../../store/session/defaults';
+import { filterRawFramesByPeer } from '../../store/session/peerFilters';
+import { useSessionStore } from '../../store/useSessionStore';
 import { decodeTerminalFrameBytes } from './terminalBytes';
 
 interface Props {

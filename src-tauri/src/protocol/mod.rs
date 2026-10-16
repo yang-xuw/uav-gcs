@@ -1,15 +1,18 @@
+pub mod events;
+pub mod hlg;
 pub mod hlog;
 pub mod line_csv;
 pub mod mavlink;
+mod memory;
 pub mod raw;
 pub mod registry;
 pub mod ulg;
 
+use events::ProtocolEvent;
+
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedMessage, MavlinkAutopilotVersionEvent,
-    MavlinkParameterValueEvent, ProtocolCommandRequest, RemoteLogDeleteProgress,
-    RemoteLogDownloadProgress, RemoteLogEntry, SessionLogEntry, SessionPlotQueryRequest,
-    SessionPlotQueryResponse,
+    ChannelDescriptor, ChannelSample, DecodedMessage, ProtocolCommandRequest, SessionLogEntry,
+    SessionPlotQueryRequest, SessionPlotQueryResponse,
 };
 
 // ---------------------------------------------------------------------------
@@ -22,15 +25,7 @@ pub struct ProtocolOutput {
     pub new_channels: Vec<ChannelDescriptor>,
     pub channel_samples: Vec<ChannelSample>,
     pub logs: Vec<SessionLogEntry>,
-    pub mavlink_autopilot_versions: Vec<MavlinkAutopilotVersionEvent>,
-    pub mavlink_params: Vec<MavlinkParameterValueEvent>,
-    /// Full remote-log catalog snapshot. May be empty when the target reports
-    /// no logs, so emission is gated by `remote_log_catalog_changed`.
-    pub remote_log_catalog: Vec<RemoteLogEntry>,
-    /// Whether `remote_log_catalog` should be emitted even if it is empty.
-    pub remote_log_catalog_changed: bool,
-    pub remote_log_progress: Vec<RemoteLogDownloadProgress>,
-    pub remote_log_delete_progress: Vec<RemoteLogDeleteProgress>,
+    pub protocol_events: Vec<ProtocolEvent>,
     /// Byte frames to send through the transport (for on_idle-driven TX like
     /// retry LOG_REQUEST_DATA and LOG_REQUEST_END).
     pub pending_tx: Vec<Vec<u8>>,
@@ -46,11 +41,7 @@ impl ProtocolOutput {
             && self.new_channels.is_empty()
             && self.channel_samples.is_empty()
             && self.logs.is_empty()
-            && self.mavlink_autopilot_versions.is_empty()
-            && self.mavlink_params.is_empty()
-            && !self.remote_log_catalog_changed
-            && self.remote_log_progress.is_empty()
-            && self.remote_log_delete_progress.is_empty()
+            && self.protocol_events.is_empty()
             && self.pending_tx.is_empty()
     }
 }
@@ -96,6 +87,9 @@ pub struct InputCloseOutput {
 // ---------------------------------------------------------------------------
 
 pub trait ProtocolAdapter: Send {
+    fn retained_memory_bytes(&self) -> usize {
+        0
+    }
     /// Called when a session using this adapter becomes connected.
     fn on_connect(&mut self) -> Result<(), String> {
         Ok(())

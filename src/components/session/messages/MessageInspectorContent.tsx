@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { DecodedMessageGroup } from '../../../store/useSessionStore';
+import type { DecodedMessageGroup } from '../../../store/session/types';
 import DecodedMessageDetail from '../DecodedMessageDetail';
 import { computeMessageRate } from './messageInspectorUtils';
 

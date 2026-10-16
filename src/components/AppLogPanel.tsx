@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import {
   Clipboard,
   Download,
   Pause,
   Play,
-  Search,
   ScrollText,
+  Search,
   Trash2,
 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { saveDiagnosticsLog } from '../services/SessionBridge';
 import type { AppLogLevel } from '../services/appPreferences';
 import { type AppLogEntry, useAppLogStore } from '../store/useAppLogStore';
 import { showToast } from '../store/useToastStore';
+import SessionResourceStatus from './SessionResourceStatus';
 import Button from './ui/Button';
 import PageHeader from './ui/PageHeader';
 
@@ -79,7 +80,11 @@ export default function AppLogPanel() {
       await navigator.clipboard.writeText(formatEntries(filteredEntries));
       showToast({ tone: 'success', title: 'Diagnostics copied', message: `${filteredEntries.length} entries` });
     } catch (caught) {
-      showToast({ tone: 'error', title: 'Could not copy diagnostics', message: caught instanceof Error ? caught.message : String(caught) });
+      showToast({
+        tone: 'error',
+        title: 'Could not copy diagnostics',
+        message: caught instanceof Error ? caught.message : String(caught),
+      });
     }
   };
 
@@ -94,7 +99,11 @@ export default function AppLogPanel() {
       await saveDiagnosticsLog(selected, formatEntries(filteredEntries));
       showToast({ tone: 'success', title: 'Diagnostics exported', message: selected });
     } catch (caught) {
-      showToast({ tone: 'error', title: 'Could not export diagnostics', message: caught instanceof Error ? caught.message : String(caught) });
+      showToast({
+        tone: 'error',
+        title: 'Could not export diagnostics',
+        message: caught instanceof Error ? caught.message : String(caught),
+      });
     }
   };
 
@@ -122,6 +131,8 @@ export default function AppLogPanel() {
           </>
         )}
       />
+
+      <SessionResourceStatus />
 
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/55 px-6 py-2.5">
         <label className="flex h-8 min-w-52 flex-1 items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-slate-500 focus-within:border-cyan-700">

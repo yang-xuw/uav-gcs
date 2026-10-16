@@ -1,0 +1,480 @@
+use super::*;
+
+const LATEST_SCHEMA: &str = concat!(
+    "format: hlog\n",
+    "version: 2\n",
+    "time: uint64_us\n",
+    "record_header: uint16:id,uint16:length,uint32:flags,uint64:time_us\n",
+    "records:\n",
+    "  - id: 10\n",
+    "    name: imu\n",
+    "    rate_hz: 100\n",
+    "    fields:\n",
+    "      - acc: float[3]\n",
+    "      - gyro: float[3]\n",
+    "  - id: 11\n",
+    "    name: state\n",
+    "    rate_hz: 50\n",
+    "    fields:\n",
+    "      - pos: float[3]\n",
+    "      - vel: float[3]\n",
+    "      - acc: float[3]\n",
+    "      - quat: float[4]\n",
+    "      - euler: float[3]\n",
+    "      - angular_vel: float[3]\n",
+    "  - id: 12\n",
+    "    name: control_target\n",
+    "    rate_hz: 50\n",
+    "    fields:\n",
+    "      - desired_pos: float[3]\n",
+    "      - desired_vel: float[3]\n",
+    "      - desired_acc: float[3]\n",
+    "      - desired_quat: float[4]\n",
+    "      - desired_euler: float[3]\n",
+    "      - desired_angular_vel: float[3]\n",
+    "      - desired_thrust: float[3]\n",
+    "      - desired_torque: float[3]\n",
+    "  - id: 13\n",
+    "    name: actuator\n",
+    "    rate_hz: 50\n",
+    "    fields:\n",
+    "      - motors: float[4]\n",
+    "      - servos: float[3]\n",
+    "      - servo_angles: float[3]\n",
+    "  - id: 14\n",
+    "    name: rc\n",
+    "    rate_hz: 20\n",
+    "    fields:\n",
+    "      - input: float[16]\n",
+    "      - mode: uint8\n",
+    "      - actuate_mode: uint8\n",
+    "      - trajectory: uint8\n",
+    "      - arm: uint8\n",
+    "      - kill: uint8\n",
+    "      - signal_lost: uint8\n",
+    "      - link_quality: uint8\n",
+);
+
+fn make_header(version: u16, header_size: u16, record_header_size: u16) -> Vec<u8> {
+    let mut header = vec![0u8; FILE_HEADER_SIZE];
+    header[0..4].copy_from_slice(HLOG_MAGIC);
+    header[4..6].copy_from_slice(&version.to_le_bytes());
+    header[6..8].copy_from_slice(&header_size.to_le_bytes());
+    header[8..16].copy_from_slice(&42u64.to_le_bytes());
+    header[16..18].copy_from_slice(&record_header_size.to_le_bytes());
+    header
+}
+
+fn make_valid_header() -> Vec<u8> {
+    make_header(
+        HLOG_FORMAT_VERSION,
+        FILE_HEADER_SIZE as u16,
+        RECORD_HEADER_SIZE as u16,
+    )
+}
+
+fn make_record(id: u16, time_us: u64, payload: &[u8]) -> Vec<u8> {
+    let mut record = Vec::with_capacity(RECORD_HEADER_SIZE + payload.len());
+    record.extend_from_slice(&id.to_le_bytes());
+    record.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    record.extend_from_slice(&0u32.to_le_bytes());
+    record.extend_from_slice(&time_us.to_le_bytes());
+    record.extend_from_slice(payload);
+    record
+}
+
+fn make_schema_record(schema: &str) -> Vec<u8> {
+    let mut payload = schema.as_bytes().to_vec();
+    payload.push(0);
+    make_record(SCHEMA_RECORD_ID, 0, &payload)
+}
+
+fn latest_schema_file() -> Vec<u8> {
+    let mut data = make_valid_header();
+    data.extend_from_slice(&make_schema_record(LATEST_SCHEMA));
+    data
+}
+
+fn number_field(message: &DecodedMessage, key: &str) -> Option<f64> {
+    message.fields.iter().find_map(|field| match field {
+        DecodedField::Number {
+            key: field_key,
+            value,
+            ..
+        } if field_key == key => Some(*value),
+        _ => None,
+    })
+}
+
+#[test]
+fn rejects_invalid_file_headers() {
+    let cases = [
+        (b"NOPE".as_slice(), HLOG_FORMAT_VERSION, 32, 16, "magic"),
+        (b"HLOG".as_slice(), 1, 32, 16, "version"),
+        (b"HLOG".as_slice(), 2, 24, 16, "header_size"),
+        (b"HLOG".as_slice(), 2, 32, 8, "record_header_size"),
+    ];
+
+    for (magic, version, header_size, record_header_size, expected) in cases {
+        let mut adapter = HlogAdapter::new();
+        let mut header = make_header(version, header_size, record_header_size);
+        header[0..4].copy_from_slice(magic);
+        let output = adapter.on_rx(&header, 0);
+        assert!(output
+            .logs
+            .iter()
+            .any(|entry| entry.message.contains(expected)));
+    }
+}
+
+#[test]
+fn parses_v2_schema_driven_record_with_microsecond_timestamp() {
+    let mut data = latest_schema_file();
+    let mut imu_payload = vec![0u8; 24];
+    imu_payload[0..4].copy_from_slice(&1.25f32.to_le_bytes());
+    imu_payload[20..24].copy_from_slice(&(-2.5f32).to_le_bytes());
+    data.extend_from_slice(&make_record(10, 1_234_567, &imu_payload));
+
+    let mut adapter = HlogAdapter::new();
+    let split = 37;
+    let first = adapter.on_rx(&data[..split], 0);
+    assert!(first.decoded_messages.is_empty());
+    let second = adapter.on_rx(&data[split..], 0);
+    assert!(second
+        .decoded_messages
+        .iter()
+        .any(|message| message.message_key == "hlog.schema"));
+    assert!(second
+        .new_channels
+        .iter()
+        .any(|channel| channel.channel_key == "hlog.imu.acc.1"));
+
+    let close = adapter.on_input_closed().unwrap();
+    assert_eq!(close.completeness, InputCompleteness::Complete);
+    let imu = close
+        .output
+        .decoded_messages
+        .iter()
+        .find(|message| message.message_key == "hlog.imu")
+        .expect("latest IMU record should be emitted at EOF");
+    assert_eq!(imu.timestamp_ms, 1_234);
+    assert_eq!(number_field(imu, "hlog.imu.acc.1"), Some(1.25));
+    assert_eq!(number_field(imu, "hlog.imu.gyro.3"), Some(-2.5));
+    assert!(close.output.channel_samples.iter().any(|sample| {
+        sample.channel_key == "hlog.imu.acc.1"
+            && sample.timestamp_ms == 1_234
+            && (sample.value - 1.25).abs() < f64::EPSILON
+    }));
+}
+
+#[test]
+fn parses_every_supported_scalar_type_from_schema() {
+    let schema = concat!(
+        "format: hlog\n",
+        "version: 2\n",
+        "time: uint64_us\n",
+        "records:\n",
+        "  - id: 42\n",
+        "    name: scalars\n",
+        "    rate_hz: 1\n",
+        "    fields:\n",
+        "      - f: float\n",
+        "      - u8: uint8\n",
+        "      - u16: uint16\n",
+        "      - u32: uint32\n",
+        "      - i8: int8\n",
+        "      - i16: int16\n",
+        "      - i32: int32\n",
+        "      - array: int16[2]\n",
+    );
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&1.5f32.to_le_bytes());
+    payload.push(250);
+    payload.extend_from_slice(&60_000u16.to_le_bytes());
+    payload.extend_from_slice(&4_000_000_000u32.to_le_bytes());
+    payload.push((-100i8) as u8);
+    payload.extend_from_slice(&(-30_000i16).to_le_bytes());
+    payload.extend_from_slice(&(-2_000_000_000i32).to_le_bytes());
+    payload.extend_from_slice(&(-7i16).to_le_bytes());
+    payload.extend_from_slice(&8i16.to_le_bytes());
+
+    let mut data = make_valid_header();
+    data.extend_from_slice(&make_schema_record(schema));
+    data.extend_from_slice(&make_record(42, 8_000, &payload));
+
+    let mut adapter = HlogAdapter::new();
+    adapter.on_rx(&data, 0);
+    let close = adapter.on_input_closed().unwrap();
+    let message = close
+        .output
+        .decoded_messages
+        .iter()
+        .find(|message| message.message_key == "hlog.scalars")
+        .unwrap();
+    assert_eq!(number_field(message, "hlog.scalars.f"), Some(1.5));
+    assert_eq!(number_field(message, "hlog.scalars.u8"), Some(250.0));
+    assert_eq!(number_field(message, "hlog.scalars.u16"), Some(60_000.0));
+    assert_eq!(
+        number_field(message, "hlog.scalars.u32"),
+        Some(4_000_000_000.0)
+    );
+    assert_eq!(number_field(message, "hlog.scalars.i8"), Some(-100.0));
+    assert_eq!(number_field(message, "hlog.scalars.i16"), Some(-30_000.0));
+    assert_eq!(
+        number_field(message, "hlog.scalars.i32"),
+        Some(-2_000_000_000.0)
+    );
+    assert_eq!(number_field(message, "hlog.scalars.array.1"), Some(-7.0));
+    assert_eq!(number_field(message, "hlog.scalars.array.2"), Some(8.0));
+}
+
+#[test]
+fn latest_schema_defines_all_current_record_layouts() {
+    let schema = parse_schema_text(LATEST_SCHEMA).unwrap();
+    let expected = [
+        (10, "imu", 24),
+        (11, "state", 76),
+        (12, "control_target", 100),
+        (13, "actuator", 40),
+        (14, "rc", 71),
+    ];
+    for (id, name, payload_size) in expected {
+        let definition = schema.records.get(&id).unwrap();
+        assert_eq!(definition.name, name);
+        assert_eq!(definition.payload_size, payload_size);
+    }
+}
+
+#[test]
+fn skips_unknown_record_and_continues_with_known_record() {
+    let mut data = latest_schema_file();
+    data.extend_from_slice(&make_record(99, 100, &[1, 2, 3]));
+    data.extend_from_slice(&make_record(10, 200, &[0; 24]));
+
+    let mut adapter = HlogAdapter::new();
+    let output = adapter.on_rx(&data, 0);
+    assert!(output.logs.is_empty());
+    let close = adapter.on_input_closed().unwrap();
+    assert_eq!(close.completeness, InputCompleteness::Complete);
+    assert!(close
+        .output
+        .decoded_messages
+        .iter()
+        .any(|message| message.message_key == "hlog.imu"));
+}
+
+#[test]
+fn bad_known_record_length_is_skipped_without_losing_following_records() {
+    let mut data = latest_schema_file();
+    data.extend_from_slice(&make_record(10, 100, &[0; 20]));
+    data.extend_from_slice(&make_record(13, 200, &[0; 40]));
+
+    let mut adapter = HlogAdapter::new();
+    let output = adapter.on_rx(&data, 0);
+    assert!(output
+        .logs
+        .iter()
+        .any(|entry| entry.message.contains("schema expects 24")));
+    let close = adapter.on_input_closed().unwrap();
+    assert_eq!(close.completeness, InputCompleteness::Partial);
+    assert!(close
+        .output
+        .decoded_messages
+        .iter()
+        .any(|message| message.message_key == "hlog.actuator"));
+}
+
+#[test]
+fn truncated_final_record_is_ignored_and_reported_partial() {
+    let mut data = latest_schema_file();
+    data.extend_from_slice(&make_record(10, 100, &[0; 24]));
+    let truncated = make_record(11, 200, &[0; 76]);
+    data.extend_from_slice(&truncated[..truncated.len() - 9]);
+
+    let mut adapter = HlogAdapter::new();
+    adapter.on_rx(&data, 0);
+    let close = adapter.on_input_closed().unwrap();
+    assert_eq!(close.completeness, InputCompleteness::Partial);
+    assert!(close
+        .output
+        .decoded_messages
+        .iter()
+        .any(|message| message.message_key == "hlog.imu"));
+    assert!(!close
+        .output
+        .decoded_messages
+        .iter()
+        .any(|message| message.message_key == "hlog.state"));
+    assert!(close
+        .output
+        .logs
+        .iter()
+        .any(|entry| entry.message.contains("trailing record ignored")));
+}
+
+#[test]
+fn drains_more_than_one_record_batch() {
+    let mut data = latest_schema_file();
+    for time_us in 0..(MAX_RECORDS_PER_ON_RX as u64 + 5) {
+        data.extend_from_slice(&make_record(10, time_us * 1000, &[0; 24]));
+    }
+
+    let mut adapter = HlogAdapter::new();
+    adapter.on_rx(&data, 0);
+    assert!(adapter.has_pending_input());
+    let close = adapter.on_input_closed().unwrap();
+    let message = close
+        .output
+        .decoded_messages
+        .iter()
+        .find(|message| message.message_key == "hlog.imu")
+        .unwrap();
+    assert_eq!(
+        message.meta.as_ref().unwrap()["hlogRecordCount"],
+        serde_json::json!(MAX_RECORDS_PER_ON_RX as u64 + 5)
+    );
+}
+
+#[test]
+fn independently_decimates_high_rate_record_samples() {
+    let mut data = latest_schema_file();
+    for time_us in 0..(MAX_HLOG_SAMPLES_PER_CHANNEL as u64 + 3) {
+        data.extend_from_slice(&make_record(10, time_us * 1000, &[0; 24]));
+    }
+    data.extend_from_slice(&make_record(14, 9_000_000, &[0; 71]));
+
+    let mut adapter = HlogAdapter::new();
+    for chunk in data.chunks(65536) {
+        adapter.on_rx(chunk, 0);
+        while adapter.has_pending_input() {
+            adapter.on_rx(&[], 0);
+        }
+    }
+    let close = adapter.on_input_closed().unwrap();
+    let imu_samples = close
+        .output
+        .channel_samples
+        .iter()
+        .filter(|sample| sample.channel_key == "hlog.imu.acc.1")
+        .count();
+    let rc_samples = close
+        .output
+        .channel_samples
+        .iter()
+        .filter(|sample| sample.channel_key == "hlog.rc.input.1")
+        .count();
+    assert!(imu_samples <= MAX_HLOG_SAMPLES_PER_CHANNEL);
+    assert!(imu_samples > MAX_HLOG_SAMPLES_PER_CHANNEL / 2);
+    assert_eq!(rc_samples, 1);
+    assert!(adapter.record_sample_strides[&10] > 1);
+    assert_eq!(adapter.record_sample_strides[&14], 1);
+}
+
+fn indexed_test_file(record_count: usize, interval_us: u64) -> Vec<u8> {
+    let mut data = latest_schema_file();
+    for index in 0..record_count {
+        let mut payload = [0u8; 24];
+        let value = if index % 2 == 0 { -100.0f32 } else { 100.0f32 };
+        payload[0..4].copy_from_slice(&value.to_le_bytes());
+        data.extend_from_slice(&make_record(
+            10,
+            1_000_000 + index as u64 * interval_us,
+            &payload,
+        ));
+    }
+    data
+}
+
+fn parse_indexed_test_file(data: &[u8], name: &str) -> (HlogAdapter, PathBuf) {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "uav-gcs-{name}-{}-{unique}.hlog",
+        std::process::id()
+    ));
+    std::fs::write(&path, data).unwrap();
+
+    let mut adapter = HlogAdapter::new();
+    adapter.set_source_path(path.clone());
+    for chunk in data.chunks(65536) {
+        adapter.on_rx(chunk, 0);
+        while adapter.has_pending_input() {
+            adapter.on_rx(&[], 0);
+        }
+    }
+    adapter.on_input_closed().unwrap();
+    (adapter, path)
+}
+
+fn plot_query(
+    channel_key: &str,
+    start_time_us: Option<u64>,
+    end_time_us: Option<u64>,
+    target_points_per_series: usize,
+) -> SessionPlotQueryRequest {
+    SessionPlotQueryRequest {
+        session_id: "hlog-test".into(),
+        channel_keys: vec![channel_key.into()],
+        start_time_us,
+        end_time_us,
+        target_points_per_series,
+    }
+}
+
+#[test]
+fn indexed_full_range_query_uses_bounded_min_max_summaries() {
+    let data = indexed_test_file(60_000, 625);
+    let (adapter, path) = parse_indexed_test_file(&data, "summary-query");
+    let response = adapter
+        .query_plot_data(&plot_query("hlog.imu.acc.1", None, None, 100))
+        .unwrap();
+    let series = &response.series[0];
+
+    assert_eq!(series.total_sample_count, 60_000);
+    assert!(!series.exact);
+    assert!(series.returned_sample_count <= 100);
+    assert!(series.points.iter().any(|point| point.value == -100.0));
+    assert!(series.points.iter().any(|point| point.value == 100.0));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn indexed_zoom_query_reads_every_microsecond_sample_from_source() {
+    let interval_us = 625;
+    let data = indexed_test_file(1_000, interval_us);
+    let (adapter, path) = parse_indexed_test_file(&data, "exact-query");
+    let start_time_us = 1_000_000 + 100 * interval_us;
+    let end_time_us = 1_000_000 + 109 * interval_us;
+    let response = adapter
+        .query_plot_data(&plot_query(
+            "hlog.imu.acc.1",
+            Some(start_time_us),
+            Some(end_time_us),
+            1_000,
+        ))
+        .unwrap();
+    let series = &response.series[0];
+
+    assert!(series.exact);
+    assert_eq!(series.visible_sample_count, 10);
+    assert_eq!(series.returned_sample_count, 10);
+    assert_eq!(series.points[0].timestamp_us, start_time_us);
+    assert_eq!(
+        series.points[1].timestamp_us - series.points[0].timestamp_us,
+        interval_us
+    );
+    assert_eq!(series.points[9].timestamp_us, end_time_us);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn empty_and_short_files_return_errors() {
+    let mut empty = HlogAdapter::new();
+    assert!(empty.on_input_closed().is_err());
+
+    let mut short = HlogAdapter::new();
+    short.on_rx(&[0; 16], 0);
+    assert!(short.on_input_closed().is_err());
+}

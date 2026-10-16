@@ -1,6 +1,7 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { FolderOpen } from 'lucide-react';
-import { openDocumentPath } from '../../services/openDocument';
+import { documentExtensions } from '../../models/sessionSource';
+import { availableDocumentParsers, openDocumentPath } from '../../services/openDocument';
 import { appendAppLog } from '../../store/useAppLogStore';
 import { showToast } from '../../store/useToastStore';
 
@@ -17,12 +18,13 @@ export default function OpenFileButton({
 }: Props) {
   const handleOpen = async () => {
     try {
+      const parsers = await availableDocumentParsers();
       const selected = await open({
         title: 'Open',
         filters: [
           {
             name: 'UAV GCS Files',
-            extensions: ['ugs', 'hlog', 'ulg'],
+            extensions: documentExtensions(parsers),
           },
         ],
         multiple: false,
@@ -48,7 +50,7 @@ export default function OpenFileButton({
       type="button"
       onClick={() => void handleOpen()}
       className={className}
-      title="Open a .ugs, .hlog, or .ulg file"
+      title="Open a session archive or device log"
     >
       <FolderOpen size={14} />
       {label}

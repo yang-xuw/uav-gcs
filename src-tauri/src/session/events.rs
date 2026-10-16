@@ -1,0 +1,220 @@
+//! The single boundary between protocol output and frontend events.
+//! Parsers produce source-local data; this module attaches session/peer identity.
+
+use crate::protocol::events::ProtocolEvent;
+use serde::Serialize;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+
+use super::delivery::ConnectionFlow;
+use super::types::{RemoteLogCatalogSnapshot, RemoteLogEntry, SessionStatus, SessionStatusEvent};
+use crate::protocol::ProtocolOutput;
+use crate::transport::TransportPeer;
+
+const CHANNEL_SAMPLE_BATCH_LIMIT: usize = 5000;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionEvent<T> {
+    session_id: String,
+    generation: u64,
+    name: String,
+    payload: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_id: Option<u64>,
+}
+
+/// Every event from one worker carries the same connection generation.
+#[derive(Clone)]
+pub(super) struct SessionEmitter {
+    app: AppHandle,
+    session_id: String,
+    generation: u64,
+    pub(super) flow: ConnectionFlow,
+}
+
+impl SessionEmitter {
+    pub(super) fn frame_id(&self, sequence: u64) -> String {
+        format!("{}:{sequence}", self.generation)
+    }
+    pub(super) fn new(
+        app: AppHandle,
+        session_id: String,
+        generation: u64,
+        flow: ConnectionFlow,
+    ) -> Self {
+        Self {
+            app,
+            session_id,
+            generation,
+            flow,
+        }
+    }
+
+    pub(super) fn emit<T: Serialize + Clone>(&self, name: &str, payload: T) -> Result<(), String> {
+        let control = name == "session-status";
+        if !control && self.flow.stopped() {
+            return Err("Session delivery stopped".into());
+        }
+        let delivery_id = (!control).then(|| self.flow.next_id());
+        let serialized = serde_json::to_string(&SessionEvent {
+            session_id: self.session_id.clone(),
+            generation: self.generation,
+            name: name.to_string(),
+            payload,
+            delivery_id,
+        })
+        .map_err(|error| self.flow.fail(error.to_string()))?;
+        if let Some(id) = delivery_id {
+            self.flow.reserve(id, serialized.len())?;
+        }
+        if let Err(error) = self.app.emit_str("session-event", serialized) {
+            if let Some(id) = delivery_id {
+                self.flow.release(id);
+            }
+            return Err(self.flow.fail(error.to_string()));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn scoped_peer_key(peer: Option<&TransportPeer>, key: &str) -> String {
+    peer.map_or_else(
+        || key.to_string(),
+        |peer| format!("peer:{}:{}", peer.id, key),
+    )
+}
+
+pub(super) fn catalog_snapshot(
+    session_id: &str,
+    peer: Option<&TransportPeer>,
+    entries: Vec<RemoteLogEntry>,
+) -> RemoteLogCatalogSnapshot {
+    RemoteLogCatalogSnapshot {
+        session_id: session_id.to_string(),
+        peer_id: peer.map(|peer| peer.id.clone()),
+        entries,
+    }
+}
+
+fn emit<T: Serialize + Clone>(app: &SessionEmitter, name: &str, payload: T) {
+    if let Err(error) = app.emit(name, payload) {
+        log::warn!("Could not emit {name}: {error}");
+    }
+}
+
+/// Returns generated outgoing frames to the worker, which owns transport I/O.
+pub(super) fn emit_protocol_output(
+    app: &SessionEmitter,
+    session_id: &str,
+    peer: Option<&TransportPeer>,
+    mut output: ProtocolOutput,
+) -> Vec<Vec<u8>> {
+    // Moving the output through this boundary avoids cloning every sample and field.
+    macro_rules! scope {
+        ($items:expr) => {
+            for item in &mut $items {
+                item.session_id = session_id.to_string();
+                item.peer_id = peer.map(|peer| peer.id.clone());
+                item.peer_addr = peer.map(|peer| peer.addr.clone());
+            }
+        };
+    }
+    scope!(output.decoded_messages);
+    scope!(output.new_channels);
+    scope!(output.channel_samples);
+    output
+        .channel_samples
+        .retain(|sample| sample.value.is_finite());
+    scope!(output.logs);
+
+    for message in &mut output.decoded_messages {
+        message.message_key = scoped_peer_key(peer, &message.message_key);
+    }
+    for channel in &mut output.new_channels {
+        channel.channel_key = scoped_peer_key(peer, &channel.channel_key);
+        if let Some(peer) = peer {
+            channel.display_name = format!("{} {}", peer.id, channel.display_name);
+        }
+    }
+    for sample in &mut output.channel_samples {
+        sample.channel_key = scoped_peer_key(peer, &sample.channel_key);
+    }
+
+    if !output.decoded_messages.is_empty() {
+        emit(app, "session-decoded-messages", output.decoded_messages);
+    }
+    if !output.new_channels.is_empty() {
+        emit(app, "session-channel-descriptors", output.new_channels);
+    }
+    for samples in output.channel_samples.chunks(CHANNEL_SAMPLE_BATCH_LIMIT) {
+        emit(app, "session-channel-samples", samples);
+    }
+    if !output.logs.is_empty() {
+        emit(app, "session-logs", output.logs);
+    }
+    let mut parameters = Vec::new();
+    let mut versions = Vec::new();
+    let mut downloads = Vec::new();
+    let mut deletions = Vec::new();
+    for event in output.protocol_events {
+        match event {
+            ProtocolEvent::MavlinkParameter(value) => parameters.push(value),
+            ProtocolEvent::MavlinkAutopilotVersion(value) => versions.push(value),
+            ProtocolEvent::RemoteLogDownload(value) => downloads.push(value),
+            ProtocolEvent::RemoteLogDelete(value) => deletions.push(value),
+            ProtocolEvent::RemoteLogCatalog(mut entries) => {
+                scope!(entries);
+                emit(
+                    app,
+                    "session-remote-log-catalog",
+                    catalog_snapshot(session_id, peer, entries),
+                );
+            }
+        }
+    }
+    scope!(parameters);
+    scope!(versions);
+    scope!(downloads);
+    scope!(deletions);
+    if !parameters.is_empty() {
+        emit(app, "session-mavlink-params", parameters);
+    }
+    if !versions.is_empty() {
+        emit(app, "session-mavlink-autopilot-versions", versions);
+    }
+    if !downloads.is_empty() {
+        emit(app, "session-remote-log-download-progress", downloads);
+    }
+    if !deletions.is_empty() {
+        emit(app, "session-remote-log-delete-progress", deletions);
+    }
+    output.pending_tx
+}
+
+pub(super) fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(super) fn emit_session_status(
+    app_handle: &SessionEmitter,
+    session_id: &str,
+    status: SessionStatus,
+    message: Option<String>,
+) {
+    let _ = app_handle.emit(
+        "session-status",
+        SessionStatusEvent {
+            session_id: session_id.to_string(),
+            status,
+            message,
+        },
+    );
+}
+
+#[cfg(test)]
+#[path = "../../../test/rust/session/events.rs"]
+mod tests;

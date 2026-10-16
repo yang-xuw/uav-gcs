@@ -4,9 +4,9 @@ import {
   FileChartColumn,
   FolderClock,
   History,
-  Pencil,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Radio,
   ScrollText,
@@ -16,19 +16,17 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import {
-  deleteSessionRecovery,
-  disconnectSession,
-  removeSession,
-  type SessionConfig,
-} from '../services/SessionBridge';
-import { isSessionArchiveConfig, openSessionArchivePath } from '../services/SessionArchive';
+import type { SessionConfig } from '../models/session';
+import { isSessionArchiveConfig } from '../models/sessionSource';
+import { openSessionArchivePath } from '../services/SessionArchive';
+import { deleteSessionRecovery } from '../services/SessionBridge';
 import { openDocumentPath } from '../services/openDocument';
-import { useSessionStore } from '../store/useSessionStore';
+import { closeSession } from '../services/sessionActions';
+import { appendAppLog } from '../store/useAppLogStore';
+import { requestConfirmation } from '../store/useConfirmDialogStore';
 import { useRecentDocumentsStore } from '../store/useRecentDocumentsStore';
 import { useRecoveryStore } from '../store/useRecoveryStore';
-import { requestConfirmation } from '../store/useConfirmDialogStore';
-import { appendAppLog } from '../store/useAppLogStore';
+import { useSessionStore } from '../store/useSessionStore';
 import { showToast } from '../store/useToastStore';
 import type { ToolView } from './ToolsWorkspace';
 import OpenFileButton from './session/OpenFileButton';
@@ -54,10 +52,10 @@ const SECTIONS: Array<{
   label: string;
   icon: typeof Radio;
 }> = [
-  { id: 'live', label: 'Live', icon: Radio },
-  { id: 'logs', label: 'Logs', icon: FolderClock },
-  { id: 'tools', label: 'Tools', icon: Wrench },
-];
+    { id: 'live', label: 'Live', icon: Radio },
+    { id: 'logs', label: 'Logs', icon: FolderClock },
+    { id: 'tools', label: 'Tools', icon: Wrench },
+  ];
 
 function sessionBelongsToSection(session: SessionConfig, section: WorkspaceSection): boolean {
   if (section === 'tools') return false;
@@ -136,11 +134,10 @@ function SectionRail({
               type="button"
               onClick={() => onSelectSection(item.id)}
               aria-current={selected ? 'page' : undefined}
-              className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${
-                selected
+              className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${selected
                   ? 'bg-slate-800 text-emerald-300'
                   : 'text-slate-500 hover:bg-slate-900 hover:text-slate-300'
-              }`}
+                }`}
             >
               <Icon size={18} />
               {item.label}
@@ -207,7 +204,6 @@ export default function WorkspaceSidebar({
     (state) => state.repeatSendBySession,
   );
   const setActiveSession = useSessionStore((state) => state.setActiveSession);
-  const removeSessionDef = useSessionStore((state) => state.removeSessionDef);
   const recentDocuments = useRecentDocumentsStore((state) => state.documents);
   const removeRecentDocument = useRecentDocumentsStore((state) => state.removeDocument);
   const recoveryEntries = useRecoveryStore((state) => state.entries);
@@ -233,13 +229,8 @@ export default function WorkspaceSidebar({
       return;
     }
 
-    const isArchive = isSessionArchiveConfig(session);
     try {
-      if (!isArchive) {
-        await disconnectSession(session.id);
-        await removeSession(session.id);
-      }
-      removeSessionDef(session.id);
+      await closeSession(session.id);
       showToast({
         tone: 'success',
         title: session.transport.kind === 'file' ? 'Document closed' : 'Connection removed',
@@ -338,11 +329,10 @@ export default function WorkspaceSidebar({
               type="button"
               onClick={() => onSelectTool('firmware')}
               aria-current={activeTool === 'firmware' ? 'page' : undefined}
-              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${
-                activeTool === 'firmware'
+              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${activeTool === 'firmware'
                   ? 'border-amber-800 bg-amber-950/20 text-amber-100'
                   : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-amber-800 hover:bg-amber-950/20'
-              }`}
+                }`}
             >
               <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-950/40 text-amber-300">
                 <Upload size={17} />
@@ -359,11 +349,10 @@ export default function WorkspaceSidebar({
               type="button"
               onClick={() => onSelectTool('diagnostics')}
               aria-current={activeTool === 'diagnostics' ? 'page' : undefined}
-              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${
-                activeTool === 'diagnostics'
+              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${activeTool === 'diagnostics'
                   ? 'border-cyan-800 bg-cyan-950/20 text-cyan-100'
                   : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-cyan-800 hover:bg-cyan-950/20'
-              }`}
+                }`}
             >
               <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-950/40 text-cyan-300">
                 <ScrollText size={17} />
@@ -400,16 +389,14 @@ export default function WorkspaceSidebar({
                 return (
                   <div
                     key={session.id}
-                    className={`group relative border-b border-slate-800/70 transition-colors ${
-                      selected ? 'bg-slate-800/90' : 'hover:bg-slate-900'
-                    }`}
+                    className={`group relative border-b border-slate-800/70 transition-colors ${selected ? 'bg-slate-800/90' : 'hover:bg-slate-900'
+                      }`}
                   >
                     <button
                       type="button"
                       onClick={() => void selectResource(session.id)}
-                      className={`flex h-16 w-full items-center gap-3 border-l-2 px-3 pr-16 text-left ${
-                        selected ? 'border-l-emerald-400' : 'border-l-transparent'
-                      }`}
+                      className={`flex h-16 w-full items-center gap-3 border-l-2 px-3 pr-16 text-left ${selected ? 'border-l-emerald-400' : 'border-l-transparent'
+                        }`}
                     >
                       <span className={`h-2 w-2 shrink-0 rounded-full ${statusColor(status)}`} />
                       <span className="min-w-0 flex-1">
@@ -428,9 +415,8 @@ export default function WorkspaceSidebar({
                             </span>
                           )}
                         </span>
-                        <span className={`mt-0.5 block h-4 truncate text-[11px] leading-4 ${
-                          repeatSend ? 'text-amber-400' : 'text-slate-500'
-                        }`}>
+                        <span className={`mt-0.5 block h-4 truncate text-[11px] leading-4 ${repeatSend ? 'text-amber-400' : 'text-slate-500'
+                          }`}>
                           {repeatSend
                             ? `Sending ${formatRepeatSendProgress(repeatSend)}`
                             : resourceMeta(session)}

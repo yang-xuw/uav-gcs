@@ -1,17 +1,14 @@
-import { openSessionArchivePath } from './SessionArchive';
-import {
-  connectSession,
-  createSession,
-  inspectDocumentPath,
-  removeSession,
-  type SessionConfig,
-} from './SessionBridge';
+import type { ParserDescriptor, SessionConfig } from '../models/session';
+import { documentExtensions, isSessionArchivePath, parserForDocument } from '../models/sessionSource';
 import { appendAppLog } from '../store/useAppLogStore';
 import {
   type RecentDocumentKind,
   useRecentDocumentsStore,
 } from '../store/useRecentDocumentsStore';
 import { useSessionStore } from '../store/useSessionStore';
+import { closeSession, connectSession, createSession } from './sessionActions';
+import { openSessionArchivePath } from './SessionArchive';
+import { inspectDocumentPath, listParsers } from './SessionBridge';
 
 export interface OpenDocumentResult {
   sessionId: string;
@@ -19,12 +16,12 @@ export interface OpenDocumentResult {
   kind: RecentDocumentKind;
 }
 
-export function documentKind(path: string): RecentDocumentKind | null {
-  const lower = path.toLowerCase();
-  if (lower.endsWith('.ugs')) return 'ugs';
-  if (lower.endsWith('.hlog')) return 'hlog';
-  if (lower.endsWith('.ulg')) return 'ulg';
-  return null;
+export async function availableDocumentParsers(): Promise<ParserDescriptor[]> {
+  const current = useSessionStore.getState().parserDescriptors;
+  if (current.length > 0) return current;
+  const parsers = await listParsers();
+  useSessionStore.getState().setParserDescriptors(parsers);
+  return parsers;
 }
 
 function basename(path: string): string {
@@ -32,9 +29,10 @@ function basename(path: string): string {
 }
 
 export async function openDocumentPath(path: string): Promise<OpenDocumentResult> {
-  const kind = documentKind(path);
+  const parsers = await availableDocumentParsers();
+  const kind = isSessionArchivePath(path) ? 'ugs' : parserForDocument(path, parsers)?.id;
   if (!kind) {
-    throw new Error('Unsupported file type. Select a .ugs, .hlog, or .ulg file.');
+    throw new Error(`Unsupported file type. Supported: ${documentExtensions(parsers).map(extension => `.${extension}`).join(', ')}.`);
   }
 
   const pathInfo = await inspectDocumentPath(path);
@@ -65,16 +63,13 @@ export async function openDocumentPath(path: string): Promise<OpenDocumentResult
 
   try {
     await createSession(config);
-    useSessionStore.getState().addSession(config);
     useSessionStore.getState().setActiveSession(sessionId);
-    useSessionStore.getState().setSessionStatusLocally(sessionId, 'loading');
     await connectSession(sessionId);
   } catch (caught) {
-    useSessionStore.getState().removeSessionDef(sessionId);
     try {
-      await removeSession(sessionId);
+      await closeSession(sessionId);
     } catch {
-      // The backend session may not have been created yet.
+      // Failed cleanup leaves the session visible for retry.
     }
     throw caught;
   }

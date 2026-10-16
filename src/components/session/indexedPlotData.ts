@@ -1,5 +1,5 @@
 import type uPlot from 'uplot';
-import type { SessionPlotQueryResponse } from '../../services/SessionBridge';
+import type { SessionPlotQueryResponse } from '../../models/session';
 
 export const INDEXED_PLOT_POINTS_PER_PIXEL = 4;
 export const MIN_INDEXED_PLOT_TARGET_POINTS = 1_600;

@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  RATE_DECAY_REFRESH_MS,
-  type DecodedMessageGroup,
-} from '../../../store/useSessionStore';
+import { RATE_DECAY_REFRESH_MS } from '../../../store/session/defaults';
+import type { DecodedMessageGroup } from '../../../store/session/types';
 import {
   matchesGenericMessageQuery,
   sortMessageGroups,

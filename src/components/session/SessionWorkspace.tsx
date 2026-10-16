@@ -1,14 +1,15 @@
 import { useEffect, useMemo } from 'react';
-import { useSessionStore, selectActiveConfig } from '../../store/useSessionStore';
 import { EMPTY_DYNAMIC_SESSION_PANELS } from '../../models/sessionWorkspace';
-import SessionToolbar from './SessionToolbar';
+import { selectActiveConfig } from '../../store/session/selectors';
+import { useSessionStore } from '../../store/useSessionStore';
 import SessionEmptyState from './SessionEmptyState';
+import SessionToolbar from './SessionToolbar';
+import SessionPanelHost from './workspace/SessionPanelHost';
 import {
   getAvailableBaseSessionPanels,
   getSessionPanelDescriptor,
   scheduleSessionPanelPreload,
 } from './workspace/sessionPanelRegistry';
-import SessionPanelHost from './workspace/SessionPanelHost';
 import SessionTabBar from './workspace/SessionTabBar';
 import SessionWorkspaceError from './workspace/SessionWorkspaceError';
 import { useSessionPanelNavigation } from './workspace/useSessionPanelNavigation';

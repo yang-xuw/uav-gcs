@@ -1,4 +1,4 @@
-import type { SessionRepeatSendEvent } from '../../services/SessionBridge';
+import type { SessionRepeatSendEvent } from '../../models/session';
 
 export function formatRepeatSendProgress(event: SessionRepeatSendEvent): string {
   const sent = event.sentCount.toLocaleString();

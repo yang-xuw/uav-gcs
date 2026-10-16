@@ -1,9 +1,9 @@
 import type {
-  DecodedMessageGroup,
   MavlinkHeartbeatSummary,
   MavlinkProtocolStats,
   MavlinkSourceStats,
-} from '../../../store/useSessionStore';
+} from '../../../store/session/mavlinkStats';
+import type { DecodedMessageGroup } from '../../../store/session/types';
 
 type DecodedField = DecodedMessageGroup['lastMessage']['fields'][number];
 
@@ -47,6 +47,7 @@ export function mavlinkMessageIdLabel(group: DecodedMessageGroup): string {
 function fieldValueToText(field: DecodedField): string {
   switch (field.kind) {
     case 'number':
+      if (field.value == null) return '—';
       return field.unit ? `${field.value} ${field.unit}` : String(field.value);
     case 'string':
       return field.value;

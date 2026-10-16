@@ -1,0 +1,41 @@
+import type {
+  ChannelDescriptor,
+  ChannelSample,
+  DecodedMessage,
+  MavlinkAutopilotVersion,
+  MavlinkParameterValue,
+  RawFrameEvent,
+  RemoteLogCatalogSnapshot,
+  RemoteLogDeleteProgress,
+  RemoteLogDownloadProgress,
+  SessionLogEntry,
+  SessionPeerSnapshotEvent,
+  SessionRepeatSendEvent,
+  SessionStatusEvent,
+} from './session';
+
+interface SessionEventPayloads {
+  'session-status': SessionStatusEvent;
+  'session-repeat-send': SessionRepeatSendEvent;
+  'session-raw-frames': RawFrameEvent[];
+  'session-decoded-messages': DecodedMessage[];
+  'session-channel-descriptors': ChannelDescriptor[];
+  'session-channel-samples': ChannelSample[];
+  'session-logs': SessionLogEntry | SessionLogEntry[];
+  'session-mavlink-params': MavlinkParameterValue[];
+  'session-mavlink-autopilot-versions': MavlinkAutopilotVersion[];
+  'session-peers': SessionPeerSnapshotEvent;
+  'session-remote-log-catalog': RemoteLogCatalogSnapshot;
+  'session-remote-log-download-progress': RemoteLogDownloadProgress[];
+  'session-remote-log-delete-progress': RemoteLogDeleteProgress[];
+}
+
+export type SessionEvent = {
+  [K in keyof SessionEventPayloads]: {
+    sessionId: string;
+    generation: number;
+    deliveryId?: number;
+    name: K;
+    payload: SessionEventPayloads[K];
+  }
+}[keyof SessionEventPayloads];

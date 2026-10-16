@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "test": "vitest",
     "test:run": "vitest run",
+    "test:bench": "vitest bench --run",
     "metadata:px4": "node tools/generate-px4-parameter-metadata.mjs",
     "preview": "vite preview",
     "tauri": "tauri"

@@ -1,12 +1,9 @@
-import { useMemo, useState } from 'react';
 import { Pause, Play, Trash2 } from 'lucide-react';
-import {
-  EMPTY_DECODED_GROUPS,
-  EMPTY_MAVLINK_PROTOCOL_STATS,
-  filterDecodedGroupsByPeer,
-  useSessionStore,
-  type MavlinkProtocolStats,
-} from '../../../store/useSessionStore';
+import { useMemo, useState } from 'react';
+import { EMPTY_DECODED_GROUPS, EMPTY_MAVLINK_PROTOCOL_STATS } from '../../../store/session/defaults';
+import type { MavlinkProtocolStats } from '../../../store/session/mavlinkStats';
+import { filterDecodedGroupsByPeer } from '../../../store/session/peerFilters';
+import { useSessionStore } from '../../../store/useSessionStore';
 import MessageInspectorContent from '../messages/MessageInspectorContent';
 import { useMessageInspector } from '../messages/useMessageInspector';
 import PanelEmptyState from '../shared/PanelEmptyState';
@@ -118,11 +115,10 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
           aria-label={inspector.paused ? 'Resume MAVLink inspector' : 'Pause MAVLink inspector'}
           aria-pressed={inspector.paused}
           title={inspector.paused ? 'Resume MAVLink inspector' : 'Pause MAVLink inspector'}
-          className={`rounded px-1 py-0.5 transition-colors ${
-            inspector.paused
+          className={`rounded px-1 py-0.5 transition-colors ${inspector.paused
               ? 'bg-amber-900/40 text-amber-300'
               : 'text-slate-500 hover:text-slate-300'
-          }`}
+            }`}
         >
           {inspector.paused ? <Play size={12} /> : <Pause size={12} />}
         </button>

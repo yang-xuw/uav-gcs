@@ -1,4 +1,4 @@
-import type { DecodedMessageGroup } from '../../store/useSessionStore';
+import type { DecodedMessageGroup } from '../../store/session/types';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -68,7 +68,7 @@ export default function DecodedMessageDetail({ group, displayedRateHz }: Props) 
               <span className="text-slate-300 break-all">
                 {f.kind === 'number' && (
                   <>
-                    {f.value}
+                    {f.value ?? '—'}
                     {f.unit && <span className="text-slate-500 ml-1">{f.unit}</span>}
                   </>
                 )}
@@ -107,7 +107,7 @@ export default function DecodedMessageDetail({ group, displayedRateHz }: Props) 
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value }: { label: string; value: string; }) {
   return (
     <div className="bg-slate-800 rounded px-2 py-1.5">
       <div className="text-[10px] text-slate-500">{label}</div>

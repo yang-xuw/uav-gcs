@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { SessionLogEntry } from '../../../services/SessionBridge';
-import {
-  EMPTY_LOGS,
-  filterLogsByPeer,
-  useSessionStore,
-} from '../../../store/useSessionStore';
+import type { SessionLogEntry } from '../../../models/session';
+import { EMPTY_LOGS } from '../../../store/session/defaults';
+import { filterLogsByPeer } from '../../../store/session/peerFilters';
+import { useSessionStore } from '../../../store/useSessionStore';
 
 export function useSessionLogPanel(sessionId: string) {
   const allLogs = useSessionStore((state) => (

@@ -1,23 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import {
-  EMPTY_REMOTE_LOG_CATALOG,
-  filterRemoteLogCatalogByPeer,
-  filterRemoteLogDeleteByPeer,
-  filterRemoteLogDownloadByPeer,
-  useSessionStore,
-} from '../../../store/useSessionStore';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  RemoteLogDeleteProgress,
+  RemoteLogDownloadProgress,
+  RemoteLogEntry,
+} from '../../../models/session';
+import { openDocumentPath } from '../../../services/openDocument';
 import {
   cancelMavlinkRemoteLogDownload,
   deleteMavlinkRemoteLogs,
   downloadMavlinkRemoteLog,
   refreshMavlinkRemoteLogs,
-  type RemoteLogDeleteProgress,
-  type RemoteLogEntry,
-  type RemoteLogDownloadProgress,
 } from '../../../services/SessionBridge';
-import { openDocumentPath } from '../../../services/openDocument';
+import { EMPTY_REMOTE_LOG_CATALOG } from '../../../store/session/defaults';
+import {
+  filterRemoteLogCatalogByPeer,
+  filterRemoteLogDeleteByPeer,
+  filterRemoteLogDownloadByPeer,
+} from '../../../store/session/peerFilters';
 import { requestConfirmation } from '../../../store/useConfirmDialogStore';
+import { useSessionStore } from '../../../store/useSessionStore';
 import { showToast } from '../../../store/useToastStore';
 
 interface Props {
@@ -54,10 +56,10 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     (s) => s.remoteLogCatalogBySession[sessionId] ?? EMPTY_REMOTE_LOG_CATALOG,
   );
   const unfilteredDownloadProgress = useSessionStore(
-    (s) => s.remoteLogDownloadBySession[sessionId] ?? null,
+    (s) => s.remoteLogDownloadsBySession[sessionId] ?? null,
   );
   const unfilteredDeleteProgress = useSessionStore(
-    (s) => s.remoteLogDeleteBySession[sessionId] ?? null,
+    (s) => s.remoteLogDeletesBySession[sessionId] ?? null,
   );
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
@@ -268,7 +270,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
                     ? 'Download in progress...'
                     : hasActiveDelete
                       ? 'Deletion in progress...'
-                    : 'Refresh catalog'
+                      : 'Refresh catalog'
             }
             className="px-2 py-0.5 text-[10px] bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
@@ -404,13 +406,12 @@ function DownloadProgressBar({
       {/* Progress bar */}
       <div className="w-full h-1.5 bg-slate-700 rounded-full overflow-hidden mb-1">
         <div
-          className={`h-full rounded-full transition-all duration-300 ${
-            progress.state === 'complete'
+          className={`h-full rounded-full transition-all duration-300 ${progress.state === 'complete'
               ? 'bg-emerald-500'
               : progress.state === 'error'
                 ? 'bg-red-500'
                 : 'bg-cyan-500'
-          }`}
+            }`}
           style={{ width: `${pct}%` }}
         />
       </div>
@@ -431,7 +432,7 @@ function DownloadProgressBar({
   );
 }
 
-function DeleteProgressBar({ progress }: { progress: RemoteLogDeleteProgress }) {
+function DeleteProgressBar({ progress }: { progress: RemoteLogDeleteProgress; }) {
   const pct = progress.totalCount > 0
     ? Math.round((progress.completedCount / progress.totalCount) * 100)
     : 0;
@@ -452,13 +453,12 @@ function DeleteProgressBar({ progress }: { progress: RemoteLogDeleteProgress }) 
       </div>
       <div className="mb-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-700">
         <div
-          className={`h-full rounded-full transition-all duration-300 ${
-            isFailure
+          className={`h-full rounded-full transition-all duration-300 ${isFailure
               ? 'bg-red-500'
               : progress.state === 'complete'
                 ? 'bg-emerald-500'
                 : 'bg-amber-500'
-          }`}
+            }`}
           style={{ width: `${pct}%` }}
         />
       </div>

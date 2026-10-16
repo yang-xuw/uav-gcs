@@ -1,3 +1,4 @@
+import { ListEnd, Pause, Play, Trash2, WrapText } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -7,17 +8,16 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { ListEnd, Pause, Play, Trash2, WrapText } from 'lucide-react';
 import {
-  DEFAULT_MAX_RAW_FRAMES,
-  EMPTY_RAW_FRAMES,
   MAX_RAW_FRAMES,
   MIN_RAW_FRAMES,
-  filterRawFramesByPeer,
-  matchesPeerFilter,
-  useSessionStore,
-} from '../../store/useSessionStore';
-import type { RawFrameEvent } from '../../services/SessionBridge';
+  normalizeBufferLimits,
+  sessionBufferLimits,
+} from '../../models/bufferLimits';
+import type { RawFrameEvent } from '../../models/session';
+import { EMPTY_RAW_FRAMES } from '../../store/session/defaults';
+import { filterRawFramesByPeer, matchesPeerFilter } from '../../store/session/peerFilters';
+import { useSessionStore } from '../../store/useSessionStore';
 import RawFrameList from './RawFrameList';
 import SendComposer from './SendComposer';
 import { PanelToolbar } from './shared/PanelToolbar';
@@ -75,10 +75,7 @@ function shouldIgnoreToolbarWheel(target: EventTarget | null): boolean {
     && Boolean(target.closest('input, textarea, select'));
 }
 
-function normalizeRawFrameLimit(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_MAX_RAW_FRAMES;
-  return clamp(Math.trunc(value), MIN_RAW_FRAMES, MAX_RAW_FRAMES);
-}
+
 
 function splitRawFrames(frames: RawFrameEvent[]) {
   const rx: RawFrameEvent[] = [];
@@ -147,11 +144,10 @@ function SegmentedDisplayMode({ value, onChange }: SegmentedDisplayModeProps) {
         type="button"
         onClick={() => onChange('text')}
         aria-pressed={value === 'text'}
-        className={`h-full w-9 text-[10px] transition-colors ${
-          value === 'text'
-            ? 'bg-slate-700 text-slate-200'
-            : 'text-slate-500 hover:text-slate-300'
-        }`}
+        className={`h-full w-9 text-[10px] transition-colors ${value === 'text'
+          ? 'bg-slate-700 text-slate-200'
+          : 'text-slate-500 hover:text-slate-300'
+          }`}
       >
         Text
       </button>
@@ -159,11 +155,10 @@ function SegmentedDisplayMode({ value, onChange }: SegmentedDisplayModeProps) {
         type="button"
         onClick={() => onChange('hex')}
         aria-pressed={value === 'hex'}
-        className={`h-full w-9 border-l border-slate-700 text-[10px] transition-colors ${
-          value === 'hex'
-            ? 'bg-slate-700 text-slate-200'
-            : 'text-slate-500 hover:text-slate-300'
-        }`}
+        className={`h-full w-9 border-l border-slate-700 text-[10px] transition-colors ${value === 'hex'
+          ? 'bg-slate-700 text-slate-200'
+          : 'text-slate-500 hover:text-slate-300'
+          }`}
       >
         Hex
       </button>
@@ -206,11 +201,10 @@ function PaneToolbar({
         aria-label={`${label} auto-scroll`}
         aria-pressed={autoScroll}
         title={autoScroll ? `${label} auto-scroll on` : `${label} auto-scroll off`}
-        className={`rounded px-1 py-0.5 transition-colors ${
-          autoScroll
-            ? 'bg-cyan-900/40 text-cyan-300'
-            : 'text-slate-500 hover:text-slate-300'
-        }`}
+        className={`rounded px-1 py-0.5 transition-colors ${autoScroll
+          ? 'bg-cyan-900/40 text-cyan-300'
+          : 'text-slate-500 hover:text-slate-300'
+          }`}
       >
         <ListEnd size={12} />
       </button>
@@ -221,11 +215,10 @@ function PaneToolbar({
         aria-label={paused ? `Resume ${label}` : `Pause ${label}`}
         aria-pressed={Boolean(paused)}
         title={paused ? `Resume ${label}` : `Pause ${label}`}
-        className={`rounded px-1 py-0.5 transition-colors ${
-          paused
-            ? 'bg-amber-900/40 text-amber-300'
-            : 'text-slate-500 hover:text-slate-300'
-        }`}
+        className={`rounded px-1 py-0.5 transition-colors ${paused
+          ? 'bg-amber-900/40 text-amber-300'
+          : 'text-slate-500 hover:text-slate-300'
+          }`}
       >
         {paused ? <Play size={12} /> : <Pause size={12} />}
       </button>
@@ -253,11 +246,10 @@ function LineTimeoutControl({
 }: LineTimeoutControlProps) {
   return (
     <div
-      className={`inline-flex h-6 items-center overflow-hidden rounded border transition-colors ${
-        enabled
-          ? 'border-cyan-800 bg-cyan-950/40'
-          : 'border-slate-700 bg-slate-950'
-      }`}
+      className={`inline-flex h-6 items-center overflow-hidden rounded border transition-colors ${enabled
+        ? 'border-cyan-800 bg-cyan-950/40'
+        : 'border-slate-700 bg-slate-950'
+        }`}
     >
       <button
         type="button"
@@ -265,11 +257,10 @@ function LineTimeoutControl({
         aria-label="RX timeout line break"
         aria-pressed={enabled}
         title={enabled ? 'Disable RX timeout line break' : 'Enable RX timeout line break'}
-        className={`flex h-full w-6 items-center justify-center transition-colors ${
-          enabled
-            ? 'text-cyan-300'
-            : 'text-slate-500 hover:text-slate-300'
-        }`}
+        className={`flex h-full w-6 items-center justify-center transition-colors ${enabled
+          ? 'text-cyan-300'
+          : 'text-slate-500 hover:text-slate-300'
+          }`}
       >
         <WrapText size={12} />
       </button>
@@ -425,7 +416,7 @@ export default function IoPanel({ sessionId }: Props) {
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const rawFrameLimit =
-    useSessionStore((s) => s.rawFrameLimitBySession[sessionId] ?? DEFAULT_MAX_RAW_FRAMES);
+    useSessionStore((s) => sessionBufferLimits(s.sessionsById[sessionId]).rawFrames);
   const setRawFrameLimit = useSessionStore((s) => s.setRawFrameLimit);
 
   const [leftPercent, setLeftPercent] = useState(DEFAULT_LEFT_PERCENT);
@@ -522,7 +513,7 @@ export default function IoPanel({ sessionId }: Props) {
   const commitRawFrameLimit = useCallback(
     (el: HTMLInputElement) => {
       const rawValue = Number(el.value);
-      const nextLimit = normalizeRawFrameLimit(rawValue);
+      const nextLimit = normalizeBufferLimits({ rawFrames: rawValue }).rawFrames;
       el.value = String(nextLimit);
       if (nextLimit !== rawFrameLimit) setRawFrameLimit(sessionId, nextLimit);
     },
@@ -533,10 +524,10 @@ export default function IoPanel({ sessionId }: Props) {
     const rawValue = Number(input.value);
     const nextValue = Number.isFinite(rawValue)
       ? clamp(
-          Math.trunc(rawValue),
-          MIN_RX_LINE_TIMEOUT_MS,
-          MAX_RX_LINE_TIMEOUT_MS,
-        )
+        Math.trunc(rawValue),
+        MIN_RX_LINE_TIMEOUT_MS,
+        MAX_RX_LINE_TIMEOUT_MS,
+      )
       : DEFAULT_RX_LINE_TIMEOUT_MS;
     input.value = String(nextValue);
     setRxLineTimeoutMs(nextValue);

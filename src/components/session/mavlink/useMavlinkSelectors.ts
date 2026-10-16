@@ -1,33 +1,29 @@
 import { useMemo } from 'react';
-import type { ChannelSample } from '../../../services/SessionBridge';
-import {
-  EMPTY_CHANNEL_SAMPLES,
-  EMPTY_DECODED_GROUPS,
-  filterChannelSamplesByPeer,
-  filterDecodedGroupsByPeer,
-  useSessionStore,
-  type DecodedMessageGroup,
-} from '../../../store/useSessionStore';
+import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
+import { EMPTY_CHANNEL_SAMPLES, EMPTY_DECODED_GROUPS } from '../../../store/session/defaults';
+import { filterChannelSamplesByPeer, filterDecodedGroupsByPeer } from '../../../store/session/peerFilters';
+import type { DecodedMessageGroup } from '../../../store/session/types';
+import { useSessionStore } from '../../../store/useSessionStore';
 
 function latestChannelValue(
-  sampleMap: Record<string, ChannelSample[]>,
+  sampleMap: ChannelSampleMap,
   key: string,
 ): number | null {
   const samples = sampleMap[key];
   if (!samples || samples.length === 0) return null;
-  const value = samples[samples.length - 1].value;
+  const value = samples.at(-1)!.value;
   return Number.isFinite(value) ? value : null;
 }
 
 function latestValidChannelValue(
-  sampleMap: Record<string, ChannelSample[]>,
+  sampleMap: ChannelSampleMap,
   key: string,
   isValid: (value: number) => boolean,
 ): number | null {
   const samples = sampleMap[key];
   if (!samples) return null;
   for (let index = samples.length - 1; index >= 0; index -= 1) {
-    const value = samples[index].value;
+    const value = samples.at(index)!.value;
     if (Number.isFinite(value) && isValid(value)) return value;
   }
   return null;
@@ -97,7 +93,7 @@ export interface MavlinkFlightState {
 }
 
 export function deriveMavlinkFlightState(
-  sampleMap: Record<string, ChannelSample[]>,
+  sampleMap: ChannelSampleMap,
   groups: Record<string, DecodedMessageGroup>,
 ): MavlinkFlightState {
   const rollRadians = latestChannelValue(sampleMap, 'mavlink.ATTITUDE.roll');

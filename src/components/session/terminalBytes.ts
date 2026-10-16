@@ -1,4 +1,4 @@
-import type { RawFrameEvent } from '../../services/SessionBridge';
+import type { RawFrameEvent } from '../../models/session';
 
 export function decodeTerminalFrameBytes(frame: RawFrameEvent): Uint8Array {
   const tokens = frame.hexPreview.trim().split(/\s+/);

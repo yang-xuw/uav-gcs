@@ -123,12 +123,15 @@ impl LineCsvAdapter {
         let mut values = Vec::new();
         for value_text in value_parts {
             match value_text.parse::<f64>() {
-                Ok(value) => values.push(value),
-                Err(_) => {
+                Ok(value) if value.is_finite() => values.push(value),
+                _ => {
                     Self::push_warning(
                         output,
                         timestamp_ms,
-                        format!("Line CSV frame contains non-numeric value: {}", line),
+                        format!(
+                            "Line CSV frame contains non-finite or non-numeric value: {}",
+                            line
+                        ),
                     );
                     return;
                 }
@@ -176,6 +179,14 @@ impl LineCsvAdapter {
 }
 
 impl ProtocolAdapter for LineCsvAdapter {
+    fn retained_memory_bytes(&self) -> usize {
+        self.buf.capacity()
+            + self
+                .known_channels
+                .iter()
+                .map(|key| 128 + key.capacity())
+                .sum::<usize>()
+    }
     fn on_rx(&mut self, bytes: &[u8], timestamp_ms: u64) -> ProtocolOutput {
         self.buf.extend_from_slice(bytes);
         let mut output = ProtocolOutput::new();
@@ -217,131 +228,5 @@ impl ProtocolAdapter for LineCsvAdapter {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_time_and_variable_numeric_fields() {
-        let mut adapter = LineCsvAdapter::new();
-
-        let output = adapter.on_rx(b"pos: 10, 1.012, -1.013\n", 1234);
-
-        assert_eq!(output.decoded_messages.len(), 1);
-        assert!(output
-            .channel_samples
-            .iter()
-            .any(|sample| sample.channel_key == "pos.time" && sample.value == 0.01));
-        assert!(output
-            .channel_samples
-            .iter()
-            .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.012));
-        assert!(output
-            .channel_samples
-            .iter()
-            .any(|sample| sample.channel_key == "pos.2" && sample.value == -1.013));
-    }
-
-    #[test]
-    fn keeps_partial_frame_until_newline() {
-        let mut adapter = LineCsvAdapter::new();
-
-        let output1 = adapter.on_rx(b"pos: 10, 1", 100);
-        let output2 = adapter.on_rx(b".5\n", 101);
-
-        assert!(output1.decoded_messages.is_empty());
-        assert!(output2
-            .channel_samples
-            .iter()
-            .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
-    }
-
-    #[test]
-    fn keeps_frame_across_many_incomplete_chunks() {
-        let mut adapter = LineCsvAdapter::new();
-
-        let output1 = adapter.on_rx(b"pos", 100);
-        let output2 = adapter.on_rx(b": 10", 101);
-        let output3 = adapter.on_rx(b", 1.", 102);
-        let output4 = adapter.on_rx(b"5\n", 103);
-
-        assert!(output1.decoded_messages.is_empty());
-        assert!(output2.decoded_messages.is_empty());
-        assert!(output3.decoded_messages.is_empty());
-        assert_eq!(output4.decoded_messages.len(), 1);
-        assert!(output4
-            .channel_samples
-            .iter()
-            .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
-    }
-
-    #[test]
-    fn continues_after_malformed_complete_line() {
-        let mut adapter = LineCsvAdapter::new();
-
-        let output = adapter.on_rx(b"broken\npos: 10, 1.5\n", 100);
-
-        assert_eq!(output.decoded_messages.len(), 1);
-        assert!(output
-            .logs
-            .iter()
-            .any(|log| log.message.contains("missing ':'")));
-        assert!(output
-            .channel_samples
-            .iter()
-            .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
-    }
-
-    #[test]
-    fn retains_recent_bytes_after_unbounded_partial_frame() {
-        let mut adapter = LineCsvAdapter::new();
-
-        let long_prefix = vec![b'x'; MAX_BUFFERED_BYTES + 128];
-        let output1 = adapter.on_rx(&long_prefix, 100);
-        let output2 = adapter.on_rx(b"\npos: 10, 1\n", 101);
-
-        assert!(output1
-            .logs
-            .iter()
-            .any(|log| log.message.contains("retained latest")));
-        assert_eq!(output2.decoded_messages.len(), 1);
-        assert!(output2
-            .logs
-            .iter()
-            .any(|log| log.message.contains("missing ':'")));
-        assert!(output2
-            .channel_samples
-            .iter()
-            .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.0));
-    }
-
-    #[test]
-    fn emits_new_descriptors_when_message_grows() {
-        let mut adapter = LineCsvAdapter::new();
-
-        let output = adapter.on_rx(b"pos: 10, 1\npos: 11, 2, 3, 4\n", 100);
-
-        assert!(output
-            .new_channels
-            .iter()
-            .any(|channel| channel.channel_key == "pos.time"
-                && channel.source_message_name.as_deref() == Some("pos")));
-        assert!(output
-            .new_channels
-            .iter()
-            .any(|channel| channel.channel_key == "pos.3"
-                && channel.source_field_key.as_deref() == Some("pos.3")));
-    }
-
-    #[test]
-    fn rejects_non_integer_timestamp() {
-        let mut adapter = LineCsvAdapter::new();
-
-        let output = adapter.on_rx(b"pos: 10.5, 1\n", 100);
-
-        assert!(output.decoded_messages.is_empty());
-        assert!(output
-            .logs
-            .iter()
-            .any(|log| log.message.contains("timestamp")));
-    }
-}
+#[path = "../../../test/rust/protocol/line_csv.rs"]
+mod tests;

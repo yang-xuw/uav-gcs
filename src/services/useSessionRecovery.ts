@@ -1,14 +1,13 @@
 import { useEffect } from 'react';
-import { buildSessionArchive } from './SessionArchive';
-import {
-  clearSessionRecoveries,
-  listSessionRecoveries,
-  saveSessionRecovery,
-} from './SessionBridge';
 import { appendAppLog } from '../store/useAppLogStore';
 import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
 import { useRecoveryStore } from '../store/useRecoveryStore';
 import { useSessionStore } from '../store/useSessionStore';
+import { writeSessionArchive } from './SessionArchive';
+import {
+  clearSessionRecoveries,
+  listSessionRecoveries,
+} from './SessionBridge';
 
 const CLEAN_SHUTDOWN_KEY = 'uav-gcs-clean-shutdown-v1';
 const SNAPSHOT_INTERVAL_MS = 60_000;
@@ -50,7 +49,7 @@ async function writeRecoverySnapshots() {
 
     for (const sessionId of liveSessionIds) {
       try {
-        await saveSessionRecovery(sessionId, JSON.stringify(buildSessionArchive(sessionId)));
+        await writeSessionArchive(sessionId, { recoverySessionId: sessionId });
       } catch (caught) {
         appendAppLog({
           level: 'warn',

@@ -6,7 +6,8 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { RawFrameEvent } from '../../services/SessionBridge';
+import type { RawFrameEvent } from '../../models/session';
+import { RawTextIndex, type TextDisplayRow } from './io/RawTextIndex';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -94,133 +95,9 @@ function sourceLabel(frame: RawFrameEvent): string {
   return frame.peerId ?? '-';
 }
 
-interface TextLogicalLine {
-  key: string;
-  firstFrame: RawFrameEvent;
-  lastTimestampMs: number;
-  sizeBytes: number;
-  text: string;
-}
-
-interface TextDisplayRow {
-  key: string;
-  frame: RawFrameEvent;
-  showMetadata: boolean;
-  sizeBytes: number;
-  text: string;
-}
-
 type DisplayRow =
-  | { kind: 'hex'; key: string; frame: RawFrameEvent }
-  | { kind: 'text'; key: string; row: TextDisplayRow };
-
-function sameSource(a: RawFrameEvent, b: RawFrameEvent): boolean {
-  return a.peerId === b.peerId && a.peerAddr === b.peerAddr;
-}
-
-function splitFrameText(frame: RawFrameEvent): Array<{
-  text: string;
-  endsLine: boolean;
-  sizeBytes: number;
-}> {
-  const normalized = (frame.textPreview ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const parts = normalized.split('\n');
-  const weights = parts.map((part, index) => part.length + (index < parts.length - 1 ? 1 : 0));
-  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
-  let allocatedBytes = 0;
-
-  return parts.map((text, index) => {
-    const isLast = index === parts.length - 1;
-    const sizeBytes = isLast
-      ? frame.sizeBytes - allocatedBytes
-      : totalWeight > 0
-        ? Math.floor((frame.sizeBytes * weights[index]) / totalWeight)
-        : 0;
-    allocatedBytes += sizeBytes;
-    return {
-      text,
-      endsLine: !isLast,
-      sizeBytes,
-    };
-  });
-}
-
-function buildTextLogicalLines(
-  frames: RawFrameEvent[],
-  lineTimeoutMs: number | null,
-): TextLogicalLine[] {
-  const lines: TextLogicalLine[] = [];
-  let current: TextLogicalLine | null = null;
-  let lineSequence = 0;
-
-  const finishCurrent = () => {
-    if (!current) return;
-    lines.push(current);
-    current = null;
-  };
-
-  for (const frame of frames) {
-    const timedOut = current
-      && lineTimeoutMs !== null
-      && frame.timestampMs - current.lastTimestampMs >= lineTimeoutMs;
-    if (current && (timedOut || !sameSource(current.firstFrame, frame))) {
-      finishCurrent();
-    }
-
-    const parts = splitFrameText(frame);
-    for (const part of parts) {
-      if (!current && (part.text.length > 0 || part.endsLine)) {
-        current = {
-          key: `${frame.frameId}:${lineSequence}`,
-          firstFrame: frame,
-          lastTimestampMs: frame.timestampMs,
-          sizeBytes: 0,
-          text: '',
-        };
-        lineSequence += 1;
-      }
-
-      if (current) {
-        current.text += part.text;
-        current.sizeBytes += part.sizeBytes;
-        current.lastTimestampMs = frame.timestampMs;
-      }
-
-      if (part.endsLine) {
-        finishCurrent();
-      }
-    }
-  }
-
-  finishCurrent();
-  return lines;
-}
-
-function wrapTextLines(
-  lines: TextLogicalLine[],
-  maxCharsPerRow: number,
-): TextDisplayRow[] {
-  const rows: TextDisplayRow[] = [];
-
-  for (const line of lines) {
-    const characters = Array.from(line.text.replace(/\t/g, '    '));
-    const segmentCount = Math.max(1, Math.ceil(characters.length / maxCharsPerRow));
-
-    for (let index = 0; index < segmentCount; index += 1) {
-      rows.push({
-        key: `${line.key}:${index}`,
-        frame: line.firstFrame,
-        showMetadata: index === 0,
-        sizeBytes: line.sizeBytes,
-        text: characters
-          .slice(index * maxCharsPerRow, (index + 1) * maxCharsPerRow)
-          .join(''),
-      });
-    }
-  }
-
-  return rows;
-}
+  | { kind: 'hex'; key: string; frame: RawFrameEvent; }
+  | { kind: 'text'; key: string; row: TextDisplayRow; };
 
 // ---------------------------------------------------------------------------
 // Header / row components
@@ -235,9 +112,8 @@ function RawFrameHeader({
 }) {
   return (
     <div
-      className={`sticky top-0 z-10 flex items-center gap-2 border-b border-slate-800 bg-slate-950/95 font-mono text-[10px] uppercase leading-none tracking-normal text-slate-500 backdrop-blur ${
-        showHex ? 'w-max min-w-full' : 'min-w-full'
-      }`}
+      className={`sticky top-0 z-10 flex items-center gap-2 border-b border-slate-800 bg-slate-950/95 font-mono text-[10px] uppercase leading-none tracking-normal text-slate-500 backdrop-blur ${showHex ? 'w-max min-w-full' : 'min-w-full'
+        }`}
       style={{ height: HEADER_HEIGHT_PX, width: showHex ? rowWidth : undefined }}
     >
       <span className="w-28 shrink-0">Time</span>
@@ -498,25 +374,27 @@ export default function RawFrameList({
     MIN_TEXT_CHARS_PER_ROW,
     Math.floor(
       Math.max(TEXT_CHAR_WIDTH_PX, viewportWidth - DATA_ROW_FIXED_WIDTH_PX)
-        / TEXT_CHAR_WIDTH_PX,
+      / TEXT_CHAR_WIDTH_PX,
     ),
   );
-  const displayRows = useMemo<DisplayRow[]>(() => {
+  const textIndex = useMemo(() => new RawTextIndex(), []);
+  const displayRows = useMemo(() => {
     if (showHex) {
-      return frames.map((frame) => ({
-        kind: 'hex',
-        key: `${frame.frameId}:${frame.timestampMs}`,
-        frame,
-      }));
+      // Text layout must not keep an old raw-history snapshot alive in Hex mode.
+      textIndex.update([], maxTextCharsPerRow, lineTimeoutMs);
+      return {
+        length: frames.length,
+        slice: (start: number, end: number): DisplayRow[] => frames.slice(start, end).map(frame => ({
+          kind: 'hex', key: `${frame.frameId}:${frame.timestampMs}`, frame,
+        })),
+      };
     }
-
-    const logicalLines = buildTextLogicalLines(frames, lineTimeoutMs);
-    return wrapTextLines(logicalLines, maxTextCharsPerRow).map((row) => ({
-      kind: 'text',
-      key: row.key,
-      row,
-    }));
-  }, [frames, lineTimeoutMs, maxTextCharsPerRow, showHex]);
+    textIndex.update(frames, maxTextCharsPerRow, lineTimeoutMs);
+    return {
+      length: textIndex.length,
+      slice: (start: number, end: number): DisplayRow[] => textIndex.rows(start, end).map(row => ({ kind: 'text', key: row.key, row })),
+    };
+  }, [frames, lineTimeoutMs, maxTextCharsPerRow, showHex, textIndex]);
 
   const visibleRange = useMemo(() => {
     const visibleHeight = viewportHeight || FALLBACK_VIEWPORT_HEIGHT;

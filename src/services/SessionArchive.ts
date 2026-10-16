@@ -1,69 +1,38 @@
-import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import { join as joinPath } from '@tauri-apps/api/path';
+import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { ChannelSampleBuffer } from '../data/ChannelSampleBuffer';
+import { normalizeBufferLimits, sessionBufferLimits } from '../models/bufferLimits';
+import type { ChannelSample, SaveSessionArchiveResult, SessionConfig } from '../models/session';
+import { isSessionArchivePath } from '../models/sessionSource';
+import { enforceCacheBudget } from '../store/session/cacheBudget';
+import { EMPTY_PLOT_PANEL_UI_STATE } from '../store/session/defaults';
+import { pausePlotUiCharts } from '../store/session/plotState';
+import type { DecodedMessageGroup } from '../store/session/types';
+import { useSessionStore } from '../store/useSessionStore';
 import {
+  ARCHIVE_EXTENSION,
+  ARCHIVE_FORMAT,
+  ARCHIVE_VERSION,
+  type SessionArchiveV1,
+} from './archiveFormat';
+import { readArchive } from './archiveReader';
+import { archiveChunks } from './archiveStream';
+import {
+  abortSessionArchiveWrite,
+  appendSessionArchiveWrite,
+  beginSessionArchiveWrite,
   ensureSessionArchiveDirectory,
+  finishSessionArchiveWrite,
   loadSessionArchive,
-  saveSessionArchive,
-  type ChannelDescriptor,
-  type ChannelSample,
-  type RawFrameEvent,
-  type RemoteLogDownloadProgress,
-  type RemoteLogEntry,
-  type SaveSessionArchiveResult,
-  type SessionConfig,
-  type SessionLogEntry,
-  type SessionPeerInfo,
-  type SessionStatus,
 } from './SessionBridge';
-import {
-  DEFAULT_MAX_RAW_FRAMES,
-  DEFAULT_MAX_SAMPLES_PER_CHANNEL,
-  EMPTY_PLOT_PANEL_UI_STATE,
-  pausePlotUiCharts,
-  type DecodedMessageGroup,
-  type PlotPanelUiState,
-  useSessionStore,
-} from '../store/useSessionStore';
 
-const ARCHIVE_FORMAT = 'uav-gcs.session-archive';
-const ARCHIVE_VERSION = 1;
-const ARCHIVE_EXTENSION = '.ugs';
+let pendingArchiveTask: Promise<void> = Promise.resolve();
 
-export interface SessionArchiveV1 {
-  format: typeof ARCHIVE_FORMAT;
-  version: typeof ARCHIVE_VERSION;
-  savedAtMs: number;
-  app: {
-    name: 'uav-gcs';
-  };
-  capture: {
-    rawFramePayload: 'full-hex';
-    note: string;
-  };
-  session: {
-    config: SessionConfig;
-    status: SessionStatus;
-    statusMessage: string | null;
-    startedAtMs: number;
-    selectedPeerId: string | null;
-    peers: SessionPeerInfo[];
-  };
-  limits: {
-    rawFrames: number;
-    numericSamplesPerChannel: number;
-  };
-  data: {
-    rawFrames: RawFrameEvent[];
-    decodedGroups: Record<string, DecodedMessageGroup>;
-    channelDescriptors: ChannelDescriptor[];
-    channelSamples: Record<string, ChannelSample[]>;
-    logs: SessionLogEntry[];
-    plotUi: PlotPanelUiState;
-    remoteLogs: {
-      catalog: RemoteLogEntry[];
-      download: RemoteLogDownloadProgress | null;
-    };
-  };
+/** Only one archive can hold temporary parsed data or a save snapshot at a time. */
+function scheduleArchiveTask<T>(run: () => Promise<T>): Promise<T> {
+  const task = pendingArchiveTask.then(run);
+  pendingArchiveTask = task.then(() => { }, () => { });
+  return task;
 }
 
 function sanitizeFilenamePart(value: string): string {
@@ -105,32 +74,7 @@ function basename(path: string): string {
   return path.split(/[/\\]/).pop() ?? path;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function parseSessionArchive(archiveJson: string): SessionArchiveV1 {
-  const value: unknown = JSON.parse(archiveJson);
-  if (!isObject(value)) {
-    throw new Error('Archive root is not an object');
-  }
-  if (value.format !== ARCHIVE_FORMAT) {
-    throw new Error('Unsupported archive format');
-  }
-  if (value.version !== ARCHIVE_VERSION) {
-    throw new Error(`Unsupported archive version: ${String(value.version)}`);
-  }
-  if (!isObject(value.session) || !isObject(value.data)) {
-    throw new Error('Archive is missing session data');
-  }
-  const session = value.session;
-  if (!isObject(session.config)) {
-    throw new Error('Archive is missing session config');
-  }
-  return value as unknown as SessionArchiveV1;
-}
-
-function withSessionId<T extends { sessionId: string }>(item: T, sessionId: string): T {
+function withSessionId<T extends { sessionId: string; }>(item: T, sessionId: string): T {
   return { ...item, sessionId };
 }
 
@@ -151,13 +95,25 @@ function rewriteDecodedGroups(
   return next;
 }
 
-function rewriteChannelSamples(
+async function rewriteChannelSamples(
   sampleMap: Record<string, ChannelSample[]> | undefined,
   sessionId: string,
-): Record<string, ChannelSample[]> {
-  const next: Record<string, ChannelSample[]> = {};
+): Promise<Record<string, ChannelSampleBuffer>> {
+  const next: Record<string, ChannelSampleBuffer> = {};
+  let workStarted = performance.now();
   for (const [channelKey, samples] of Object.entries(sampleMap ?? {})) {
-    next[channelKey] = samples.map((sample) => withSessionId(sample, sessionId));
+    let buffer = ChannelSampleBuffer.empty;
+    for (let index = 0; index < samples.length; index += 4096) {
+      const chunk = samples.slice(index, index + 4096);
+      // Parsed archive objects have no external observers yet; reuse them.
+      for (const sample of chunk) sample.sessionId = sessionId;
+      buffer = buffer.append(chunk, samples.length);
+      if (performance.now() - workStarted >= 8) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        workStarted = performance.now();
+      }
+    }
+    next[channelKey] = buffer;
   }
   return next;
 }
@@ -168,15 +124,14 @@ function archiveSessionName(archive: SessionArchiveV1, path: string): string {
   return basename(path).replace(/\.ugs$/i, '') || 'Session Archive';
 }
 
-export function isSessionArchivePath(path: string): boolean {
-  return path.toLowerCase().endsWith(ARCHIVE_EXTENSION);
-}
+export type SessionArchiveSnapshot = Omit<SessionArchiveV1, 'data'> & {
+  data: Omit<SessionArchiveV1['data'], 'channelSamples'> & {
+    channelSamples: Record<string, ChannelSampleBuffer>;
+  };
+};
 
-export function isSessionArchiveConfig(config: SessionConfig): boolean {
-  return config.transport.kind === 'file' && isSessionArchivePath(config.transport.path);
-}
-
-export function buildSessionArchive(sessionId: string): SessionArchiveV1 {
+/** Captures immutable references before asynchronous serialization begins. */
+export function captureSessionArchive(sessionId: string): SessionArchiveSnapshot {
   const state = useSessionStore.getState();
   const config = state.sessionsById[sessionId];
   if (!config) {
@@ -203,9 +158,9 @@ export function buildSessionArchive(sessionId: string): SessionArchiveV1 {
       peers: state.peersBySession[sessionId] ?? [],
     },
     limits: {
-      rawFrames: state.rawFrameLimitBySession[sessionId] ?? DEFAULT_MAX_RAW_FRAMES,
+      rawFrames: sessionBufferLimits(state.sessionsById[sessionId]).rawFrames,
       numericSamplesPerChannel:
-        state.channelSampleLimitBySession[sessionId] ?? DEFAULT_MAX_SAMPLES_PER_CHANNEL,
+        sessionBufferLimits(state.sessionsById[sessionId]).numericSamplesPerChannel,
     },
     data: {
       rawFrames: state.rawFramesBySession[sessionId] ?? [],
@@ -216,7 +171,8 @@ export function buildSessionArchive(sessionId: string): SessionArchiveV1 {
       plotUi: state.plotUiBySession[sessionId] ?? EMPTY_PLOT_PANEL_UI_STATE,
       remoteLogs: {
         catalog: state.remoteLogCatalogBySession[sessionId] ?? [],
-        download: state.remoteLogDownloadBySession[sessionId] ?? null,
+        download: Object.values(state.remoteLogDownloadsBySession[sessionId] ?? {}).at(-1) ?? null,
+        downloadsByPeer: state.remoteLogDownloadsBySession[sessionId] ?? {},
       },
     },
   };
@@ -243,9 +199,28 @@ export async function saveSessionArchiveForSession(
 
   if (!selected) return null;
 
-  const archive = buildSessionArchive(sessionId);
-  const archiveJson = JSON.stringify(archive);
-  return saveSessionArchive(ensureArchiveExtension(selected), archiveJson);
+  return writeSessionArchive(sessionId, { path: ensureArchiveExtension(selected) });
+}
+
+export function writeSessionArchive(
+  sessionId: string, target: { path: string; } | { recoverySessionId: string; },
+): Promise<SaveSessionArchiveResult> {
+  return scheduleArchiveTask(() => writeArchive(sessionId, target));
+}
+
+async function writeArchive(
+  sessionId: string, target: { path: string; } | { recoverySessionId: string; },
+): Promise<SaveSessionArchiveResult> {
+  const snapshot = captureSessionArchive(sessionId);
+  const writeId = await beginSessionArchiveWrite(target);
+  try {
+    for await (const chunk of archiveChunks(snapshot)) await appendSessionArchiveWrite(writeId, chunk);
+    return await finishSessionArchiveWrite(writeId);
+  } catch (error) {
+    // Preserve the original error; the backend also drops failed transactions.
+    await abortSessionArchiveWrite(writeId).catch(() => { });
+    throw error;
+  }
 }
 
 export interface OpenSessionArchiveResult {
@@ -256,13 +231,18 @@ export interface OpenSessionArchiveResult {
   logCount: number;
 }
 
-export async function openSessionArchivePath(path: string): Promise<OpenSessionArchiveResult> {
+export function openSessionArchivePath(path: string): Promise<OpenSessionArchiveResult> {
+  return scheduleArchiveTask(() => restoreArchive(path));
+}
+
+async function restoreArchive(path: string): Promise<OpenSessionArchiveResult> {
   const loaded = await loadSessionArchive(path);
-  const archive = parseSessionArchive(loaded.archiveJson);
+  const archive = await readArchive(loaded.archiveJson);
   const sessionId = crypto.randomUUID();
   const config: SessionConfig = {
     ...archive.session.config,
     id: sessionId,
+    limits: normalizeBufferLimits({ ...archive.session.config.limits, ...archive.limits }),
     name: archiveSessionName(archive, loaded.path),
     transport: {
       kind: 'file',
@@ -278,17 +258,21 @@ export async function openSessionArchivePath(path: string): Promise<OpenSessionA
   const channelDescriptors = (archive.data.channelDescriptors ?? []).map((descriptor) =>
     withSessionId(descriptor, sessionId),
   );
-  const channelSamples = rewriteChannelSamples(archive.data.channelSamples, sessionId);
+  const channelSamples = await rewriteChannelSamples(archive.data.channelSamples, sessionId);
   const logs = (archive.data.logs ?? []).map((entry) => withSessionId(entry, sessionId));
   const remoteCatalog = (archive.data.remoteLogs?.catalog ?? []).map((entry) =>
     withSessionId(entry, sessionId),
   );
-  const remoteDownload = archive.data.remoteLogs?.download
-    ? withSessionId(archive.data.remoteLogs.download, sessionId)
-    : null;
+  const remoteDownloads = Object.fromEntries(
+    Object.entries(archive.data.remoteLogs?.downloadsByPeer ?? (archive.data.remoteLogs?.download
+      ? { [archive.data.remoteLogs.download.peerId ?? 'local']: archive.data.remoteLogs.download }
+      : {})).map(([peer, progress]) => [peer, withSessionId(progress, sessionId)]),
+  );
   const plotUi = pausePlotUiCharts(archive.data.plotUi ?? EMPTY_PLOT_PANEL_UI_STATE);
 
-  useSessionStore.setState((state) => ({
+  const state = useSessionStore.getState();
+  const candidate = enforceCacheBudget(state, {
+    ...state,
     sessionsById: {
       ...state.sessionsById,
       [sessionId]: config,
@@ -325,15 +309,6 @@ export async function openSessionArchivePath(path: string): Promise<OpenSessionA
       ...state.channelSamplesBySession,
       [sessionId]: channelSamples,
     },
-    rawFrameLimitBySession: {
-      ...state.rawFrameLimitBySession,
-      [sessionId]: archive.limits?.rawFrames ?? Math.max(rawFrames.length, DEFAULT_MAX_RAW_FRAMES),
-    },
-    channelSampleLimitBySession: {
-      ...state.channelSampleLimitBySession,
-      [sessionId]:
-        archive.limits?.numericSamplesPerChannel ?? DEFAULT_MAX_SAMPLES_PER_CHANNEL,
-    },
     logsBySession: {
       ...state.logsBySession,
       [sessionId]: logs,
@@ -354,14 +329,17 @@ export async function openSessionArchivePath(path: string): Promise<OpenSessionA
       ...state.remoteLogCatalogBySession,
       [sessionId]: remoteCatalog,
     },
-    remoteLogDownloadBySession: {
-      ...state.remoteLogDownloadBySession,
-      [sessionId]: remoteDownload,
+    remoteLogDownloadsBySession: {
+      ...state.remoteLogDownloadsBySession,
+      [sessionId]: remoteDownloads,
     },
     workspaceErrorsBySession: {
       ...state.workspaceErrorsBySession,
     },
-  }));
+  });
+  const budgetError = candidate.cacheErrorsBySession[sessionId];
+  if (budgetError) throw new Error(budgetError);
+  useSessionStore.setState(candidate, true);
 
   return {
     sessionId,

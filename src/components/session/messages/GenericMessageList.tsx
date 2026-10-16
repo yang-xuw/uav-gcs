@@ -1,4 +1,4 @@
-import type { DecodedMessageGroup } from '../../../store/useSessionStore';
+import type { DecodedMessageGroup } from '../../../store/session/types';
 import {
   computeMessageRate,
   formatMessageTimestamp,
@@ -27,11 +27,10 @@ export default function GenericMessageList({
             <div
               key={group.messageKey}
               onClick={() => onSelect(group.messageKey)}
-              className={`cursor-pointer border-b border-l-2 border-slate-800/50 px-2 py-1.5 transition-colors ${
-                selected
+              className={`cursor-pointer border-b border-l-2 border-slate-800/50 px-2 py-1.5 transition-colors ${selected
                   ? 'border-l-emerald-400 bg-slate-800'
                   : 'border-l-transparent hover:bg-slate-900'
-              }`}
+                }`}
             >
               <div className="truncate font-mono text-[11px] text-slate-200">
                 {group.messageName}

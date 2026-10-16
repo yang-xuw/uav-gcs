@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { SessionRecoveryInfo } from '../services/SessionBridge';
+import type { SessionRecoveryInfo } from '../models/session';
 
 interface RecoveryState {
   entries: SessionRecoveryInfo[];

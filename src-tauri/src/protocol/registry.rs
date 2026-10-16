@@ -1,160 +1,184 @@
+//! Registration, source compatibility, and construction for every parser.
 use crate::protocol::ProtocolAdapter;
-use crate::session::types::{ParserCapabilities, ParserDescriptor};
+use crate::session::types::{
+    ParserCapabilities, ParserConfig, ParserDescriptor, ParserSourceKind, TransportConfig,
+};
 
-// ---------------------------------------------------------------------------
-// Registry
-// ---------------------------------------------------------------------------
+struct Registration {
+    id: &'static str,
+    name: &'static str,
+    source: ParserSourceKind,
+    extensions: &'static [&'static str],
+    decoded: bool,
+    numeric: bool,
+    panel: Option<&'static str>,
+    tx: bool,
+    indexed_plot: bool,
+    create: fn() -> Box<dyn ProtocolAdapter>,
+}
 
-/// Returns descriptors for all registered protocol adapters.
+// Add a parser in one place; the UI consumes these descriptors over IPC.
+const PARSERS: &[Registration] = &[
+    Registration {
+        id: "raw",
+        name: "Raw",
+        source: ParserSourceKind::Live,
+        extensions: &[],
+        decoded: false,
+        numeric: false,
+        panel: None,
+        tx: false,
+        indexed_plot: false,
+        create: || Box::new(super::raw::RawAdapter),
+    },
+    Registration {
+        id: "terminal",
+        name: "Terminal",
+        source: ParserSourceKind::Live,
+        extensions: &[],
+        decoded: false,
+        numeric: false,
+        panel: None,
+        tx: false,
+        indexed_plot: false,
+        create: || Box::new(super::raw::RawAdapter),
+    },
+    Registration {
+        id: "mavlink",
+        name: "MAVLink",
+        source: ParserSourceKind::Live,
+        extensions: &[],
+        decoded: true,
+        numeric: true,
+        panel: Some("mavlink-flight"),
+        tx: true,
+        indexed_plot: false,
+        create: || Box::new(super::mavlink::MavlinkAdapter::new()),
+    },
+    Registration {
+        id: "line-csv",
+        name: "Line CSV",
+        source: ParserSourceKind::Live,
+        extensions: &[],
+        decoded: true,
+        numeric: true,
+        panel: None,
+        tx: false,
+        indexed_plot: false,
+        create: || Box::new(super::line_csv::LineCsvAdapter::new()),
+    },
+    Registration {
+        id: "hlg",
+        name: "HLG",
+        source: ParserSourceKind::File,
+        extensions: &["hlg"],
+        decoded: true,
+        numeric: true,
+        panel: None,
+        tx: false,
+        indexed_plot: false,
+        create: || Box::new(super::hlg::HlgAdapter::new()),
+    },
+    Registration {
+        id: "hlog",
+        name: "HLOG",
+        source: ParserSourceKind::File,
+        extensions: &["hlog"],
+        decoded: true,
+        numeric: true,
+        panel: None,
+        tx: false,
+        indexed_plot: true,
+        create: || Box::new(super::hlog::HlogAdapter::new()),
+    },
+    Registration {
+        id: "ulg",
+        name: "ULG",
+        source: ParserSourceKind::File,
+        extensions: &["ulg"],
+        decoded: true,
+        numeric: true,
+        panel: None,
+        tx: false,
+        indexed_plot: false,
+        create: || Box::new(super::ulg::UlgAdapter::new()),
+    },
+];
+
 pub fn list_parsers() -> Vec<ParserDescriptor> {
-    vec![
-        ParserDescriptor {
-            id: "raw".into(),
-            display_name: "Raw".into(),
+    PARSERS
+        .iter()
+        .map(|parser| ParserDescriptor {
+            id: parser.id.into(),
+            display_name: parser.name.into(),
+            source_kind: parser.source,
+            file_extensions: parser.extensions.iter().map(|ext| (*ext).into()).collect(),
             capabilities: ParserCapabilities {
-                decoded_view: false,
-                numeric_channels: false,
-                protocol_panel: None,
-                tx_templates: false,
+                decoded_view: parser.decoded,
+                numeric_channels: parser.numeric,
+                protocol_panel: parser.panel.map(str::to_string),
+                tx_templates: parser.tx,
+                indexed_plot: parser.indexed_plot,
             },
             default_options: None,
-        },
-        ParserDescriptor {
-            id: "terminal".into(),
-            display_name: "Terminal".into(),
-            capabilities: ParserCapabilities {
-                decoded_view: false,
-                numeric_channels: false,
-                protocol_panel: None,
-                tx_templates: false,
-            },
-            default_options: None,
-        },
-        ParserDescriptor {
-            id: "mavlink".into(),
-            display_name: "MAVLink".into(),
-            capabilities: ParserCapabilities {
-                decoded_view: true,
-                numeric_channels: true,
-                protocol_panel: Some("mavlink-flight".into()),
-                tx_templates: true,
-            },
-            default_options: None,
-        },
-        ParserDescriptor {
-            id: "line-csv".into(),
-            display_name: "Line CSV".into(),
-            capabilities: ParserCapabilities {
-                decoded_view: true,
-                numeric_channels: true,
-                protocol_panel: None,
-                tx_templates: false,
-            },
-            default_options: None,
-        },
-        ParserDescriptor {
-            id: "hlog".into(),
-            display_name: "HLOG".into(),
-            capabilities: ParserCapabilities {
-                decoded_view: true,
-                numeric_channels: true,
-                protocol_panel: None,
-                tx_templates: false,
-            },
-            default_options: None,
-        },
-        ParserDescriptor {
-            id: "ulg".into(),
-            display_name: "ULG".into(),
-            capabilities: ParserCapabilities {
-                decoded_view: true,
-                numeric_channels: true,
-                protocol_panel: None,
-                tx_templates: false,
-            },
-            default_options: None,
-        },
-    ]
+        })
+        .collect()
 }
 
-/// Instantiate a protocol adapter by id.
+fn registration(id: &str) -> Result<&'static Registration, String> {
+    PARSERS
+        .iter()
+        .find(|parser| parser.id == id)
+        .ok_or_else(|| format!("Unknown parser id: {id}"))
+}
+
 pub fn create_parser(id: &str) -> Result<Box<dyn ProtocolAdapter>, String> {
-    match id {
-        "raw" | "terminal" => Ok(Box::new(super::raw::RawAdapter)),
-        "mavlink" => Ok(Box::new(super::mavlink::MavlinkAdapter::new())),
-        "line-csv" => Ok(Box::new(super::line_csv::LineCsvAdapter::new())),
-        "hlog" => Ok(Box::new(super::hlog::HlogAdapter::new())),
-        "ulg" => Ok(Box::new(super::ulg::UlgAdapter::new())),
-        other => Err(format!("Unknown parser id: {}", other)),
-    }
+    Ok((registration(id)?.create)())
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+pub fn validate_config(config: &ParserConfig, transport: &TransportConfig) -> Result<(), String> {
+    let parser = registration(config.id())?;
+    let is_file = matches!(transport, TransportConfig::File { .. });
+    if is_file != (parser.source == ParserSourceKind::File) {
+        return Err(format!(
+            "{} parser requires {} transport",
+            parser.name,
+            if parser.source == ParserSourceKind::File {
+                "file"
+            } else {
+                "live"
+            }
+        ));
+    }
+    if matches!(
+        transport,
+        TransportConfig::File {
+            read_only: false,
+            ..
+        }
+    ) {
+        return Err("File transport must be read-only".into());
+    }
+    // Legacy configs may carry options. Empty/default objects remain compatible;
+    // reject unsupported explicit settings instead of silently ignoring them.
+    let serialized = serde_json::to_value(config).map_err(|error| error.to_string())?;
+    if let Some(options) = serialized
+        .get("options")
+        .filter(|options| !options.is_null())
+    {
+        let is_empty = options
+            .as_object()
+            .is_some_and(|fields| fields.values().all(|value| value.is_null()));
+        if !is_empty {
+            return Err(format!(
+                "{} parser does not support configurable options",
+                parser.name
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn list_parsers_returns_all() {
-        let parsers = list_parsers();
-        assert!(parsers.iter().any(|p| p.id == "raw"));
-        let terminal = parsers
-            .iter()
-            .find(|parser| parser.id == "terminal")
-            .expect("terminal parser should be registered");
-        assert_eq!(terminal.display_name, "Terminal");
-        assert!(!terminal.capabilities.decoded_view);
-        assert!(!terminal.capabilities.numeric_channels);
-        assert!(terminal.capabilities.protocol_panel.is_none());
-        assert!(!terminal.capabilities.tx_templates);
-        assert!(parsers.iter().any(|p| p.id == "mavlink"));
-        assert!(parsers.iter().any(|p| p.id == "line-csv"));
-        assert!(parsers.iter().any(|p| p.id == "hlog"));
-        assert!(parsers.iter().any(|p| p.id == "ulg"));
-    }
-
-    #[test]
-    fn create_raw_parser() {
-        let adapter = create_parser("raw");
-        assert!(adapter.is_ok());
-    }
-
-    #[test]
-    fn create_terminal_parser() {
-        let adapter = create_parser("terminal");
-        assert!(adapter.is_ok());
-    }
-
-    #[test]
-    fn create_mavlink_parser() {
-        let adapter = create_parser("mavlink");
-        assert!(adapter.is_ok());
-    }
-
-    #[test]
-    fn create_hlog_parser() {
-        let adapter = create_parser("hlog");
-        assert!(adapter.is_ok());
-    }
-
-    #[test]
-    fn create_line_csv_parser() {
-        let adapter = create_parser("line-csv");
-        assert!(adapter.is_ok());
-    }
-
-    #[test]
-    fn create_ulg_parser() {
-        let adapter = create_parser("ulg");
-        assert!(adapter.is_ok());
-    }
-
-    #[test]
-    fn create_unknown_parser_fails() {
-        let adapter = create_parser("nonexistent");
-        assert!(adapter.is_err());
-    }
-}
+#[path = "../../../test/rust/protocol/registry.rs"]
+mod tests;

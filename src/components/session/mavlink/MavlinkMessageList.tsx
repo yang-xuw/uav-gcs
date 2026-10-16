@@ -1,4 +1,4 @@
-import type { DecodedMessageGroup } from '../../../store/useSessionStore';
+import type { DecodedMessageGroup } from '../../../store/session/types';
 import {
   computeMessageRate,
   formatMessageTimestamp,
@@ -39,11 +39,10 @@ export default function MavlinkMessageList({
               key={group.messageKey}
               type="button"
               onClick={() => onSelect(group.messageKey)}
-              className={`grid w-full grid-cols-[minmax(0,1fr)_3.5rem_4.5rem_4rem_5.5rem] gap-2 border-b border-l-2 border-slate-800/60 px-3 py-2 text-left tabular-nums transition-colors ${
-                selected
+              className={`grid w-full grid-cols-[minmax(0,1fr)_3.5rem_4.5rem_4rem_5.5rem] gap-2 border-b border-l-2 border-slate-800/60 px-3 py-2 text-left tabular-nums transition-colors ${selected
                   ? 'border-l-emerald-400 bg-slate-800'
                   : 'border-l-transparent hover:bg-slate-900'
-              }`}
+                }`}
             >
               <span className="min-w-0">
                 <span className="block truncate font-mono text-[11px] text-slate-200">

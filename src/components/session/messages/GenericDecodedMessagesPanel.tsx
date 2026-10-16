@@ -1,9 +1,7 @@
 import { useMemo } from 'react';
-import {
-  EMPTY_DECODED_GROUPS,
-  filterDecodedGroupsByPeer,
-  useSessionStore,
-} from '../../../store/useSessionStore';
+import { EMPTY_DECODED_GROUPS } from '../../../store/session/defaults';
+import { filterDecodedGroupsByPeer } from '../../../store/session/peerFilters';
+import { useSessionStore } from '../../../store/useSessionStore';
 import PanelEmptyState from '../shared/PanelEmptyState';
 import { PanelToolbar, PanelToolbarSpacer } from '../shared/PanelToolbar';
 import GenericMessageList from './GenericMessageList';
@@ -89,11 +87,10 @@ export default function GenericDecodedMessagesPanel({ sessionId }: Props) {
         <PanelToolbarSpacer />
         <button
           onClick={inspector.togglePause}
-          className={`rounded px-2 py-0.5 text-[10px] ${
-            inspector.paused
+          className={`rounded px-2 py-0.5 text-[10px] ${inspector.paused
               ? 'bg-amber-900/40 text-amber-300'
               : 'text-slate-500 hover:text-slate-300'
-          }`}
+            }`}
         >
           {inspector.paused ? 'Paused' : 'Pause'}
         </button>

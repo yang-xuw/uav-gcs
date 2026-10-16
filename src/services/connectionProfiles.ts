@@ -1,11 +1,7 @@
-import {
-  createSession,
-  type ParserConfig,
-  type SessionConfig,
-  type TransportConfig,
-} from './SessionBridge';
+import type { ParserConfig, SessionConfig, TransportConfig } from '../models/session';
 import { appendAppLog } from '../store/useAppLogStore';
 import { useSessionStore } from '../store/useSessionStore';
+import { createSession } from './sessionActions';
 
 const STORAGE_KEY = 'uav-gcs-connection-profiles-v1';
 
@@ -80,7 +76,6 @@ export function initializeConnectionProfiles(): Promise<void> {
       if (useSessionStore.getState().sessionsById[profile.id]) continue;
       try {
         await createSession(profile);
-        useSessionStore.getState().addSession(profile);
         useSessionStore.getState().setSessionStatusLocally(profile.id, 'idle');
       } catch (caught) {
         const message = caught instanceof Error ? caught.message : String(caught);

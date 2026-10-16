@@ -8,7 +8,14 @@ MAVLink command generation, and the PX4 bootloader protocol.
 
 - Keep transport and binary protocol work in Rust.
 - Keep React components focused on rendering and interaction.
-- Use `SessionBridge.ts` for session IPC and `TauriBridge.ts` for bootloader IPC.
+- Remove superseded implementations and migrate their callers; do not keep unused compatibility exports.
+- Keep tests under root `test/`, not beside production source: frontend tests in
+  `test/frontend/`, Rust tests in `test/rust/`, and manual simulators in
+  `test/simulators/`. Mirror the corresponding source paths. Frontend tests use
+  the test-only `@src/` alias; Rust unit tests are loaded with `#[cfg(test)]` and
+  `#[path]` so private implementation access does not require wider visibility.
+- Use `sessionActions.ts` for session lifecycle operations, `SessionBridge.ts` for IPC,
+  and `TauriBridge.ts` for bootloader IPC. Shared contracts live in `models/`.
 - Register every new Tauri command in `src-tauri/src/lib.rs`.
 - Preserve existing session, parser, and store contracts when adding panels.
 - Register session panels through `workspace/sessionPanelRegistry.ts`; keep tab
@@ -28,8 +35,8 @@ MAVLink command generation, and the PX4 bootloader protocol.
 
 - Live sessions over serial, TCP client, TCP server, and UDP.
 - Peer-aware TCP server and UDP sessions with source selection and targeted TX.
-- Parsers: Raw, MAVLink, Line CSV, HLOG, and ULG.
-- Unified `.ugs`, `.hlog`, and `.ulg` file opening from the sidebar.
+- Parsers: Raw, MAVLink, Line CSV, HLG, HLOG, and ULG.
+- Unified `.ugs`, `.hlg`, `.hlog`, and `.ulg` file opening from the sidebar.
 - Persisted live connection profiles, restored disconnected at startup.
 - Recent document shortcuts with path validation and stale-entry removal.
 - `.ugs` session archive save/load, including raw history, decoded data,
@@ -74,107 +81,40 @@ MAVLink command generation, and the PX4 bootloader protocol.
 | Serial | `serialport` crate 4.9 |
 | Native dialogs | `tauri-plugin-dialog` 2 |
 
-## Architecture
+## Architecture and Reading Guide
 
-```text
-Flight controller / simulator / local file
-        |
-        v
-Rust transport
-  serial | tcp_client | tcp_server | udp | file
-        |
-        v
-Rust ProtocolAdapter
-  raw | mavlink | line-csv | hlog | ulg
-        |
-        | Tauri commands and typed events
-        v
-src/services/SessionBridge.ts
-        |
-        v
-src/store/useSessionStore.ts
-        |
-        v
-React session panels
-```
+See [README.md](README.md) for development commands and code entry points,
+[md/architecture.md](md/architecture.md) for data flow and ownership, and
+[md/adding-protocol.md](md/adding-protocol.md) for the extension workflow.
+
+- `session/manager.rs` registers definitions and workers. `session/worker/`
+  owns live I/O, peer routing, repeat TX, and file lifecycles.
+- `session/file_source.rs` drains bounded parser batches and checks cancellation.
+- `session/events.rs` is the single protocol-output-to-IPC boundary.
+  `session/delivery.rs` bounds pending events and parser allocations; telemetry
+  credits return only after frontend application. Disconnect wakes blocked producers.
+- `protocol/registry.rs` declares construction, source kind, extensions, and capabilities.
+- `protocol/mavlink/` separates framing, parameters, catalog, download, deletion,
+  idle scheduling, and local files. The adapter owns their separate state structs.
+- `src/models/` holds IPC and plot contracts without React/Tauri dependencies.
+- `src/store/session/` contains runtime, telemetry, parameter, remote-log and
+  workspace reducers. `useSessionStore.ts` composes them and enforces cache budgets
+  at the write boundary. `models/bufferLimits.ts` owns defaults and normalization;
+  `SessionConfig.limits` is the single frontend cache configuration.
+- `src/data/ChannelSampleBuffer.ts` shares immutable chunks when samples arrive.
+- `PlotChartPanel` renders controls; `plot/PlotController` owns uPlot, frame scheduling and teardown.
+  `PlotViewport` owns axis state, `IndexedPlotSource` invalidates stale queries, and
+  `sampleWindow` locates retained time windows without a full history scan.
+- `protocol/hlog/` separates schema decoding, summary indexes and disk queries;
+  `protocol/ulg/` separates field decoding and flight-derived channels.
+- `bootloader/` separates wire commands, detection and flashing.
+- `archiveStream.ts` and Rust `archive.rs` save bounded chunks through a temporary file;
+  `archiveReader.worker.ts` validates nested UGS structures before store hydration.
+- Rust-generated IPC fixtures in `test/frontend/fixtures/` are checked by Cargo and TypeScript.
+  Regenerate them with `UPDATE_SESSION_CONTRACTS=1 cargo test --manifest-path src-tauri/Cargo.toml --lib typescript_session_contract`.
 
 The frontend must not open sockets or serial ports, parse binary MAVLink/ULG
 frames, or compute protocol checksums.
-
-## Project Layout
-
-```text
-src/
-├── App.tsx                         # UAV GCS shell and global dialogs
-├── index.css                       # Tailwind and uPlot/scrollbar overrides
-├── components/
-│   ├── AppLogPanel.tsx              # Embedded application diagnostics
-│   ├── SettingsDialog.tsx           # Preferences, recovery, and About info
-│   ├── BootloaderDialog.tsx         # Persistent embedded firmware panel
-│   ├── ToolsWorkspace.tsx          # Application-level utilities
-│   ├── WorkspaceSidebar.tsx        # Live/Logs/Tools rail and resource list
-│   └── session/
-│       ├── OpenFileButton.tsx      # Opens .ugs/.hlog/.ulg from Logs
-│       ├── SessionCreateDialog.tsx # Live transports and parser selection
-│       ├── SessionToolbar.tsx      # Connect state and peer selector
-│       ├── SessionWorkspace.tsx    # Session shell composition
-│       ├── workspace/              # Panel registry, navigation, tabs, and host
-│       ├── shared/                 # Shared toolbar, empty state, and split pane
-│       ├── events/                 # Event panel state and log list
-│       ├── messages/               # Shared decoded-message inspector building blocks
-│       ├── IoPanel.tsx             # RX/TX workspace
-│       ├── RawFrameList.tsx        # Virtualized complete raw-data display
-│       ├── SendComposer.tsx
-│       ├── DecodedMessagesPanel.tsx
-│       ├── PlotPanel.tsx           # Plot dashboard and ULG overview preset
-│       ├── PlotChartPanel.tsx      # One uPlot instance
-│       ├── ProtocolPanelHost.tsx
-│       ├── SessionLogPanel.tsx
-│       └── mavlink/
-│           ├── MavlinkDecodedPanel.tsx
-│           ├── MavlinkFlightPanel.tsx
-│           ├── flight/             # Read-only flight overview, map, and telemetry cards
-│           ├── MavlinkParameterPanel.tsx
-│           ├── MavlinkLogBrowserPanel.tsx
-│           └── useMavlinkSelectors.ts
-├── data/
-│   ├── px4ParameterMetadata.ts
-│   ├── px4ParameterMetadataTypes.ts
-│   └── px4ParameterMetadata.generated.ts
-├── services/
-│   ├── SessionArchive.ts
-│   ├── SessionBridge.ts
-│   ├── connectionProfiles.ts        # Persisted live connection definitions
-│   ├── openDocument.ts              # Validated shared document-open workflow
-│   ├── useSessionRecovery.ts        # Optional periodic recovery snapshots
-│   ├── TauriBridge.ts
-│   └── useSessionEvents.ts
-└── store/
-    ├── useRecentDocumentsStore.ts
-    ├── useRecoveryStore.ts
-    ├── useSessionStore.ts
-    └── useAppLogStore.ts
-
-src-tauri/src/
-├── lib.rs                           # Commands, plugins, managed state
-├── bootloader.rs
-├── session/
-│   ├── manager.rs                   # Workers, batching, peer routing
-│   └── types.rs
-├── transport/
-│   ├── serial.rs
-│   ├── tcp_client.rs
-│   ├── tcp_server.rs
-│   ├── udp.rs
-│   └── file.rs
-└── protocol/
-    ├── registry.rs
-    ├── raw.rs
-    ├── mavlink.rs
-    ├── line_csv.rs
-    ├── hlog.rs
-    └── ulg.rs
-```
 
 ## Session Model
 
@@ -192,10 +132,11 @@ src-tauri/src/
 - `raw`: I/O only.
 - `mavlink`: decoded data, numeric channels, flight tools, parameters, SD logs.
 - `line-csv`: newline-delimited `name: timestamp_ms, value...` records.
+- `hlg`: HLG v1 files with embedded JSON schemas and CRC-checked records.
 - `hlog`: HLOG format v2 files; legacy HLOG formats are intentionally unsupported.
 - `ulg`: PX4 ULog files with complete retained samples.
 
-File transport accepts only HLOG or ULG parsers and must be read-only.
+File transport accepts only HLG, HLOG, or ULG parsers and must be read-only.
 
 ### Status
 
@@ -223,14 +164,18 @@ until the user retries.
 
 `TransportReadEvent` carries optional peer metadata. Decoded messages, channels,
 samples, logs, parameter events, and remote-log events are scoped to that peer.
-The toolbar peer selector filters the whole workspace.
+The toolbar peer selector filters the whole workspace. Protocol commands require
+a selected peer when multiple peers are present. Catalog snapshots retain session
+and peer identity even when empty; download and deletion progress are kept per peer.
 
 ## IPC and Events
 
-Primary commands include session CRUD, connect/disconnect, byte/text/hex TX,
+Primary commands include session CRUD, connect/disconnect, byte TX,
 repeat TX, parser listing, protocol commands, and session archive save/load.
 
-Primary events:
+All session events use the `session-event` envelope `{ sessionId, generation, name, payload, deliveryId? }`.
+The frontend rejects stale generations; raw frame IDs also include the generation.
+The payload names are:
 
 - `session-status`
 - `session-raw-frames`
@@ -243,8 +188,15 @@ Primary events:
 - `session-remote-log-catalog`
 - `session-remote-log-download-progress`
 
-`useSessionEvents.ts` batches high-volume frontend updates. Rust also batches raw
+`useSessionEvents.ts` batches high-volume frontend updates and flushes pending
+data before applying lifecycle events. Reducers ignore events for removed sessions. Rust also batches raw
 frames and numeric samples before emitting them.
+
+Non-status events carry delivery credits; acknowledge them after store application,
+including ignored stale events. Reject over-budget file loads with an error and stop
+the producer. Never silently thin file data to satisfy a memory budget. Retained-data
+estimates are not total process RSS. See [md/resource-limits.md](md/resource-limits.md)
+for budget scope, defaults, queue sizes and failure behavior.
 
 ## I/O Panel
 
@@ -253,6 +205,7 @@ frames and numeric samples before emitting them.
 - Rust sends complete raw-frame representations; it no longer truncates preview
   data.
 - Text rows honor received newlines and wrap to the current panel width.
+- `RawTextIndex` processes appended frames incrementally and generates visible rows only.
 - Optional RX timeout line breaking starts the next logical line when the gap
   between receive chunks reaches the configured threshold.
 - Raw-frame limit: default 10,000, range 100 to 100,000.
@@ -265,6 +218,7 @@ frames and numeric samples before emitting them.
   loss/sequence statistics.
 - Parameter UI treats the live vehicle list as authoritative. Generated PX4
   metadata adds groups, descriptions, units, ranges, and enum options.
+- Parameter rows are virtualized; keep the active editor mounted while scrolling.
 - Regenerate metadata with:
 
 ```bash
@@ -288,6 +242,8 @@ Important behavior:
 - X panning is available while paused.
 - Auto Y follows visible non-hidden data; Fix Y supports manual pan/zoom.
 - ULG data is not thinned. The default per-channel limit is 5,000,000.
+- ULG emits complete sample batches during parsing instead of retaining and
+  replaying a second full numeric history at EOF. Frontend memory budgets still apply.
 - Active HLOG file sessions use indexed, disk-backed time plots. The parser
   keeps a sparse file-offset index plus an in-memory multi-resolution Min/Max
   pyramid instead of expanding every source sample into frontend state.
@@ -305,7 +261,7 @@ Important behavior:
 ### ULG Flight Overview
 
 When a completed `.ulg` or `.partial.ulg` file has no existing charts, the Plot
-panel applies one two-column preset after sample batches settle:
+panel applies one two-column preset after the ready-event data flush:
 
 1. XY Flight Path
 2. Altitude actual/setpoint
@@ -323,14 +279,15 @@ Missing topics are skipped. The ULG parser adds only the canonical derived
 channels needed by this preset: Euler attitude in degrees, angular rates in
 degrees/second, and positive-up altitude.
 
-The preset is applied once and never overwrites user-created or archived Plot
-state.
+The preset is applied once after the ready event has flushed pending samples,
+and never overwrites user-created or archived Plot state.
 
 ## File and Archive Handling
 
 The sidebar `Open` action detects:
 
 - `.ugs`: restore a session archive directly into Zustand.
+- `.hlg`: create a read-only HLG file session.
 - `.hlog`: create a read-only HLOG file session.
 - `.ulg`: create a read-only ULG file session.
 
@@ -403,6 +360,7 @@ npm run dev
 npm run tauri dev
 npm run typecheck
 npm run test:run
+npm run test:bench
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri build
@@ -411,8 +369,8 @@ npm run tauri build
 Useful simulators:
 
 ```bash
-python3 test/mock_drone_tcp.py
-python3 test/mock_line_csv_tcp.py
+python3 test/simulators/mock_drone_tcp.py
+python3 test/simulators/mock_line_csv_tcp.py
 ```
 
 TCP/UDP tests bind loopback ports and may require running outside a restricted

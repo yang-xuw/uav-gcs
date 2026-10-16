@@ -1,9 +1,6 @@
 import type { ComponentType } from 'react';
-import type {
-  ParserCapabilities,
-  SessionConfig,
-} from '../../../services/SessionBridge';
-import { isSessionArchiveConfig } from '../../../services/SessionArchive';
+import type { ParserCapabilities, SessionConfig } from '../../../models/session';
+import { isSessionArchiveConfig } from '../../../models/sessionSource';
 import type {
   BaseSessionPanelTabId,
   MavlinkToolPanelTabId,
@@ -35,7 +32,7 @@ import {
 export type {
   BaseSessionPanelTabId,
   MavlinkToolPanelTabId,
-  SessionPanelTabId,
+  SessionPanelTabId
 } from '../../../models/sessionWorkspace';
 
 const PANEL_PRELOAD_TIMEOUT_MS = 1500;
@@ -85,7 +82,7 @@ function preloadProtocolHostAndPanels(): void {
   preloadProtocolPanels();
 }
 
-const BASE_SESSION_PANELS: Array<SessionPanelDescriptor & { id: BaseSessionPanelTabId }> = [
+const BASE_SESSION_PANELS: Array<SessionPanelDescriptor & { id: BaseSessionPanelTabId; }> = [
   {
     id: 'terminal',
     label: 'Terminal',
@@ -146,25 +143,25 @@ const BASE_SESSION_PANELS: Array<SessionPanelDescriptor & { id: BaseSessionPanel
 ];
 
 const DYNAMIC_SESSION_PANELS: Array<
-  SessionPanelDescriptor & { id: MavlinkToolPanelTabId }
+  SessionPanelDescriptor & { id: MavlinkToolPanelTabId; }
 > = [
-  {
-    id: 'mavlink-params',
-    label: 'Parameters',
-    kind: 'dynamic',
-    isAvailable: ({ config }) => config.parser.id === 'mavlink',
-    preload: preloadMavlinkParameterPanel,
-    Component: MavlinkParameterSessionPanel,
-  },
-  {
-    id: 'mavlink-sdlogs',
-    label: 'Vehicle Logs',
-    kind: 'dynamic',
-    isAvailable: ({ config }) => config.parser.id === 'mavlink',
-    preload: preloadMavlinkLogBrowserPanel,
-    Component: MavlinkLogBrowserSessionPanel,
-  },
-];
+    {
+      id: 'mavlink-params',
+      label: 'Parameters',
+      kind: 'dynamic',
+      isAvailable: ({ config }) => config.parser.id === 'mavlink',
+      preload: preloadMavlinkParameterPanel,
+      Component: MavlinkParameterSessionPanel,
+    },
+    {
+      id: 'mavlink-sdlogs',
+      label: 'Vehicle Logs',
+      kind: 'dynamic',
+      isAvailable: ({ config }) => config.parser.id === 'mavlink',
+      preload: preloadMavlinkLogBrowserPanel,
+      Component: MavlinkLogBrowserSessionPanel,
+    },
+  ];
 
 export const BASE_SESSION_PANEL_DESCRIPTORS: readonly SessionPanelDescriptor[] =
   BASE_SESSION_PANELS;

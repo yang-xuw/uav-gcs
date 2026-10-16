@@ -1,7 +1,5 @@
-import {
-  RATE_WINDOW_MS,
-  type DecodedMessageGroup,
-} from '../../../store/useSessionStore';
+import { RATE_WINDOW_MS } from '../../../store/session/defaults';
+import type { DecodedMessageGroup } from '../../../store/session/types';
 
 export function formatMessageTimestamp(timestampMs: number): string {
   const date = new Date(timestampMs);

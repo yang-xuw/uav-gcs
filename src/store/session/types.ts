@@ -1,0 +1,151 @@
+import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
+import type { PlotPanelUiState, PlotPanelUiUpdater } from '../../models/plot';
+import type {
+  ChannelDescriptor,
+  ChannelSample,
+  DecodedMessage,
+  MavlinkAutopilotVersion,
+  MavlinkParameterValue,
+  ParserDescriptor,
+  RawFrameEvent,
+  RemoteLogCatalogSnapshot,
+  RemoteLogDeleteProgress,
+  RemoteLogDownloadProgress,
+  RemoteLogEntry,
+  SessionConfig,
+  SessionLogEntry,
+  SessionPeerInfo,
+  SessionRepeatSendEvent,
+  SessionStatus,
+  SessionStatusEvent,
+} from '../../models/session';
+import type { MavlinkToolPanelTabId, SessionPanelTabId } from '../../models/sessionWorkspace';
+import type { CacheUsage } from './cacheBudget';
+import { type MavlinkProtocolStats } from './mavlinkStats';
+
+export interface DecodedMessageGroup {
+  messageKey: string;
+  messageName: string;
+  count: number;
+  lastMessage: DecodedMessage;
+  lastSeenMs: number;
+  recentTimestamps: number[];
+}
+
+export interface PendingMavlinkParameterWrite {
+  requestId: string;
+  name: string;
+  value: number;
+  baselineTimestampMs: number;
+}
+
+export interface SessionState {
+  cacheBudgetBytes: number;
+  cacheEstimatedBytes: number;
+  cacheUsageBySession: Record<string, CacheUsage>;
+  cacheErrorsBySession: Record<string, string>;
+  // Session definitions
+  sessionsById: Record<string, SessionConfig>;
+  sessionOrder: string[];
+  activeSessionId: string | null;
+
+  // Parser registry
+  parserDescriptors: ParserDescriptor[];
+
+  // Runtime state
+  sessionStatusById: Record<string, SessionStatus>;
+  sessionGenerationById: Record<string, number>;
+
+  // Data buffers
+  rawFramesBySession: Record<string, RawFrameEvent[]>;
+  decodedGroupsBySession: Record<string, Record<string, DecodedMessageGroup>>;
+  mavlinkAutopilotVersionsBySession: Record<
+    string,
+    Record<string, MavlinkAutopilotVersion>
+  >;
+  mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
+  mavlinkProtocolStatsBySession: Record<string, MavlinkProtocolStats>;
+  channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
+  channelSamplesBySession: Record<string, Record<string, ChannelSampleBuffer>>;
+  logsBySession: Record<string, SessionLogEntry[]>;
+  peersBySession: Record<string, SessionPeerInfo[]>;
+  selectedPeerBySession: Record<string, string | null>;
+  plotUiBySession: Record<string, PlotPanelUiState>;
+  activePanelBySession: Record<string, SessionPanelTabId>;
+  dynamicPanelsBySession: Record<string, MavlinkToolPanelTabId[]>;
+  repeatSendBySession: Record<string, SessionRepeatSendEvent>;
+  pendingMavlinkParamWritesBySession: Record<
+    string,
+    Record<string, PendingMavlinkParameterWrite>
+  >;
+
+  // Session start timestamps (for X-axis offset)
+  sessionStartedAtMsById: Record<string, number>;
+
+  // Last non-null status message per session (for file complete/partial, error details)
+  sessionStatusMessageById: Record<string, string>;
+
+  // Remote log state (MAVLink SD-log catalog + download)
+  remoteLogCatalogBySession: Record<string, RemoteLogEntry[]>;
+  remoteLogDownloadsBySession: Record<string, Record<string, RemoteLogDownloadProgress>>;
+  remoteLogDeletesBySession: Record<string, Record<string, RemoteLogDeleteProgress>>;
+
+  // Errors are scoped to the resource that produced them. App-shell failures
+  // are surfaced through the toast and diagnostics stores.
+  workspaceErrorsBySession: Record<string, string>;
+
+  // --- Actions ---
+
+  setParserDescriptors: (descriptors: ParserDescriptor[]) => void;
+
+  // Session CRUD (call only after backend confirmation)
+  addSession: (config: SessionConfig) => void;
+  replaceSession: (config: SessionConfig) => void;
+  removeSessionDef: (sessionId: string) => void;
+  setActiveSession: (sessionId: string | null) => void;
+  setSessionStatusLocally: (sessionId: string, status: SessionStatus) => void;
+  setSelectedPeer: (sessionId: string, peerId: string | null) => void;
+  setSessionActivePanel: (sessionId: string, panel: SessionPanelTabId) => void;
+  openSessionDynamicPanel: (sessionId: string, panel: MavlinkToolPanelTabId) => void;
+  closeSessionDynamicPanel: (sessionId: string, panel: MavlinkToolPanelTabId) => void;
+  trackMavlinkParameterWrite: (
+    sessionId: string,
+    key: string,
+    write: PendingMavlinkParameterWrite,
+  ) => void;
+  clearPendingMavlinkParameterWrites: (sessionId: string) => void;
+
+  // Error handling
+  setSessionWorkspaceError: (sessionId: string, msg: string | null) => void;
+
+  // Event appliers
+  applySessionStatus: (event: SessionStatusEvent) => void;
+  applySessionRepeatSend: (event: SessionRepeatSendEvent) => void;
+  applyRawFrames: (events: RawFrameEvent[]) => void;
+  applyDecodedMessages: (events: DecodedMessage[]) => void;
+  applyMavlinkAutopilotVersions: (events: MavlinkAutopilotVersion[]) => void;
+  applyMavlinkParams: (events: MavlinkParameterValue[]) => void;
+  applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
+  applyChannelSamples: (events: ChannelSample[]) => void;
+  applyLogs: (events: SessionLogEntry[]) => void;
+  applySessionPeers: (sessionId: string, peers: SessionPeerInfo[]) => void;
+
+  // Buffer management
+  clearRawFrames: (sessionId: string, peerId?: string | null) => void;
+  clearDecodedGroups: (sessionId: string, peerId?: string | null) => void;
+  clearMavlinkParams: (sessionId: string, peerId?: string | null) => void;
+  clearChannelSamples: (sessionId: string, peerId?: string | null) => void;
+  setChannelSampleLimit: (sessionId: string, maxSamples: number) => void;
+  setRawFrameLimit: (sessionId: string, maxFrames: number) => void;
+  clearLogs: (sessionId: string, peerId?: string | null) => void;
+  updatePlotUi: (
+    sessionId: string,
+    updater: PlotPanelUiState | PlotPanelUiUpdater,
+  ) => void;
+
+  // Remote log
+  applyRemoteLogCatalog: (snapshot: RemoteLogCatalogSnapshot) => void;
+  applyRemoteLogDownloadProgress: (events: RemoteLogDownloadProgress[]) => void;
+  applyRemoteLogDeleteProgress: (events: RemoteLogDeleteProgress[]) => void;
+  clearRemoteLogState: (sessionId: string) => void;
+}

@@ -1,25 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SerialPortInfo, SessionConfig, TransportConfig } from '../../models/session';
+import { validateNetworkPort } from '../../services/connectionValidation';
+import { connectSession, createSession, updateSession } from '../../services/sessionActions';
+import { listSerialPorts } from '../../services/SessionBridge';
 import { useSessionStore } from '../../store/useSessionStore';
 import { showToast } from '../../store/useToastStore';
-import Button from '../ui/Button';
 import AnchoredPopover from '../ui/AnchoredPopover';
+import Button from '../ui/Button';
 import Modal from '../ui/Modal';
-import {
-  connectSession,
-  createSession,
-  listSerialPorts,
-  updateSession,
-  type ParserConfig,
-  type SessionConfig,
-  type SerialPortInfo,
-  type TransportConfig,
-} from '../../services/SessionBridge';
-import { validateNetworkPort } from '../../services/connectionValidation';
 
 type LiveTransportKind = Exclude<TransportConfig['kind'], 'file'>;
 
-const TRANSPORT_KINDS: Array<{ id: LiveTransportKind; label: string }> = [
+const TRANSPORT_KINDS: Array<{ id: LiveTransportKind; label: string; }> = [
   { id: 'serial', label: 'Serial' },
   { id: 'tcp-client', label: 'TCP Client' },
   { id: 'tcp-server', label: 'TCP Server' },
@@ -61,23 +54,6 @@ function buildDefaultSessionName(sessions: SessionConfig[]): string {
   return `session${maxIndex + 1}`;
 }
 
-function buildParserConfig(id: string): ParserConfig {
-  switch (id) {
-    case 'raw':
-      return { id: 'raw' };
-    case 'terminal':
-      return { id: 'terminal' };
-    case 'mavlink':
-      return { id: 'mavlink' };
-    case 'hlog':
-      return { id: 'hlog' };
-    case 'ulg':
-      return { id: 'ulg' };
-    default:
-      return { id };
-  }
-}
-
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -88,11 +64,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const parserDescriptors = useSessionStore((s) => s.parserDescriptors);
   const sessionsById = useSessionStore((s) => s.sessionsById);
   const sessionOrder = useSessionStore((s) => s.sessionOrder);
-  const addSession = useSessionStore((s) => s.addSession);
-  const replaceSession = useSessionStore((s) => s.replaceSession);
   const setActiveSession = useSessionStore((s) => s.setActiveSession);
-  const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
-  const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
 
   const orderedSessions = sessionOrder
     .map((id) => sessionsById[id])
@@ -152,7 +124,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
   const [baudMenuOpen, setBaudMenuOpen] = useState(false);
 
   const isEdit = !!editSessionId;
-  const selectableParsers = parserDescriptors.filter((p) => p.id !== 'hlog' && p.id !== 'ulg');
+  const selectableParsers = parserDescriptors.filter((parser) => parser.sourceKind === 'live');
   const serialMenuRef = useRef<HTMLDivElement | null>(null);
   const baudMenuRef = useRef<HTMLDivElement | null>(null);
   const serialPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -331,7 +303,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
       }
     }
 
-    const parser = buildParserConfig(parserId);
+    const parser = { id: parserId };
 
     const config: SessionConfig = {
       id: editSessionId ?? crypto.randomUUID(),
@@ -346,18 +318,13 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
     try {
       if (isEdit) {
         await updateSession(config);
-        replaceSession(config);
       } else {
         await createSession(config);
-        addSession(config);
         setActiveSession(config.id);
-        setSessionStatusLocally(config.id, 'connecting');
         try {
           await connectSession(config.id);
         } catch (caught) {
           const message = caught instanceof Error ? caught.message : String(caught);
-          setSessionStatusLocally(config.id, 'error');
-          setSessionWorkspaceError(config.id, message);
           showToast({
             tone: 'error',
             title: 'Connection saved but could not start',
@@ -426,11 +393,10 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 key={transport.id}
                 type="button"
                 onClick={() => setTransportKind(transport.id)}
-                className={`h-9 rounded-lg border px-3 text-xs font-medium transition-colors ${
-                  transportKind === transport.id
+                className={`h-9 rounded-lg border px-3 text-xs font-medium transition-colors ${transportKind === transport.id
                     ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
                     : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
-                }`}
+                  }`}
               >
                 {transport.label}
               </button>
@@ -498,9 +464,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                           setSerialPort(port.name);
                           setSerialPortMenuOpen(false);
                         }}
-                        className={`flex w-full items-center gap-3 border-b border-slate-800 px-3 py-2.5 text-left transition-colors last:border-b-0 hover:bg-slate-800 ${
-                          serialPort === port.name ? 'bg-emerald-950/30' : ''
-                        }`}
+                        className={`flex w-full items-center gap-3 border-b border-slate-800 px-3 py-2.5 text-left transition-colors last:border-b-0 hover:bg-slate-800 ${serialPort === port.name ? 'bg-emerald-950/30' : ''
+                          }`}
                       >
                         <span className="shrink-0 font-mono text-sm text-slate-200">{port.name}</span>
                         <span className="truncate text-[11px] text-slate-500">{describeSerialPort(port)}</span>
@@ -546,9 +511,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                           setSerialBaud(baud);
                           setBaudMenuOpen(false);
                         }}
-                        className={`w-full border-b border-slate-800 px-3 py-2 text-left font-mono text-xs transition-colors last:border-b-0 hover:bg-slate-800 ${
-                          serialBaud === baud ? 'bg-emerald-950/30 text-emerald-300' : 'text-slate-300'
-                        }`}
+                        className={`w-full border-b border-slate-800 px-3 py-2 text-left font-mono text-xs transition-colors last:border-b-0 hover:bg-slate-800 ${serialBaud === baud ? 'bg-emerald-950/30 text-emerald-300' : 'text-slate-300'
+                          }`}
                       >
                         {baud}
                       </button>
@@ -613,11 +577,10 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 key={parser.id}
                 type="button"
                 onClick={() => setParserId(parser.id)}
-                className={`h-8 rounded-lg border px-3 text-xs font-medium transition-colors ${
-                  parserId === parser.id
+                className={`h-8 rounded-lg border px-3 text-xs font-medium transition-colors ${parserId === parser.id
                     ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
                     : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
-                }`}
+                  }`}
               >
                 {parser.displayName}
               </button>

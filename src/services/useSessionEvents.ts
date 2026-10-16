@@ -1,42 +1,31 @@
 import { useEffect } from 'react';
-import { useSessionStore } from '../store/useSessionStore';
+import type {
+  ChannelDescriptor,
+  ChannelSample,
+  DecodedMessage,
+  MavlinkParameterValue,
+  RawFrameEvent,
+  RemoteLogDeleteProgress,
+  RemoteLogDownloadProgress,
+  SessionLogEntry,
+} from '../models/session';
+import type { SessionEvent } from '../models/sessionEvents';
 import { appendAppLog } from '../store/useAppLogStore';
-import {
-  onSessionStatus,
-  onSessionRawFrames,
-  onSessionDecodedMessages,
-  onSessionChannelDescriptors,
-  onSessionChannelSamples,
-  onSessionLogs,
-  onSessionMavlinkAutopilotVersions,
-  onSessionMavlinkParams,
-  onSessionPeers,
-  onSessionRemoteLogCatalog,
-  onSessionRemoteLogDeleteProgress,
-  onSessionRemoteLogDownloadProgress,
-  onSessionRepeatSend,
-  listParsers,
-  type ChannelDescriptor,
-  type ChannelSample,
-  type DecodedMessage,
-  type MavlinkParameterValue,
-  type RawFrameEvent,
-  type RemoteLogDeleteProgress,
-  type RemoteLogDownloadProgress,
-  type SessionLogEntry,
-} from './SessionBridge';
+import { useSessionStore } from '../store/useSessionStore';
+import { acknowledgeSessionEvents, listParsers, onSessionEvent } from './SessionBridge';
 
 const STORE_EVENT_BATCH_DELAY_MS = 16;
 const STORE_EVENT_MAX_BATCH_SIZE = 20000;
 
 interface EventBatcher<T> {
-  push: (events: T[]) => void;
+  push: (events: T[], applied?: () => void) => void;
   flush: () => void;
   cancel: () => void;
 }
 
 function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
   let buffer: T[] = [];
+  let completions: (() => void)[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const flush = () => {
@@ -44,25 +33,23 @@ function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
       clearTimeout(timer);
       timer = null;
     }
-    if (buffer.length === 0) return;
     const events = buffer;
+    const done = completions;
     buffer = [];
-    apply(events);
+    completions = [];
+    if (events.length) apply(events);
+    done.forEach(callback => callback());
   };
 
   return {
-    push(events) {
-      if (events.length === 0) return;
+    push(events, applied) {
       for (const event of events) {
+        if (buffer.length >= STORE_EVENT_MAX_BATCH_SIZE) flush();
         buffer.push(event);
       }
-      if (buffer.length >= STORE_EVENT_MAX_BATCH_SIZE) {
-        flush();
-        return;
-      }
-      if (!timer) {
-        timer = setTimeout(flush, STORE_EVENT_BATCH_DELAY_MS);
-      }
+      if (applied) completions.push(applied);
+      if (buffer.length >= STORE_EVENT_MAX_BATCH_SIZE || events.length === 0) flush();
+      else if (!timer) timer = setTimeout(flush, STORE_EVENT_BATCH_DELAY_MS);
     },
     flush,
     cancel() {
@@ -71,6 +58,7 @@ function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
         timer = null;
       }
       buffer = [];
+      completions.splice(0).forEach(callback => callback());
     },
   };
 }
@@ -84,6 +72,25 @@ export function useSessionEvents() {
   useEffect(() => {
     let disposed = false;
     const unsubs: (() => void)[] = [];
+    let acknowledgements: { deliveryId: number; error?: string; }[] = [];
+    let acknowledgementScheduled = false;
+    const acknowledge = (event: SessionEvent) => {
+      if (event.deliveryId === undefined) return;
+      const state = useSessionStore.getState();
+      const error = state.sessionGenerationById[event.sessionId] === event.generation
+        ? state.cacheErrorsBySession[event.sessionId] : undefined;
+      acknowledgements.push({ deliveryId: event.deliveryId, error });
+      if (acknowledgementScheduled) return;
+      acknowledgementScheduled = true;
+      queueMicrotask(() => {
+        acknowledgementScheduled = false;
+        const pending = acknowledgements;
+        acknowledgements = [];
+        void acknowledgeSessionEvents(pending).catch(error => appendAppLog({
+          level: 'error', scope: 'session-events', message: `Could not acknowledge telemetry: ${String(error)}`,
+        }));
+      });
+    };
     const rawFrameBatcher = createEventBatcher<RawFrameEvent>(
       (events) => useSessionStore.getState().applyRawFrames(events),
     );
@@ -142,59 +149,49 @@ export function useSessionEvents() {
         } else {
           unsubs.push(unsub);
         }
+      }).catch((error) => {
+        if (!disposed) appendAppLog({ level: 'error', scope: 'session-events', message: String(error) });
       });
     };
 
-    register(onSessionStatus((event) => {
-      useSessionStore.getState().applySessionStatus(event);
-    }));
-
-    register(onSessionRepeatSend((event) => {
-      useSessionStore.getState().applySessionRepeatSend(event);
-    }));
-
-    register(onSessionRawFrames((events) => {
-      if (!disposed) rawFrameBatcher.push(events);
-    }));
-
-    register(onSessionDecodedMessages((events) => {
-      if (!disposed) decodedMessageBatcher.push(events);
-    }));
-
-    register(onSessionChannelDescriptors((events) => {
-      if (!disposed) channelDescriptorBatcher.push(events);
-    }));
-
-    register(onSessionChannelSamples((events) => {
-      if (!disposed) channelSampleBatcher.push(events);
-    }));
-
-    register(onSessionLogs((events) => {
-      if (!disposed) logBatcher.push(events);
-    }));
-
-    register(onSessionMavlinkParams((events) => {
-      if (!disposed) mavlinkParamBatcher.push(events);
-    }));
-
-    register(onSessionMavlinkAutopilotVersions((events) => {
-      if (!disposed) useSessionStore.getState().applyMavlinkAutopilotVersions(events);
-    }));
-
-    register(onSessionPeers((event) => {
-      useSessionStore.getState().applySessionPeers(event.sessionId, event.peers);
-    }));
-
-    register(onSessionRemoteLogCatalog((events) => {
-      useSessionStore.getState().applyRemoteLogCatalog(events);
-    }));
-
-    register(onSessionRemoteLogDownloadProgress((events) => {
-      if (!disposed) remoteLogProgressBatcher.push(events);
-    }));
-
-    register(onSessionRemoteLogDeleteProgress((events) => {
-      if (!disposed) remoteLogDeleteBatcher.push(events);
+    register(onSessionEvent((event) => {
+      if (disposed) { acknowledge(event); return; }
+      const state = useSessionStore.getState();
+      if (!state.sessionsById[event.sessionId]) { acknowledge(event); return; }
+      const currentGeneration = state.sessionGenerationById[event.sessionId] ?? 0;
+      if (event.generation < currentGeneration) { acknowledge(event); return; }
+      if (event.generation > currentGeneration) {
+        // Drain accepted data before a new connection resets its buffers.
+        batchers.forEach(batcher => batcher.flush());
+        useSessionStore.setState(current => ({
+          sessionGenerationById: { ...current.sessionGenerationById, [event.sessionId]: event.generation },
+        }));
+      }
+      if (state.cacheErrorsBySession[event.sessionId] && event.generation === currentGeneration
+        && !(event.name === 'session-status' && ['connecting', 'loading'].includes(event.payload.status))) {
+        acknowledge(event);
+        return;
+      }
+      const store = useSessionStore.getState();
+      switch (event.name) {
+        case 'session-status':
+          batchers.forEach(batcher => batcher.flush());
+          store.applySessionStatus(event.payload);
+          acknowledge(event);
+          break;
+        case 'session-repeat-send': store.applySessionRepeatSend(event.payload); acknowledge(event); break;
+        case 'session-raw-frames': rawFrameBatcher.push(event.payload, () => acknowledge(event)); break;
+        case 'session-decoded-messages': decodedMessageBatcher.push(event.payload, () => acknowledge(event)); break;
+        case 'session-channel-descriptors': channelDescriptorBatcher.push(event.payload, () => acknowledge(event)); break;
+        case 'session-channel-samples': channelSampleBatcher.push(event.payload, () => acknowledge(event)); break;
+        case 'session-logs': logBatcher.push(Array.isArray(event.payload) ? event.payload : [event.payload], () => acknowledge(event)); break;
+        case 'session-mavlink-params': mavlinkParamBatcher.push(event.payload, () => acknowledge(event)); break;
+        case 'session-mavlink-autopilot-versions': store.applyMavlinkAutopilotVersions(event.payload); acknowledge(event); break;
+        case 'session-peers': store.applySessionPeers(event.payload.sessionId, event.payload.peers); acknowledge(event); break;
+        case 'session-remote-log-catalog': store.applyRemoteLogCatalog(event.payload); acknowledge(event); break;
+        case 'session-remote-log-download-progress': remoteLogProgressBatcher.push(event.payload, () => acknowledge(event)); break;
+        case 'session-remote-log-delete-progress': remoteLogDeleteBatcher.push(event.payload, () => acknowledge(event)); break;
+      }
     }));
 
     return () => {

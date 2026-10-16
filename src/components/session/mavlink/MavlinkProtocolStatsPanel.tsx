@@ -1,4 +1,4 @@
-import type { MavlinkSourceStats } from '../../../store/useSessionStore';
+import type { MavlinkSourceStats } from '../../../store/session/mavlinkStats';
 
 interface Props {
   sources: MavlinkSourceStats[];
@@ -18,9 +18,8 @@ function ProtocolMetric({
   return (
     <div className="inline-flex items-baseline gap-1.5" title={title}>
       <span className="text-slate-600">{label}</span>
-      <span className={`font-mono tabular-nums ${
-        tone === 'warn' ? 'text-amber-300' : 'text-slate-300'
-      }`}>
+      <span className={`font-mono tabular-nums ${tone === 'warn' ? 'text-amber-300' : 'text-slate-300'
+        }`}>
         {value}
       </span>
     </div>

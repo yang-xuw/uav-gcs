@@ -1,20 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
 import { Check, Pencil, RefreshCw, X } from 'lucide-react';
-import {
-  EMPTY_MAVLINK_AUTOPILOT_VERSIONS,
-  EMPTY_PENDING_MAVLINK_PARAM_WRITES,
-  EMPTY_MAVLINK_PARAMS,
-  filterMavlinkParamsByPeer,
-  mavlinkParamKey,
-  useSessionStore,
-} from '../../../store/useSessionStore';
-import { requestConfirmation } from '../../../store/useConfirmDialogStore';
-import {
-  refreshMavlinkParams,
-  setMavlinkParam,
-  type MavlinkAutopilotVersion,
-  type MavlinkParameterValue,
-} from '../../../services/SessionBridge';
+import { useEffect, useMemo, useState } from 'react';
 import {
   EMPTY_PX4_PARAMETER_METADATA_PACKS,
   countMetadataMatches,
@@ -25,6 +10,18 @@ import {
   type Px4ParameterMetadata,
   type Px4ParameterMetadataPack,
 } from '../../../data/px4ParameterMetadata';
+import type { MavlinkAutopilotVersion, MavlinkParameterValue } from '../../../models/session';
+import { refreshMavlinkParams, setMavlinkParam } from '../../../services/SessionBridge';
+import {
+  EMPTY_MAVLINK_AUTOPILOT_VERSIONS,
+  EMPTY_MAVLINK_PARAMS,
+  EMPTY_PENDING_MAVLINK_PARAM_WRITES,
+} from '../../../store/session/defaults';
+import { mavlinkParamKey } from '../../../store/session/mavlinkStats';
+import { filterMavlinkParamsByPeer } from '../../../store/session/peerFilters';
+import { requestConfirmation } from '../../../store/useConfirmDialogStore';
+import { useSessionStore } from '../../../store/useSessionStore';
+import VirtualParameterList from './VirtualParameterList';
 
 interface Props {
   sessionId: string;
@@ -202,7 +199,7 @@ export default function MavlinkParameterPanel({ sessionId }: Props) {
 function MavlinkParameterPanelContent({
   sessionId,
   selectedPeerId,
-}: Props & { selectedPeerId: string | null }) {
+}: Props & { selectedPeerId: string | null; }) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const rawParams = useSessionStore(
     (s) => s.mavlinkParamsBySession[sessionId] ?? EMPTY_MAVLINK_PARAMS,
@@ -330,7 +327,7 @@ function MavlinkParameterPanelContent({
     setRefreshing(true);
     clearMavlinkParams(sessionId, selectedPeerId);
     try {
-      await refreshMavlinkParams(sessionId);
+      await refreshMavlinkParams(sessionId, selectedPeerId ?? undefined);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setSessionWorkspaceError(sessionId, `Parameter refresh failed: ${msg}`);
@@ -387,7 +384,7 @@ function MavlinkParameterPanelContent({
         paramType: param.paramType,
         systemId: param.systemId,
         componentId: param.componentId,
-      });
+      }, param.peerId);
 
       const baselineTimestampMs = param.timestampMs;
       trackMavlinkParameterWrite(sessionId, key, {
@@ -434,24 +431,22 @@ function MavlinkParameterPanelContent({
           ))}
         </select>
         <span
-          className={`font-mono text-[10px] tabular-nums ${
-            metadataPackId !== 'auto'
-              ? 'text-cyan-400'
-              : isMetadataVersionFallback
-                ? 'text-amber-400'
-                : detectedFirmwareVersion
-                  ? 'text-emerald-400'
-                  : 'text-slate-500'
-          }`}
+          className={`font-mono text-[10px] tabular-nums ${metadataPackId !== 'auto'
+            ? 'text-cyan-400'
+            : isMetadataVersionFallback
+              ? 'text-amber-400'
+              : detectedFirmwareVersion
+                ? 'text-emerald-400'
+                : 'text-slate-500'
+            }`}
           title={firmwareStatusTitle}
         >
           {detectedFirmwareVersion
-            ? `FW ${px4VersionLabel(detectedFirmwareVersion)}${
-              metadataPackId !== 'auto'
-                ? ' · manual'
-                : isMetadataVersionFallback
-                  ? ' · fallback'
-                  : ''
+            ? `FW ${px4VersionLabel(detectedFirmwareVersion)}${metadataPackId !== 'auto'
+              ? ' · manual'
+              : isMetadataVersionFallback
+                ? ' · fallback'
+                : ''
             }`
             : 'FW unknown'}
         </span>
@@ -508,177 +503,156 @@ function MavlinkParameterPanelContent({
       )}
 
       {filtered.length > 0 && (
-        <div className="plot-scrollbar min-h-0 flex-1 overflow-auto rounded border border-slate-700 bg-slate-900">
-          <div className="sticky top-0 grid grid-cols-[minmax(11rem,1.3fr)_8.5rem_4rem_7rem_4.5rem_5rem_4.5rem] gap-2 border-b border-slate-700 bg-slate-900 px-2 py-1 text-[9px] uppercase text-slate-600">
-            <span>Name</span>
-            <span>Value</span>
-            <span>Unit</span>
-            <span>Type</span>
-            <span>Index</span>
-            <span>Updated</span>
-            <span className="text-right">Edit</span>
-          </div>
-          {groupedFiltered.map((group) => (
-            <div key={group.group}>
-              <div className="border-b border-slate-800 bg-slate-950/70 px-2 py-1 text-[9px] uppercase tracking-wide text-slate-500">
-                {group.group}
-                <span className="ml-2 font-mono text-slate-600">
-                  {group.params.length}
+        <VirtualParameterList groups={groupedFiltered} metadata={metadataByName} editingKey={editingKey} resetKey={query}
+          renderParameter={(param, group) => {
+            const key = mavlinkParamKey(param);
+            const metadata = metadataByName[param.name];
+            const isEditing = editingKey === key;
+            const isSetting = settingKey === key;
+            const isPending = Boolean(pendingWrites[key]);
+            const editDisabled = !isLive || refreshing || isSetting || isPending;
+            const enumValues = metadata?.values;
+            const hasCurrentEnumValue =
+              enumValues?.some((entry) => valuesClose(entry.value, Number(draftValue))) ?? true;
+            return (
+              <div
+                key={key}
+                className="h-full grid grid-cols-[minmax(11rem,1.3fr)_8.5rem_4rem_7rem_4.5rem_5rem_4.5rem] gap-2 border-b border-slate-800 px-2 py-1.5 text-[10px] last:border-b-0"
+              >
+                <span
+                  className="min-w-0"
+                  title={metadataTitle(param, group, metadata)}
+                >
+                  <span className="block truncate font-mono text-slate-200">
+                    {param.name}
+                  </span>
+                  {metadata?.summary && (
+                    <span className="block truncate text-[9px] text-slate-500">
+                      {metadata.summary}
+                    </span>
+                  )}
+                </span>
+                {isEditing ? (
+                  enumValues?.length ? (
+                    <span className="flex min-w-0 items-center gap-1">
+                      <select
+                        value={hasCurrentEnumValue ? draftValue : ''}
+                        onChange={(event) => {
+                          if (event.target.value) setDraftValue(event.target.value);
+                        }}
+                        className="h-5 min-w-0 flex-1 rounded border border-emerald-700 bg-slate-950 px-1 font-mono tabular-nums text-cyan-200 outline-none focus:border-emerald-400"
+                        autoFocus
+                      >
+                        {!hasCurrentEnumValue && <option value="">Raw</option>}
+                        {enumValues.map((entry) => (
+                          <option key={entry.value} value={entry.value}>
+                            {entry.label} ({entry.value})
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        step={isIntegerParam(param.paramType) ? 1 : 'any'}
+                        value={draftValue}
+                        onChange={(event) => setDraftValue(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            void commitEdit(param);
+                          } else if (event.key === 'Escape') {
+                            cancelEdit();
+                          }
+                        }}
+                        className="h-5 w-14 rounded border border-slate-700 bg-slate-950 px-1 font-mono tabular-nums text-cyan-200 outline-none focus:border-emerald-400"
+                        title="Raw value"
+                      />
+                    </span>
+                  ) : (
+                    <input
+                      type="number"
+                      step={isIntegerParam(param.paramType) ? 1 : 'any'}
+                      value={draftValue}
+                      onChange={(event) => setDraftValue(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          void commitEdit(param);
+                        } else if (event.key === 'Escape') {
+                          cancelEdit();
+                        }
+                      }}
+                      className="h-5 min-w-0 rounded border border-emerald-700 bg-slate-950 px-1 font-mono tabular-nums text-cyan-200 outline-none focus:border-emerald-400"
+                      autoFocus
+                    />
+                  )
+                ) : (
+                  <span
+                    className={`truncate font-mono tabular-nums ${isPending ? 'text-amber-300' : 'text-cyan-300'
+                      }`}
+                    title={
+                      isPending
+                        ? `Waiting for ${fmtValue(pendingWrites[key].value)}`
+                        : String(param.value)
+                    }
+                  >
+                    {fmtParamValue(param, metadata)}
+                  </span>
+                )}
+                <span className="truncate font-mono text-slate-500" title={metadata?.unit}>
+                  {metadata?.unit ?? ''}
+                </span>
+                <span className="truncate font-mono text-slate-500" title={param.paramType}>
+                  {param.paramType.replace('MAV_PARAM_TYPE_', '')}
+                </span>
+                <span className="font-mono tabular-nums text-slate-500">
+                  {param.paramIndex}
+                </span>
+                <span className="font-mono tabular-nums text-slate-500">
+                  {fmtTs(param.timestampMs)}
+                </span>
+                <span className="flex items-center justify-end gap-1">
+                  {isEditing ? (
+                    <>
+                      <button
+                        type="button"
+                        title="Apply"
+                        onClick={() => void commitEdit(param)}
+                        disabled={isSetting}
+                        className="inline-flex h-5 w-5 items-center justify-center rounded border border-emerald-700 bg-emerald-900/40 text-emerald-300 transition-colors hover:bg-emerald-800/50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Check size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Cancel"
+                        onClick={cancelEdit}
+                        disabled={isSetting}
+                        className="inline-flex h-5 w-5 items-center justify-center rounded border border-slate-700 bg-slate-800 text-slate-400 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <X size={12} />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      title={
+                        !isLive
+                          ? 'Session not connected'
+                          : refreshing
+                            ? 'Parameter refresh in progress'
+                            : isPending
+                              ? 'Waiting for parameter response'
+                              : 'Edit parameter'
+                      }
+                      onClick={() => startEdit(param)}
+                      disabled={editDisabled}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded border border-slate-700 bg-slate-800 text-slate-300 transition-colors hover:border-emerald-700 hover:bg-emerald-900/30 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Pencil size={12} />
+                    </button>
+                  )}
                 </span>
               </div>
-              {group.params.map((param) => {
-                const key = mavlinkParamKey(param);
-                const metadata = metadataByName[param.name];
-                const isEditing = editingKey === key;
-                const isSetting = settingKey === key;
-                const isPending = Boolean(pendingWrites[key]);
-                const editDisabled = !isLive || refreshing || isSetting || isPending;
-                const enumValues = metadata?.values;
-                const hasCurrentEnumValue =
-                  enumValues?.some((entry) => valuesClose(entry.value, Number(draftValue))) ?? true;
-                return (
-                  <div
-                    key={key}
-                    className="grid grid-cols-[minmax(11rem,1.3fr)_8.5rem_4rem_7rem_4.5rem_5rem_4.5rem] gap-2 border-b border-slate-800 px-2 py-1.5 text-[10px] last:border-b-0"
-                  >
-                    <span
-                      className="min-w-0"
-                      title={metadataTitle(param, group.group, metadata)}
-                    >
-                      <span className="block truncate font-mono text-slate-200">
-                        {param.name}
-                      </span>
-                      {metadata?.summary && (
-                        <span className="block truncate text-[9px] text-slate-500">
-                          {metadata.summary}
-                        </span>
-                      )}
-                    </span>
-                    {isEditing ? (
-                      enumValues?.length ? (
-                        <span className="flex min-w-0 items-center gap-1">
-                          <select
-                            value={hasCurrentEnumValue ? draftValue : ''}
-                            onChange={(event) => {
-                              if (event.target.value) setDraftValue(event.target.value);
-                            }}
-                            className="h-5 min-w-0 flex-1 rounded border border-emerald-700 bg-slate-950 px-1 font-mono tabular-nums text-cyan-200 outline-none focus:border-emerald-400"
-                            autoFocus
-                          >
-                            {!hasCurrentEnumValue && <option value="">Raw</option>}
-                            {enumValues.map((entry) => (
-                              <option key={entry.value} value={entry.value}>
-                                {entry.label} ({entry.value})
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type="number"
-                            step={isIntegerParam(param.paramType) ? 1 : 'any'}
-                            value={draftValue}
-                            onChange={(event) => setDraftValue(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter') {
-                                void commitEdit(param);
-                              } else if (event.key === 'Escape') {
-                                cancelEdit();
-                              }
-                            }}
-                            className="h-5 w-14 rounded border border-slate-700 bg-slate-950 px-1 font-mono tabular-nums text-cyan-200 outline-none focus:border-emerald-400"
-                            title="Raw value"
-                          />
-                        </span>
-                      ) : (
-                        <input
-                          type="number"
-                          step={isIntegerParam(param.paramType) ? 1 : 'any'}
-                          value={draftValue}
-                          onChange={(event) => setDraftValue(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
-                              void commitEdit(param);
-                            } else if (event.key === 'Escape') {
-                              cancelEdit();
-                            }
-                          }}
-                          className="h-5 min-w-0 rounded border border-emerald-700 bg-slate-950 px-1 font-mono tabular-nums text-cyan-200 outline-none focus:border-emerald-400"
-                          autoFocus
-                        />
-                      )
-                    ) : (
-                      <span
-                        className={`truncate font-mono tabular-nums ${
-                          isPending ? 'text-amber-300' : 'text-cyan-300'
-                        }`}
-                        title={
-                          isPending
-                            ? `Waiting for ${fmtValue(pendingWrites[key].value)}`
-                            : String(param.value)
-                        }
-                      >
-                        {fmtParamValue(param, metadata)}
-                      </span>
-                    )}
-                    <span className="truncate font-mono text-slate-500" title={metadata?.unit}>
-                      {metadata?.unit ?? ''}
-                    </span>
-                    <span className="truncate font-mono text-slate-500" title={param.paramType}>
-                      {param.paramType.replace('MAV_PARAM_TYPE_', '')}
-                    </span>
-                    <span className="font-mono tabular-nums text-slate-500">
-                      {param.paramIndex}
-                    </span>
-                    <span className="font-mono tabular-nums text-slate-500">
-                      {fmtTs(param.timestampMs)}
-                    </span>
-                    <span className="flex items-center justify-end gap-1">
-                      {isEditing ? (
-                        <>
-                          <button
-                            type="button"
-                            title="Apply"
-                            onClick={() => void commitEdit(param)}
-                            disabled={isSetting}
-                            className="inline-flex h-5 w-5 items-center justify-center rounded border border-emerald-700 bg-emerald-900/40 text-emerald-300 transition-colors hover:bg-emerald-800/50 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            <Check size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            title="Cancel"
-                            onClick={cancelEdit}
-                            disabled={isSetting}
-                            className="inline-flex h-5 w-5 items-center justify-center rounded border border-slate-700 bg-slate-800 text-slate-400 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            <X size={12} />
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          title={
-                            !isLive
-                              ? 'Session not connected'
-                              : refreshing
-                                ? 'Parameter refresh in progress'
-                              : isPending
-                                ? 'Waiting for parameter response'
-                                : 'Edit parameter'
-                          }
-                          onClick={() => startEdit(param)}
-                          disabled={editDisabled}
-                          className="inline-flex h-5 w-5 items-center justify-center rounded border border-slate-700 bg-slate-800 text-slate-300 transition-colors hover:border-emerald-700 hover:bg-emerald-900/30 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          <Pencil size={12} />
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-        </div>
+            );
+          }} />
       )}
     </div>
   );

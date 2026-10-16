@@ -1,0 +1,68 @@
+import type { SessionStatusEvent } from '../../models/session';
+import { withoutKey } from './buffers';
+import { EMPTY_MAVLINK_PROTOCOL_STATS } from './defaults';
+import { sessionScopedDefaults } from './initialState';
+import { pausePlotUiCharts } from './plotState';
+import type { SessionState } from './types';
+
+/** Enumerated from the same defaults used to create the store, so cleanup cannot omit a map. */
+export function removeSessionData(state: SessionState, sessionId: string): Partial<SessionState> {
+  return Object.fromEntries((Object.keys(sessionScopedDefaults) as (keyof typeof sessionScopedDefaults)[])
+    .map(key => [key, withoutKey(state[key] as Record<string, unknown>, sessionId)]));
+}
+
+export function sessionStatusPatch(state: SessionState, event: SessionStatusEvent): Partial<SessionState> {
+  const id = event.sessionId;
+  const file = state.sessionsById[id].transport.kind === 'file';
+  const starting = event.status === 'connecting' || event.status === 'loading';
+  const stopped = event.status === 'idle' || event.status === 'error';
+  const patch: Partial<SessionState> = {
+    sessionStatusById: { ...state.sessionStatusById, [id]: event.status },
+    sessionStatusMessageById: event.message != null
+      ? { ...state.sessionStatusMessageById, [id]: event.message }
+      : starting || event.status === 'connected' || event.status === 'idle'
+        ? withoutKey(state.sessionStatusMessageById, id) : state.sessionStatusMessageById,
+  };
+  if (starting) Object.assign(patch, {
+    cacheErrorsBySession: withoutKey(state.cacheErrorsBySession, id),
+    channelSamplesBySession: { ...state.channelSamplesBySession, [id]: {} },
+    decodedGroupsBySession: { ...state.decodedGroupsBySession, [id]: {} },
+    channelDescriptorsBySession: { ...state.channelDescriptorsBySession, [id]: [] },
+    mavlinkProtocolStatsBySession: { ...state.mavlinkProtocolStatsBySession, [id]: EMPTY_MAVLINK_PROTOCOL_STATS },
+    mavlinkParamsBySession: { ...state.mavlinkParamsBySession, [id]: {} },
+    mavlinkAutopilotVersionsBySession: { ...state.mavlinkAutopilotVersionsBySession, [id]: {} },
+    peersBySession: { ...state.peersBySession, [id]: [] },
+    selectedPeerBySession: { ...state.selectedPeerBySession, [id]: null },
+    remoteLogCatalogBySession: { ...state.remoteLogCatalogBySession, [id]: [] },
+    remoteLogDownloadsBySession: { ...state.remoteLogDownloadsBySession, [id]: {} },
+    remoteLogDeletesBySession: { ...state.remoteLogDeletesBySession, [id]: {} },
+    workspaceErrorsBySession: withoutKey(state.workspaceErrorsBySession, id),
+  } satisfies Partial<SessionState>);
+  if (starting || stopped) {
+    patch.pendingMavlinkParamWritesBySession = withoutKey(state.pendingMavlinkParamWritesBySession, id);
+    patch.repeatSendBySession = withoutKey(state.repeatSendBySession, id);
+  }
+  if (stopped && state.peersBySession[id]?.some(peer => peer.connected)) {
+    patch.peersBySession = {
+      ...state.peersBySession, [id]: state.peersBySession[id].map(peer => peer.connected
+        ? { ...peer, connected: false, disconnectedAtMs: Date.now() } : peer)
+    };
+  }
+  if (file && event.status === 'loading') {
+    patch.rawFramesBySession = { ...state.rawFramesBySession, [id]: [] };
+    patch.logsBySession = { ...state.logsBySession, [id]: [] };
+    patch.sessionStartedAtMsById = { ...state.sessionStartedAtMsById, [id]: 0 };
+  } else if (starting && state.sessionsById[id].parser.id === 'terminal') {
+    patch.rawFramesBySession = { ...state.rawFramesBySession, [id]: [] };
+  }
+  if (event.status === 'connected') patch.sessionStartedAtMsById = { ...state.sessionStartedAtMsById, [id]: Date.now() };
+  if (file && event.status === 'ready' && state.plotUiBySession[id]) {
+    patch.plotUiBySession = { ...state.plotUiBySession, [id]: pausePlotUiCharts(state.plotUiBySession[id]) };
+  }
+  if (event.status === 'error' && event.message) {
+    patch.workspaceErrorsBySession = { ...state.workspaceErrorsBySession, [id]: event.message };
+  } else if (['connected', 'ready', 'idle'].includes(event.status)) {
+    patch.workspaceErrorsBySession = withoutKey(state.workspaceErrorsBySession, id);
+  }
+  return patch;
+}

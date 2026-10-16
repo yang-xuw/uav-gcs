@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    "paths": {
+      "@src/*": ["./src/*"]
+    }
+  },
+  "include": ["test/frontend", "test/benchmarks", "src/types/**/*.d.ts"]
+}

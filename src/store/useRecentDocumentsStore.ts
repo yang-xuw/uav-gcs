@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
-export type RecentDocumentKind = 'ugs' | 'hlog' | 'ulg';
+/** 'ugs' or a file parser ID supplied by the backend registry. */
+export type RecentDocumentKind = string;
 
 export interface RecentDocument {
   path: string;
@@ -24,7 +25,7 @@ function isRecentDocument(value: unknown): value is RecentDocument {
   const item = value as Partial<RecentDocument>;
   return typeof item.path === 'string'
     && typeof item.name === 'string'
-    && (item.kind === 'ugs' || item.kind === 'hlog' || item.kind === 'ulg')
+    && typeof item.kind === 'string' && item.kind.length > 0
     && typeof item.lastOpenedAtMs === 'number';
 }
 

@@ -1,16 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ChevronDown, FileText, MoreHorizontal, Pencil, Radio, Save, SendHorizontal, Users } from 'lucide-react';
 import {
-  EMPTY_RAW_FRAMES,
-  EMPTY_SESSION_PEERS,
-  useSessionStore,
-} from '../../store/useSessionStore';
-import { disconnectSession, connectSession } from '../../services/SessionBridge';
-import { isSessionArchiveConfig, saveSessionArchiveForSession } from '../../services/SessionArchive';
+  Activity,
+  ChevronDown,
+  FileText,
+  MoreHorizontal,
+  Pencil,
+  Radio,
+  Save,
+  SendHorizontal,
+  Users,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { SessionPeerInfo, TransportConfig } from '../../models/session';
+import { isSessionArchiveConfig } from '../../models/sessionSource';
+import { connectSession, disconnectSession } from '../../services/sessionActions';
+import { saveSessionArchiveForSession } from '../../services/SessionArchive';
+import { EMPTY_RAW_FRAMES, EMPTY_SESSION_PEERS } from '../../store/session/defaults';
 import { appendAppLog } from '../../store/useAppLogStore';
 import { requestConfirmation } from '../../store/useConfirmDialogStore';
+import { useSessionStore } from '../../store/useSessionStore';
 import { showToast } from '../../store/useToastStore';
-import type { SessionPeerInfo, TransportConfig } from '../../services/SessionBridge';
 import { formatRepeatSendProgress } from './repeatSendUi';
 
 interface Props {
@@ -38,7 +46,7 @@ function sortPeers(peers: SessionPeerInfo[]): SessionPeerInfo[] {
   });
 }
 
-function ConnectionHealth({ sessionId }: { sessionId: string }) {
+function ConnectionHealth({ sessionId }: { sessionId: string; }) {
   const frames = useSessionStore(
     (state) => state.rawFramesBySession[sessionId] ?? EMPTY_RAW_FRAMES,
   );
@@ -104,7 +112,7 @@ function ConnectionHealth({ sessionId }: { sessionId: string }) {
   );
 }
 
-function PeerSelector({ sessionId, transport }: { sessionId: string; transport: TransportConfig }) {
+function PeerSelector({ sessionId, transport }: { sessionId: string; transport: TransportConfig; }) {
   const peers = useSessionStore((s) => s.peersBySession[sessionId] ?? EMPTY_SESSION_PEERS);
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const setSelectedPeer = useSessionStore((s) => s.setSelectedPeer);
@@ -158,17 +166,15 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
       </button>
 
       <span
-        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[10px] tabular-nums max-[950px]:hidden ${
-          connectedCount > 0
+        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[10px] tabular-nums max-[950px]:hidden ${connectedCount > 0
             ? 'border-emerald-800/70 text-emerald-300'
             : 'border-slate-800 text-slate-500'
-        }`}
+          }`}
         title={`${connectedCount} connected / ${totalCount} known ${peerNoun}`}
       >
         <span
-          className={`h-1.5 w-1.5 rounded-full ${
-            connectedCount > 0 ? 'bg-emerald-400' : 'bg-slate-600'
-          }`}
+          className={`h-1.5 w-1.5 rounded-full ${connectedCount > 0 ? 'bg-emerald-400' : 'bg-slate-600'
+            }`}
         />
         {connectedCount}/{totalCount}
       </span>
@@ -183,11 +189,10 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
             role="option"
             aria-selected={selectedPeerId === null}
             onClick={() => choosePeer(null)}
-            className={`flex w-full items-center justify-between px-2.5 py-2 text-left text-[11px] transition-colors ${
-              selectedPeerId === null
+            className={`flex w-full items-center justify-between px-2.5 py-2 text-left text-[11px] transition-colors ${selectedPeerId === null
                 ? 'bg-slate-800 text-slate-100'
                 : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-            }`}
+              }`}
           >
             <span>{allLabel}</span>
             <span className="text-[10px] text-slate-500">{totalCount} known</span>
@@ -208,16 +213,14 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
                     role="option"
                     aria-selected={selected}
                     onClick={() => choosePeer(peer.peerId)}
-                    className={`flex w-full items-start gap-2 px-2.5 py-2 text-left transition-colors ${
-                      selected
+                    className={`flex w-full items-start gap-2 px-2.5 py-2 text-left transition-colors ${selected
                         ? 'bg-slate-800 text-slate-100'
                         : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                    }`}
+                      }`}
                   >
                     <span
-                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
-                        peer.connected ? 'bg-emerald-400' : 'bg-slate-600'
-                      }`}
+                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${peer.connected ? 'bg-emerald-400' : 'bg-slate-600'
+                        }`}
                     />
                     <span className="min-w-0 flex-1">
                       <span className="flex min-w-0 items-center gap-2">
@@ -250,7 +253,6 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
   const hasArchivePeers = useSessionStore((s) => (s.peersBySession[sessionId]?.length ?? 0) > 0);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
-  const setSessionStatusLocally = useSessionStore((s) => s.setSessionStatusLocally);
   const repeatSend = useSessionStore(
     (s) => s.repeatSendBySession[sessionId] ?? null,
   );
@@ -276,7 +278,6 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
 
   const handleConnect = async () => {
     setSessionWorkspaceError(sessionId, null);
-    setSessionStatusLocally(sessionId, config?.transport.kind === 'file' ? 'loading' : 'connecting');
     try {
       await connectSession(sessionId);
       showToast({
@@ -287,8 +288,6 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Connect failed:', e);
-      setSessionStatusLocally(sessionId, 'error');
-      setSessionWorkspaceError(sessionId, `Connect failed: ${msg}`);
       showToast({ tone: 'error', title: 'Connection failed', message: msg });
     }
   };
@@ -306,7 +305,6 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
       return;
     }
     setSessionWorkspaceError(sessionId, null);
-    setSessionStatusLocally(sessionId, 'disconnecting');
     try {
       await disconnectSession(sessionId);
       showToast({
@@ -317,8 +315,6 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Disconnect failed:', e);
-      setSessionStatusLocally(sessionId, 'error');
-      setSessionWorkspaceError(sessionId, `Disconnect failed: ${msg}`);
       showToast({ tone: 'error', title: 'Disconnect failed', message: msg });
     }
   };
@@ -413,11 +409,10 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
 
         {isFile && !isArchive && completenessLabel && (
           <span
-            className={`rounded-md px-2 py-1 text-[10px] font-medium uppercase tracking-wide max-[1120px]:hidden ${
-              completenessLabel === 'COMPLETE'
+            className={`rounded-md px-2 py-1 text-[10px] font-medium uppercase tracking-wide max-[1120px]:hidden ${completenessLabel === 'COMPLETE'
                 ? 'bg-emerald-950/50 text-emerald-400'
                 : 'bg-amber-950/50 text-amber-400'
-            }`}
+              }`}
           >
             {completenessLabel}
           </span>
