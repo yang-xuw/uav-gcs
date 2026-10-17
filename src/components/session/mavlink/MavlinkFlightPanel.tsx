@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MavlinkToolPanelTabId } from '../../../models/sessionWorkspace';
 import { useSessionStore } from '../../../store/useSessionStore';
+import AnchoredPopover from '../../ui/AnchoredPopover';
 import FlightHud from './flight/FlightHud';
 import FlightMap from './flight/FlightMap';
+import './flight/flightOverview.css';
 import FlightStatusBar, { type FlightDetailId } from './flight/FlightStatusBar';
 import FlightStatusDetails from './flight/FlightStatusDetails';
-import FlightTelemetryPanel from './flight/FlightTelemetryPanel';
 import OverviewToolActions from './flight/OverviewToolActions';
 import { useMavlinkFlightPanel } from './flight/useMavlinkFlightPanel';
 
@@ -18,7 +19,8 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
   const showShell = useSessionStore(state => state.sessionsById[sessionId]?.transport.kind !== 'file');
   const { flight, position, isLive } = useMavlinkFlightPanel(sessionId);
   const [selectedDetail, setSelectedDetail] = useState<FlightDetailId | null>(null);
-  const statusAreaRef = useRef<HTMLElement | null>(null);
+  const detailAnchorRef = useRef<HTMLElement | null>(null);
+  const detailRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!selectedDetail) return undefined;
@@ -28,12 +30,15 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
         event.target instanceof Element
         && event.target.closest('[aria-controls="flight-overview-detail"]')
       ) return;
-      if (!statusAreaRef.current?.contains(event.target as Node)) {
+      if (!detailRef.current?.contains(event.target as Node)) {
         setSelectedDetail(null);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSelectedDetail(null);
+      if (event.key === 'Escape') {
+        setSelectedDetail(null);
+        detailAnchorRef.current?.focus();
+      }
     };
 
     window.addEventListener('pointerdown', handlePointerDown);
@@ -44,58 +49,44 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
     };
   }, [selectedDetail]);
 
-  const selectDetail = (detail: FlightDetailId) => {
-    setSelectedDetail((current) => current === detail ? null : detail);
+  const selectDetail = (detail: FlightDetailId | null, anchor: HTMLButtonElement) => {
+    detailAnchorRef.current = anchor;
+    setSelectedDetail(detail);
   };
 
   return (
-    <div className="h-full min-h-0 overflow-hidden bg-slate-950">
-      <div className="flex h-full min-h-0 flex-col">
-        <header
-          ref={statusAreaRef}
-          className="relative z-[600] flex min-h-[60px] shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-900/85 px-3 backdrop-blur-sm"
-        >
+    <div className="flight-overview h-full min-h-0 overflow-y-auto bg-slate-950">
+      <div className="flight-overview-content">
+        <header>
+          <div className="mb-3 flex min-h-8 items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 text-xs text-slate-400">
+              <span className={`h-1.5 w-1.5 rounded-full ${isLive ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+              {isLive ? 'Live telemetry' : 'Offline'}
+            </span>
+            <OverviewToolActions onOpenPanel={onOpenPanel} showShell={showShell} />
+          </div>
           <FlightStatusBar
             flight={flight}
             isLive={isLive}
             selectedDetail={selectedDetail}
-            onSelectDetail={(detail) => setSelectedDetail(detail)}
+            onSelectDetail={selectDetail}
           />
-          <div className="h-6 w-px shrink-0 bg-slate-800" aria-hidden="true" />
-          <div className="shrink-0">
-            <OverviewToolActions onOpenPanel={onOpenPanel} showShell={showShell} />
-          </div>
-          {selectedDetail && (
-            <FlightStatusDetails
-              detail={selectedDetail}
-              flight={flight}
-              isLive={isLive}
-              onClose={() => setSelectedDetail(null)}
-            />
-          )}
         </header>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_18.5rem] gap-px bg-slate-800 max-[920px]:block max-[920px]:overflow-y-auto">
+        <div className="flight-overview-panels">
           <FlightMap
             position={position}
-            isLive={isLive}
             positionSelected={selectedDetail === 'position'}
-            onInspectPosition={() => selectDetail('position')}
+            onInspectPosition={anchor => selectDetail(selectedDetail === 'position' ? null : 'position', anchor)}
           />
-          <aside className="flex min-h-0 flex-col bg-slate-950 max-[920px]:grid max-[920px]:grid-cols-2 max-[680px]:grid-cols-1">
-            <FlightHud
-              roll={flight.roll}
-              pitch={flight.pitch}
-              heading={flight.heading}
-            />
-            <FlightTelemetryPanel
-              flight={flight}
-              selectedDetail={selectedDetail}
-              onSelectDetail={selectDetail}
-            />
-          </aside>
+          <FlightHud roll={flight.roll} pitch={flight.pitch} heading={flight.heading} />
         </div>
       </div>
+      <AnchoredPopover key={selectedDetail} open={selectedDetail !== null} anchorRef={detailAnchorRef} ref={detailRef}
+        width={400} maxHeight={320} className="rounded-lg border border-slate-700 bg-slate-900 shadow-xl">
+        {selectedDetail && <FlightStatusDetails detail={selectedDetail} flight={flight} isLive={isLive}
+          onClose={() => { setSelectedDetail(null); detailAnchorRef.current?.focus(); }} />}
+      </AnchoredPopover>
     </div>
   );
 }

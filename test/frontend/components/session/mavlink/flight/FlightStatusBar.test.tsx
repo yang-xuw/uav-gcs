@@ -8,10 +8,6 @@ import { describe, expect, it } from 'vitest';
 const flight: MavlinkFlightState = {
   roll: 2.5,
   pitch: -1.2,
-  yaw: 45,
-  absoluteAltitude: 528.3,
-  aboveGroundAltitude: 38.4,
-  relativeAltitude: 40.1,
   batteryPercent: 72,
   batteryVoltage: 16.4,
   batteryCurrent: 3.2,
@@ -20,11 +16,7 @@ const flight: MavlinkFlightState = {
   armed: false,
   flightMode: '4',
   heartbeatLastSeenMs: 1_000,
-  groundSpeed: 12.3,
-  airSpeed: 14.6,
-  climbRate: 0.8,
   heading: 45,
-  throttlePercent: 48,
   lat: 30.6586,
   lon: 104.0648,
 };

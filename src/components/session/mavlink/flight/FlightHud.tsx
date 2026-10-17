@@ -1,70 +1,110 @@
+import { Gauge } from 'lucide-react';
+import { useId } from 'react';
+import { headingLabel, normalizeHeading } from './format';
+
 interface Props {
   roll: number | null;
   pitch: number | null;
   heading: number | null;
 }
 
-function formatAngle(value: number | null): string {
-  return value === null ? '—' : `${value.toFixed(1)}°`;
-}
+const BANK_MARKS = [-90, -60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60, 90];
+const PITCH_MARKS = Array.from({ length: 37 }, (_, index) => (index - 18) * 5).filter(angle => angle !== 0);
+const CARDINALS: Record<number, string> = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' };
+const finite = (value: number | null): value is number => value !== null && Number.isFinite(value);
 
 export default function FlightHud({ roll, pitch, heading }: Props) {
-  const rollValue = roll ?? 0;
-  const pitchValue = pitch ?? 0;
-  const hasAttitude = roll !== null || pitch !== null;
+  const id = useId();
+  const hasAttitude = finite(roll) && finite(pitch);
+  const headingValue = finite(heading) ? normalizeHeading(heading) : null;
+  const headingText = headingLabel(headingValue);
+  const compassStart = Math.floor((headingValue ?? 0) / 15) * 15;
 
-  return (
-    <section className="flex min-h-[290px] flex-1 flex-col overflow-hidden bg-[#081923]">
-      <div className="flex min-h-12 items-center justify-between border-b border-cyan-950 bg-[#0b202c] px-4">
-        <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-cyan-100">
-          Attitude
-        </h3>
-        <span className="font-mono text-[15px] font-semibold tabular-nums text-emerald-200">
-          <span className="mr-2 text-xs font-normal text-cyan-600">HDG</span>
-          {heading === null ? '—' : `${Math.round(heading).toString().padStart(3, '0')}°`}
-        </span>
-      </div>
+  return <section className="flight-attitude flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
+    <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4">
+      <h3 className="inline-flex items-center gap-2 text-xs font-medium text-slate-300"><Gauge size={15} className="text-slate-500" />Attitude</h3>
+      <span className="inline-flex items-baseline gap-2 font-mono text-sm tabular-nums text-slate-200" aria-label={`Heading ${headingText}`}>
+        <span className="text-2xs text-slate-500">HDG</span>{headingText}
+      </span>
+    </header>
+    <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+      <svg viewBox="0 0 400 410" className="h-full w-full max-w-[440px]" role="img"
+        aria-label={hasAttitude ? `Attitude: roll ${roll.toFixed(1)}°, pitch ${pitch.toFixed(1)}°, heading ${headingText}` : 'Attitude unavailable'}>
+        <defs>
+          <clipPath id={`${id}-horizon`}><circle cx="200" cy="240" r="137" /></clipPath>
+          <clipPath id={`${id}-compass`}><rect x="36" y="4" width="328" height="52" /></clipPath>
+          <linearGradient id={`${id}-sky`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgb(var(--attitude-sky-top))" /><stop offset="100%" stopColor="rgb(var(--attitude-sky-horizon))" />
+          </linearGradient>
+          <linearGradient id={`${id}-ground`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgb(var(--attitude-ground-horizon))" /><stop offset="100%" stopColor="rgb(var(--attitude-ground-bottom))" />
+          </linearGradient>
+        </defs>
 
-      <div className="relative min-h-44 flex-1 overflow-hidden bg-[#06151d]">
-        <div
-          className="absolute left-[-50%] top-[-50%] h-[200%] w-[200%] origin-center transition-transform duration-75"
-          style={{
-            transform: `translateY(${pitchValue * 1.5}px) rotate(${-rollValue}deg)`,
-          }}
-        >
-          <div className="h-1/2 bg-gradient-to-b from-sky-500 via-sky-700 to-cyan-900" />
-          <div className="h-1/2 border-t-2 border-emerald-100/90 bg-gradient-to-b from-emerald-700 via-emerald-900 to-[#071c19]" />
-        </div>
+        <line x1="36" x2="364" y1="50" y2="50" stroke="rgb(var(--color-slate-700))" />
+        {headingValue !== null ? <g clipPath={`url(#${id}-compass)`}>
+          {Array.from({ length: 13 }, (_, index) => compassStart + (index - 6) * 15).map(angle => {
+            const degree = normalizeHeading(angle);
+            const x = 200 + (angle - headingValue) * 2.4;
+            return <g key={angle} transform={`translate(${x} 0)`}>
+              <line y1={degree % 30 === 0 ? 37 : 42} y2="50" stroke="rgb(var(--color-slate-500))" />
+              {degree % 30 === 0 && <text y="27" textAnchor="middle" fontSize="12" fontWeight={CARDINALS[degree] ? 600 : 400}
+                fill={`rgb(var(--color-slate-${CARDINALS[degree] ? '200' : '500'}))`}>
+                {CARDINALS[degree] ?? degree.toString().padStart(3, '0')}
+              </text>}
+            </g>;
+          })}
+          <path d="M194 54 L200 46 L206 54" className="fill-emerald-400" />
+        </g> : <text x="200" y="29" textAnchor="middle" fontSize="12" fill="rgb(var(--color-slate-500))">Heading unavailable</text>}
 
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="absolute left-1/2 top-1/2 h-px w-14 -translate-x-1/2 bg-cyan-50/80" />
-          <div className="absolute left-1/2 top-1/2 h-px w-9 -translate-x-1/2 -translate-y-8 bg-cyan-50/55" />
-          <div className="absolute left-1/2 top-1/2 h-px w-9 -translate-x-1/2 translate-y-8 bg-emerald-50/55" />
-          <div className="relative h-6 w-24">
-            <span className="absolute left-0 top-2 h-1 w-9 rounded-full bg-emerald-300 shadow-sm shadow-emerald-950" />
-            <span className="absolute right-0 top-2 h-1 w-9 rounded-full bg-emerald-300 shadow-sm shadow-emerald-950" />
-            <span className="absolute left-1/2 top-2 h-4 w-1 -translate-x-1/2 rounded-full bg-emerald-300 shadow-sm shadow-emerald-950" />
-          </div>
-        </div>
+        <circle cx="200" cy="240" r="148" fill="rgb(var(--color-slate-950))" stroke="rgb(var(--color-slate-700))" />
+        <g clipPath={`url(#${id}-horizon)`}>
+          {hasAttitude ? <g transform="translate(200 240)">
+            {/* Pitch moves along the rolled vertical axis; the aircraft symbol stays fixed. */}
+            <g transform={`rotate(${-roll})`}>
+              <g transform={`translate(0 ${Math.max(-90, Math.min(90, pitch)) * 3.2})`}>
+                <rect x="-600" y="-600" width="1200" height="600" fill={`url(#${id}-sky)`} />
+                <rect x="-600" y="0" width="1200" height="600" fill={`url(#${id}-ground)`} />
+                <line x1="-600" x2="600" stroke="rgb(var(--attitude-mark))" strokeWidth="1.5" />
+                <g fill="rgb(var(--attitude-mark))" stroke="rgb(var(--attitude-mark))" strokeWidth="1" fontFamily="var(--mono)" fontSize="11">
+                  {PITCH_MARKS.map(angle => {
+                    const major = angle % 10 === 0;
+                    const width = major ? angle % 20 === 0 ? 62 : 44 : 22;
+                    const y = -angle * 3.2;
+                    return <g key={angle} transform={`translate(0 ${y})`}>
+                      <path d={`M${-width / 2} ${angle > 0 ? 4 : -4} V0 H${width / 2} V${angle > 0 ? 4 : -4}`}
+                        fill="none" strokeDasharray={angle < 0 ? '4 3' : undefined} opacity={major ? 0.95 : 0.65} />
+                      {major && <>
+                        <text x={-width / 2 - 9} y="4" textAnchor="end" stroke="none">{Math.abs(angle)}</text>
+                        <text x={width / 2 + 9} y="4" stroke="none">{Math.abs(angle)}</text>
+                      </>}
+                    </g>;
+                  })}
+                </g>
+              </g>
+            </g>
+          </g> : <circle cx="200" cy="240" r="137" fill="rgb(var(--color-slate-800))" />}
+        </g>
 
-        {!hasAttitude && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#06151d]/75 text-[12px] font-medium text-cyan-100 backdrop-blur-[1px]">
-            Waiting for attitude telemetry
-          </div>
-        )}
-      </div>
+        <g stroke="rgb(var(--color-slate-400))" fill="rgb(var(--color-slate-400))">
+          {BANK_MARKS.map(angle => <g key={angle} transform={`rotate(${angle} 200 240)`}>
+            <line x1="200" x2="200" y1="87" y2={angle % 30 === 0 ? 74 : 80} strokeWidth={angle % 30 === 0 ? 2 : 1} />
+            {[30, 60, 90].includes(Math.abs(angle)) && <text x="200" y="64" textAnchor="middle" fontSize="10" stroke="none">{Math.abs(angle)}</text>}
+          </g>)}
+          <path d="M194 71 L200 79 L206 71 Z" stroke="none" />
+        </g>
 
-      <div className="grid grid-cols-2 divide-x divide-cyan-950 border-t border-cyan-950 bg-[#0b202c]">
-        {[
-          ['ROLL', formatAngle(roll)],
-          ['PITCH', formatAngle(pitch)],
-        ].map(([label, value]) => (
-          <div key={label} className="px-3 py-2.5 text-center">
-            <div className="text-xs font-semibold tracking-[0.1em] text-cyan-700">{label}</div>
-            <div className="mt-0.5 font-mono text-[14px] font-medium tabular-nums text-emerald-100">{value}</div>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
+        {hasAttitude ? <>
+          <path d="M194 110 L200 101 L206 110 Z" transform={`rotate(${-roll} 200 240)`} fill="rgb(var(--attitude-aircraft))" />
+          <path d="M148 240 H180 V247 M220 247 V240 H252 M196 236 H204 V244 H196 Z" fill="none"
+            stroke="rgb(var(--attitude-outline))" strokeWidth="6" strokeLinejoin="round" />
+          <path d="M148 240 H180 V247 M220 247 V240 H252 M196 236 H204 V244 H196 Z" fill="none"
+            stroke="rgb(var(--attitude-aircraft))" strokeWidth="2.5" strokeLinejoin="round" />
+        </> : <>
+          <text x="200" y="236" textAnchor="middle" fontSize="14" fill="rgb(var(--color-slate-300))">No attitude data</text>
+          <text x="200" y="257" textAnchor="middle" fontSize="11" fill="rgb(var(--color-slate-500))">Waiting for roll and pitch</text>
+        </>}
+      </svg>
+    </div>
+  </section>;
 }

@@ -1,0 +1,54 @@
+.flight-overview {
+  container: flight-overview / inline-size;
+}
+
+.flight-overview-content {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.flight-overview-status {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.flight-overview-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 16px;
+  height: clamp(340px, 56vh, 520px);
+  margin-top: 16px;
+}
+
+.flight-attitude {
+  --attitude-sky-top: 27 70 97;
+  --attitude-sky-horizon: 72 132 163;
+  --attitude-ground-horizon: 122 87 58;
+  --attitude-ground-bottom: 64 46 36;
+  --attitude-mark: 244 247 250;
+  --attitude-aircraft: 255 211 96;
+  --attitude-outline: 18 26 37;
+}
+
+@container flight-overview (max-width: 700px) {
+  .flight-overview-panels {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .flight-map { height: 300px; }
+  .flight-attitude { height: 400px; }
+}
+
+@container flight-overview (max-width: 560px) {
+  .flight-overview-content { padding: 12px; }
+  .flight-overview-status { gap: 8px; }
+  .flight-status-icon, .overview-tool-label { display: none; }
+  .flight-status-card { padding: 12px; }
+}
+
+@container flight-overview (max-width: 380px) {
+  .flight-overview-status { grid-template-columns: minmax(0, 1fr); }
+  .flight-status-icon { display: flex; }
+}

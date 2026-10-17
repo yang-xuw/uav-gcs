@@ -120,6 +120,12 @@ Messages 的 `useMessageContextMenu` 直接捕获当前展示的 `DecodedMessage
 
 `inputContextMenu.ts` 保留输入框焦点与选区，使用 Clipboard API 读写文本；编辑命令用于保留原生撤销历史和输入验证。`execCommand` 已废弃，但目前直接改 DOM 不能保留相同的撤销历史，因此只在这个编辑适配层使用，并验证实际 WebView 行为，参见 [MDN 的使用说明](https://developer.mozilla.org/en-US/docs/Web/API/Document/execCommand)。迟到的粘贴会检查输入框是否仍存在、可写、聚焦且内容未变。xterm 使用自己的选择和粘贴接口，避免将隐藏输入框当作普通文本编辑器。
 
+## MAVLink Overview
+
+`MavlinkFlightPanel` 组织状态卡片、地图和姿态仪。`flightOverview.css` 使用工作区容器宽度切换双栏与纵向布局，双栏高度限制在 340–520px。详情复用 `AnchoredPopover` 跟随所点控件，地图用 `ResizeObserver` 响应窗口及侧栏尺寸变化。
+
+`FlightHud` 使用 SVG 绘制航向带、滚转刻度、俯仰刻度线和固定机翼符号。俯仰平移放在滚转变换内，缺少任一姿态轴时不绘制地平线。`format.ts` 统一 GPS 枚举名称与数值的显示。旧 `FlightTelemetryPanel`、高度/速度弹层及仅供该表格使用的派生状态已删除；原始消息和 Plot 通道继续由遥测数据层持有。
+
 ## 串口终端与 PX4 Shell
 
 `TerminalPanel` 和 `MavlinkShellPanel` 共用 `terminal/TerminalView`。该组件管理 xterm、尺寸适配、输出游标和串行输入队列。输出 ID 按完整字符串比较，不能对 `generation:sequence` 使用 `parseInt`。会话、连接代次或来源变化会创建新终端；断连和卸载使旧输入队列及迟到错误失效。串口打开时显式启用 DTR，支持等待主机就绪的 USB CDC 控制台；此行为与 [Zephyr 的 CDC 控制台用法](https://docs.zephyrproject.org/latest/services/connectivity/usb/device/usb_device.html#console-over-cdc-acm-uart)对应。

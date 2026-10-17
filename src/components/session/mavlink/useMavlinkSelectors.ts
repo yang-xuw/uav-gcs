@@ -4,6 +4,7 @@ import { EMPTY_CHANNEL_SAMPLES, EMPTY_DECODED_GROUPS } from '../../../store/sess
 import { filterChannelSamplesByPeer, filterDecodedGroupsByPeer } from '../../../store/session/peerFilters';
 import type { DecodedMessageGroup } from '../../../store/session/types';
 import { useSessionStore } from '../../../store/useSessionStore';
+import { gpsFixType, normalizeHeading } from './flight/format';
 
 function latestChannelValue(
   sampleMap: ChannelSampleMap,
@@ -29,18 +30,19 @@ function latestValidChannelValue(
   return null;
 }
 
-function latestHeartbeatGroup(
+function latestMessageGroup(
   groups: Record<string, DecodedMessageGroup>,
+  messageName: string,
 ): DecodedMessageGroup | null {
   let latest: DecodedMessageGroup | null = null;
   for (const group of Object.values(groups)) {
-    if (group.messageName.toUpperCase() !== 'HEARTBEAT') continue;
+    if (group.messageName.toUpperCase() !== messageName) continue;
     if (!latest || group.lastSeenMs > latest.lastSeenMs) latest = group;
   }
   return latest;
 }
 
-function heartbeatValue(
+function messageValue(
   group: DecodedMessageGroup | null,
   key: string,
 ): string | number | boolean | null {
@@ -59,10 +61,6 @@ function armedFromBaseMode(value: string | number | boolean | null): boolean | n
   return value === null ? null : false;
 }
 
-function normalizeHeading(value: number): number {
-  return ((value % 360) + 360) % 360;
-}
-
 function validCoordinate(value: number, limit: number): number | null {
   const degrees = value / 1e7;
   return Math.abs(degrees) <= limit ? degrees : null;
@@ -71,10 +69,6 @@ function validCoordinate(value: number, limit: number): number | null {
 export interface MavlinkFlightState {
   roll: number | null;
   pitch: number | null;
-  yaw: number | null;
-  absoluteAltitude: number | null;
-  aboveGroundAltitude: number | null;
-  relativeAltitude: number | null;
   batteryPercent: number | null;
   batteryVoltage: number | null;
   batteryCurrent: number | null;
@@ -83,11 +77,7 @@ export interface MavlinkFlightState {
   armed: boolean | null;
   flightMode: string | null;
   heartbeatLastSeenMs: number | null;
-  groundSpeed: number | null;
-  airSpeed: number | null;
-  climbRate: number | null;
   heading: number | null;
-  throttlePercent: number | null;
   lat: number | null;
   lon: number | null;
 }
@@ -102,32 +92,6 @@ export function deriveMavlinkFlightState(
   const roll = rollRadians === null ? null : (rollRadians * 180) / Math.PI;
   const pitch = pitchRadians === null ? null : (pitchRadians * 180) / Math.PI;
   const yaw = yawRadians === null ? null : (yawRadians * 180) / Math.PI;
-
-  const relativeAltitudeMillimeters = latestChannelValue(
-    sampleMap,
-    'mavlink.GLOBAL_POSITION_INT.relative_alt',
-  );
-  const hudAltitude = latestChannelValue(sampleMap, 'mavlink.VFR_HUD.alt');
-  const relativeAltitude = relativeAltitudeMillimeters !== null
-    ? relativeAltitudeMillimeters / 1000
-    : hudAltitude;
-  const absoluteAltitudeMillimeters = latestChannelValue(
-    sampleMap,
-    'mavlink.GLOBAL_POSITION_INT.alt',
-  );
-  const altitudeAmsl = latestChannelValue(sampleMap, 'mavlink.ALTITUDE.altitude_amsl');
-  const absoluteAltitude = absoluteAltitudeMillimeters !== null
-    ? absoluteAltitudeMillimeters / 1000
-    : altitudeAmsl;
-  const altitudeAboveTerrain = latestChannelValue(
-    sampleMap,
-    'mavlink.ALTITUDE.altitude_terrain',
-  );
-  const terrainReportHeight = latestChannelValue(
-    sampleMap,
-    'mavlink.TERRAIN_REPORT.current_height',
-  );
-  const aboveGroundAltitude = altitudeAboveTerrain ?? terrainReportHeight;
 
   const batteryRemaining = latestValidChannelValue(
     sampleMap,
@@ -150,16 +114,16 @@ export function deriveMavlinkFlightState(
     'mavlink.GPS_RAW_INT.satellites_visible',
     (value) => value >= 0 && value < 255,
   );
-  const fixType = latestValidChannelValue(
+  const fixType = gpsFixType(messageValue(latestMessageGroup(groups, 'GPS_RAW_INT'), 'fix_type')) ?? latestValidChannelValue(
     sampleMap,
     'mavlink.GPS_RAW_INT.fix_type',
     (value) => value >= 0,
   );
 
-  const heartbeat = latestHeartbeatGroup(groups);
-  const customMode = heartbeatValue(heartbeat, 'custom_mode');
+  const heartbeat = latestMessageGroup(groups, 'HEARTBEAT');
+  const customMode = messageValue(heartbeat, 'custom_mode');
   const armed = heartbeat
-    ? armedFromBaseMode(heartbeatValue(heartbeat, 'base_mode'))
+    ? armedFromBaseMode(messageValue(heartbeat, 'base_mode'))
     : null;
 
   const hudHeading = latestChannelValue(sampleMap, 'mavlink.VFR_HUD.heading');
@@ -168,12 +132,13 @@ export function deriveMavlinkFlightState(
     'mavlink.GLOBAL_POSITION_INT.hdg',
     (value) => value >= 0 && value < 65_535,
   );
-  const heading = hudHeading !== null
-    ? normalizeHeading(hudHeading)
+  // Preserve fractional yaw; VFR_HUD.heading only carries whole degrees.
+  const heading = yaw !== null
+    ? normalizeHeading(yaw)
     : globalHeading !== null
       ? normalizeHeading(globalHeading / 100)
-      : yaw !== null
-        ? normalizeHeading(yaw)
+      : hudHeading !== null
+        ? normalizeHeading(hudHeading)
         : null;
 
   const latitude = latestChannelValue(sampleMap, 'mavlink.GLOBAL_POSITION_INT.lat');
@@ -182,10 +147,6 @@ export function deriveMavlinkFlightState(
   return {
     roll,
     pitch,
-    yaw,
-    absoluteAltitude,
-    aboveGroundAltitude,
-    relativeAltitude,
     batteryPercent: batteryRemaining === null
       ? null
       : Math.min(100, Math.round(batteryRemaining)),
@@ -196,11 +157,7 @@ export function deriveMavlinkFlightState(
     armed,
     flightMode: customMode === null ? null : String(customMode),
     heartbeatLastSeenMs: heartbeat?.lastSeenMs ?? null,
-    groundSpeed: latestChannelValue(sampleMap, 'mavlink.VFR_HUD.groundspeed'),
-    airSpeed: latestChannelValue(sampleMap, 'mavlink.VFR_HUD.airspeed'),
-    climbRate: latestChannelValue(sampleMap, 'mavlink.VFR_HUD.climb'),
     heading,
-    throttlePercent: latestChannelValue(sampleMap, 'mavlink.VFR_HUD.throttle'),
     lat: latitude === null ? null : validCoordinate(latitude, 90),
     lon: longitude === null ? null : validCoordinate(longitude, 180),
   };

@@ -408,6 +408,14 @@ and reboot.
 - Keep the current Live / Logs / Tools rail and resource sidebar structure.
   The resource sidebar resizes from its right edge, persists its width, supports
   arrow-key resizing and double-click reset, and constrains itself on narrow windows.
+- MAVLink Overview uses three compact status cards and balanced map/attitude panels.
+  Bound their height and use the workspace container width for responsive layout.
+  Status and position details open beside their controls; the removed Flight data
+  table and its altitude/speed detail cases should not be restored implicitly.
+- The attitude SVG keeps the aircraft fixed while pitch translates inside roll
+  rotation. Require both axes before showing a horizon and wrap heading at north.
+  Map sizing follows ResizeObserver, including resource sidebar resizing. GPS fix
+  display accepts decoded enum names as well as numeric telemetry.
 - `useWorkspaceNavigation` remembers the last live session, document and tool
   during workspace switches. Session panel selection remains in the session store.
 - Use a stable 16px root size, 14px body text, 12px data/control text, and 11px

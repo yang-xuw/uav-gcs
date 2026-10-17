@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-.flight-map .leaflet-tile-pane {
+.flight-map .leaflet-tile {
   filter: saturate(0.55) brightness(0.68) contrast(1.12);
 }
 
@@ -17,7 +17,7 @@
   color: rgb(var(--color-cyan-500));
 }
 
-[data-theme='light'] .flight-map .leaflet-tile-pane {
+[data-theme='light'] .flight-map .leaflet-tile {
   filter: saturate(0.72) brightness(0.96) contrast(1.04);
 }
 
