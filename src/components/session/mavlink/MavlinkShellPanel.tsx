@@ -87,7 +87,10 @@ export default function MavlinkShellPanel({ sessionId }: { sessionId: string; })
   else if (needsPeer) unavailable = 'Select a client above to open its shell.';
   else if (peerDisconnected) unavailable = 'The selected client is disconnected.';
   else if (targets.length === 0) {
-    const otherAutopilot = sources.some(source => !['MAV_AUTOPILOT_INVALID', '8'].includes(source.heartbeat?.autopilot ?? ''));
+    const otherAutopilot = sources.some(source => {
+      const autopilot = source.heartbeat?.autopilot;
+      return Boolean(autopilot && !['MAV_AUTOPILOT_INVALID', '8'].includes(autopilot));
+    });
     unavailable = otherAutopilot ? 'NSH is available for PX4 flight controllers.' : 'Waiting for a PX4 heartbeat…';
   }
   return <div className="flex h-full min-h-0 flex-col bg-slate-950">

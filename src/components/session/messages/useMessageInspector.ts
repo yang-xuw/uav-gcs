@@ -10,28 +10,35 @@ interface Options {
   rawGroups: Record<string, DecodedMessageGroup>;
   matchesQuery?: (group: DecodedMessageGroup, query: string) => boolean;
   trimQuery?: boolean;
+  live?: boolean;
+  selectedKey?: string | null;
+  onSelect?: (messageKey: string) => void;
 }
 
 export function useMessageInspector({
   rawGroups,
   matchesQuery = matchesGenericMessageQuery,
   trimQuery = true,
+  live = true,
+  selectedKey: controlledKey,
+  onSelect,
 }: Options) {
   const [query, setQuery] = useState('');
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [localSelectedKey, setSelectedKey] = useState<string | null>(null);
+  const selectedKey = controlledKey === undefined ? localSelectedKey : controlledKey;
   const [paused, setPaused] = useState(false);
   const [snapshot, setSnapshot] = useState<Record<string, DecodedMessageGroup> | null>(null);
   const [captureTimeMs, setCaptureTimeMs] = useState(0);
   const [liveNow, setLiveNow] = useState(0);
 
   useEffect(() => {
-    if (paused) return undefined;
+    if (paused || !live) return undefined;
     const intervalId = window.setInterval(
       () => setLiveNow(Date.now()),
       RATE_DECAY_REFRESH_MS,
     );
     return () => window.clearInterval(intervalId);
-  }, [paused]);
+  }, [paused, live]);
 
   const latestMessageTimeMs = useMemo(
     () => Object.values(rawGroups).reduce(
@@ -96,7 +103,7 @@ export function useMessageInspector({
     effectiveNow,
     totalCount,
     hasQuery,
-    selectGroup: setSelectedKey,
+    selectGroup: onSelect ?? setSelectedKey,
     togglePause,
     clearView,
   };

@@ -45,6 +45,8 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Unified RX/TX I/O panel with complete Text/Hex data, pause, auto-scroll,
   buffer limits, and optional RX timeout line breaks.
 - MAVLink Inspector with alphabetical message ordering and protocol statistics.
+- Shared ULG/HLOG/HLG Messages view with actual counts, field details, a source-time
+  slider and record stepping; original fields are read from disk on demand.
 - MAVLink parameter download/edit UI with generated multi-version PX4 metadata.
 - MAVLink SD-log catalog, resumable missing-range retries, local persistence,
   and reopening downloaded ULG/HLOG files.
@@ -112,6 +114,10 @@ See [README.md](README.md) for development commands and code entry points,
   `sampleWindow` locates retained time windows without a full history scan.
 - `protocol/hlog/` separates schema decoding, summary indexes and disk queries;
   `protocol/ulg/` separates field decoding and flight-derived channels.
+- `protocol/message_history.rs` indexes message timestamps and source offsets for
+  all native logs; each parser's `messages.rs` decodes the selected original record.
+  Keep the schema/subscription version active at that record's offset. Index and
+  retained definition allocations count toward parser memory budgets.
 - `bootloader/` separates wire commands, detection and flashing.
 - `archiveStream.ts` and Rust `archive.rs` save bounded chunks through a temporary file;
   `archiveReader.worker.ts` validates nested UGS structures before store hydration.
@@ -176,7 +182,9 @@ and peer identity even when empty; download and deletion progress are kept per p
 ## IPC and Events
 
 Primary commands include session CRUD, connect/disconnect, byte TX,
-repeat TX, parser listing, protocol commands, and session archive save/load.
+repeat TX, parser listing, protocol commands, session archive save/load, and
+`query_session_message` for one native log record by index or microsecond timestamp.
+Message queries require the current worker generation and a loaded source file.
 
 All session events use the `session-event` envelope `{ sessionId, generation, name, payload, deliveryId? }`.
 The frontend rejects stale generations; raw frame IDs also include the generation.
@@ -207,6 +215,16 @@ for budget scope, defaults, queue sizes and failure behavior.
 
 - RX and TX use independent Text/Hex modes, pause state, and auto-scroll.
 - Text mode shows only text. Hex mode shows only hexadecimal data.
+- Console payloads remain selectable; timestamps, sizes, sources and headers are
+  not selectable so native cross-row copying includes data only in both modes.
+- `ContextMenuHost` replaces browser context menus. Register local actions with
+  `openContextMenu`; ordinary blank areas have no menu, editors keep editing actions.
+  Console copy actions use the current RX/TX, peer filter and paused snapshot,
+  including off-screen buffered frames. Text fragments retain their source frame
+  so copying a frame remains correct across joined chunks and wrapped rows.
+- Keep input focus while its menu is open. Native editing commands preserve undo
+  history; delayed clipboard reads must not write into changed or closed inputs.
+  Terminal menus use xterm selection/paste APIs and reject stale stream instances.
 - Rust sends complete raw-frame representations; it no longer truncates preview
   data.
 - Text rows honor received newlines and wrap to the current panel width.
@@ -219,8 +237,40 @@ for budget scope, defaults, queue sizes and failure behavior.
 ## Decoded and MAVLink Tools
 
 - Generic and MAVLink message lists sort alphabetically by message name.
+- Native logs share one Messages UI via the `messageHistory` parser capability.
+  Preserve count, rate, time and field types without per-field divider lines.
+  Logs show their full-span average rate; live sessions show a rolling rate.
+  Keep fields visible and use a time slider plus previous/next record controls.
+  Queries return the last record at or before a time, clamped to source bounds;
+  ordinal navigation also distinguishes identical timestamps. Preserve selection
+  and position in `workspaceSlice`, with at most one native read in flight per detail.
+- `LatestRequestQueue` serves message history and indexed plots. Coalesce to the
+  next animation frame, never wait for dragging to stop. Show completed results
+  from the current source during movement; source changes and teardown invalidate
+  them. An older plot result must not restore an older viewport.
+- UGS has only per-group decoded snapshots, not full message history; label those
+  details as snapshots and never query a nonexistent file worker.
+- Message context actions capture the displayed record at menu opening, including
+  history query timestamps and paused snapshots. Match plot channels by message,
+  field and peer, and reject ambiguous sources or changed worker generations.
+  Add fields without replacing the chart's existing series. Time charts open paused
+  around that record; custom-X charts retain their view. Chart reveal requests live
+  in workspaceSlice and are consumed by PlotPanel.
+- Message list JSON menus target the clicked row without changing selection.
+  Native logs reuse the displayed record for the selected row and read other
+  messages at that source time. Prepare disk-backed records before enabling Copy
+  so clipboard writes run in the user's click; ignore reads for closed menus or
+  changed session generations. Share JSON formatting with the detail menu.
+- `models/fieldNames.ts` formats parser array keys as zero-based brackets for detail,
+  clipboard paths, search and Plot labels. Keep internal field/channel identities
+  intact for archive selection, native index queries and flight presets. Never
+  interpret numeric parts of peer or message instance identifiers as array indices.
 - MAVLink Inspector shows message rate, source, fields, and aggregate packet
   loss/sequence statistics.
+- Preserve rust-mavlink's tagged enum fields (`{"type": "MAV_..."}`) as strings in
+  the decoded IPC model, including HEARTBEAT autopilot/type/status. Shell detection
+  waits for missing or invalid autopilot identity. Validate PX4 detection with the
+  Rust-generated heartbeat fixture so tests exercise the actual wire decoder.
 - Parameter UI treats the live vehicle list as authoritative. Generated PX4
   metadata adds groups, descriptions, units, ranges, and enum options.
 - Parameter rows are virtualized; keep the active editor mounted while scrolling.

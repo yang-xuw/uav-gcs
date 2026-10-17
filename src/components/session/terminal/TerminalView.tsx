@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { Trash2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { copyText, openContextMenu } from '../../../services/contextMenu';
 
 interface Props<T> {
   streamKey: string;
@@ -99,7 +100,26 @@ export default function TerminalView<T>({ streamKey, enabled, items, itemId, ite
   }, [items, itemId, itemBytes, streamKey, convertEol]);
 
   return <div className="relative h-full min-h-0 bg-slate-950">
-    <div ref={containerRef} className="h-full w-full px-3 py-2" aria-label="Terminal" />
+    <div ref={containerRef} className="h-full w-full px-3 py-2" aria-label="Terminal"
+      onContextMenuCapture={event => {
+        const instance = instanceRef.current;
+        if (!instance) return;
+        const text = instance.terminal.getSelection();
+        openContextMenu(event, event.currentTarget, [
+          { id: 'copy', label: 'Copy', disabled: !text, action: () => copyText(text) },
+          {
+            id: 'paste', label: 'Paste', disabled: !enabled,
+            action: async () => {
+              const text = await navigator.clipboard.readText();
+              if (instanceRef.current === instance && inputRef.current.enabled) {
+                instance.terminal.paste(text);
+                instance.terminal.focus();
+              }
+            },
+          },
+          { id: 'select-all', label: 'Select all', action: () => { if (instanceRef.current === instance) instance.terminal.selectAll(); } },
+        ], true);
+      }} />
     <button type="button" aria-label="Clear terminal" title="Clear terminal"
       onClick={() => { instanceRef.current?.terminal.clear(); instanceRef.current?.terminal.focus(); }}
       className="absolute right-4 top-3 z-10 flex h-7 w-7 items-center justify-center rounded border border-slate-700/80 bg-slate-900/90 text-slate-500 shadow transition-colors hover:border-slate-600 hover:text-slate-200">

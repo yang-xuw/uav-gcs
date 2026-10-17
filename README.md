@@ -33,6 +33,37 @@ Zephyr 等设备的 USB 串口控制台使用 **Terminal** 协议。打开串口
 
 PX4 使用 **MAVLink** 连接，在 **Overview → Shell** 打开 NSH。收到 PX4 心跳后自动请求提示符；多客户端连接需要先选定客户端。离开 Shell 时释放远端终端，回来后重新打开；无响应或报错时可用右上角的重启按钮重试。
 
+## Console 复制与右键菜单
+
+在 Console 数据区右键可以复制选中数据、鼠标所在的接收/发送帧，或当前区域的全部缓存数据。复制不会带上时间、大小、来源和表头；跨行选择不会加入显示宽度造成的换行。
+
+整帧和全部缓存的复制按 Text / Hex 模式输出。Text 保留原始文本中的换行和制表符；全部缓存包含尚未滚动显示的记录，并遵循当前 RX/TX 区域、客户端筛选和暂停快照，以打开菜单时的数据为准。
+
+输入框右键提供撤销、重做、剪切、复制、粘贴、全选；只读或禁用的输入不能修改。设备终端和 PX4 Shell 提供复制、粘贴、全选。菜单支持方向键、Enter、Esc 和常用编辑快捷键，普通空白区域不会出现打印、刷新等浏览器菜单。
+
+## 查看日志消息
+
+从 Logs 打开 ULG、HLOG 或 HLG 后，**Messages** 使用统一布局：左侧显示消息名称和实际数量，右侧保留数量、平均频率、记录时间以及字段值和类型。字段之间不使用横线分隔。
+
+- 拖动底部时间条，查看该时刻或之前最近的一条记录；时间使用日志原始时间戳，显示到微秒。
+- 左右按钮和方向键逐条切换；Home / End 跳到首尾，Page Up / Page Down 每次移动十条。时间相同的多条记录也能逐条查看。
+- 切换消息类型时沿用所选时间，离开页面后返回会恢复消息及记录位置。
+
+历史字段按需从源文件读取，查看期间请保持文件可读且内容不变。UGS 保存的是会话快照，使用相同的字段详情布局并标注 Snapshot，不提供原始日志的完整消息时间条。
+
+### 字段右键菜单
+
+实时连接、日志和会话快照共用字段菜单：
+
+- **Copy value**：只复制值；**Copy field path**：复制完整字段路径；**Copy name and value**：复制字段名、值和单位。
+- 有曲线数据的数值字段提供 **Add to chart…**，可以新建图表或加入已有图表。其他已选字段保留，重复添加不会产生重复曲线。
+- 在消息标题或详情空白处右键，使用 **Copy current message JSON** 复制当前记录的字段、类型、时间及元信息。
+- 左侧消息列表也支持 **Copy message JSON**，复制右键指向的消息且保留当前选择。日志中，已选消息复制右侧显示的帧；其他消息按当前查看时间读取对应记录。实时消息遵循暂停快照。
+
+菜单使用打开时正在显示的记录，遵循日志时间条和实时暂停快照。加入时间图表后会切到 Plot，滚动到目标图表，暂停并定位到该记录附近；已有自定义 X 轴图表保留原视图。
+
+数组元素统一显示为从 0 开始的 `acc[0]`、`acc[1]`、`acc[2]`，嵌套数组使用 `sensors[1].acc[0]`。详情、复制路径、搜索和 Plot 标签采用相同名称，已有图表选择继续有效。
+
 ## 从哪里读代码
 
 | 想了解的内容 | 入口 |
@@ -46,6 +77,7 @@ PX4 使用 **MAVLink** 连接，在 **Overview → Shell** 打开 NSH。收到 P
 | 缓存配置、估算预算与 IPC 额度 | [bufferLimits.ts](src/models/bufferLimits.ts)、[cacheBudget.ts](src/store/session/cacheBudget.ts)、[delivery.rs](src-tauri/src/session/delivery.rs) |
 | 状态仓库的组成 | [useSessionStore.ts](src/store/useSessionStore.ts)、[session/](src/store/session/) |
 | 绘图实例、视口和数据窗口 | [PlotController.ts](src/components/session/plot/PlotController.ts)、[plot/](src/components/session/plot/) |
+| 日志消息索引和历史详情 | [message_history.rs](src-tauri/src/protocol/message_history.rs)、[LogMessageDetail.tsx](src/components/session/messages/LogMessageDetail.tsx) |
 | 归档校验和分块保存 | [archiveSchema.ts](src/services/archiveSchema.ts)、[archive.rs](src-tauri/src/archive.rs) |
 | 添加或选择会话面板 | [sessionPanelRegistry.ts](src/components/session/workspace/sessionPanelRegistry.ts) |
 

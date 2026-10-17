@@ -441,6 +441,24 @@ describe('PlotChartPanel lifetime and data windows', () => {
     expect(plot.scales.x).toEqual({ min: 0, max: 999 });
   });
 
+  it('reuses loaded file data while zooming inside its range', () => {
+    render(<MemoryChart sampleMap={memorySamples(1000)} paused source />);
+    const plot = plotMocks.instances[0] as PlotMockInstance;
+    plot.over.getBoundingClientRect = () => ({
+      left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100,
+    } as DOMRect);
+    const original = plot.data;
+    const calls = plot.setData.mock.calls.length;
+    const wrapper = plot.over.parentElement!.parentElement!;
+    for (let index = 0; index < 10; index++) {
+      fireEvent.wheel(wrapper, { deltaY: -100, clientX: 50, clientY: 50 });
+      flushFrames();
+    }
+    expect(plot.scales.x.max! - plot.scales.x.min!).toBeLessThan(999);
+    expect(plot.data).toBe(original);
+    expect(plot.setData).toHaveBeenCalledTimes(calls);
+  });
+
   it('keeps a reset custom X plot fitted to its full non-monotonic source as new samples arrive', () => {
     const samples = (xs: number[]) => Object.fromEntries(fields.map((field, series) => [field.channelKey,
     ChannelSampleBuffer.from(xs.map((x, index) => ({
@@ -474,11 +492,35 @@ describe('PlotChartPanel lifetime and data windows', () => {
     let finish!: (response: SessionPlotQueryResponse) => void;
     bridgeMocks.querySessionPlotData.mockReturnValue(new Promise<SessionPlotQueryResponse>(resolve => { finish = resolve; }));
     const { unmount } = render(<Harness />);
+    flushFrames();
     const plot = plotMocks.instances[0] as PlotMockInstance;
     const calls = plot.setData.mock.calls.length;
     unmount();
     await act(async () => finish(indexedResponse));
     expect(plot.setData).toHaveBeenCalledTimes(calls);
     expect(plot.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes an indexed chart during movement without restoring an older viewport', async () => {
+    render(<Harness />);
+    await act(async () => { flushFrames(); });
+    const plot = plotMocks.instances[0] as PlotMockInstance;
+    plot.over.getBoundingClientRect = () => ({
+      left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100,
+    } as DOMRect);
+    let finish!: (response: SessionPlotQueryResponse) => void;
+    bridgeMocks.querySessionPlotData.mockReturnValueOnce(new Promise<SessionPlotQueryResponse>(resolve => { finish = resolve; }));
+    const wrapper = plot.over.parentElement!.parentElement!;
+    fireEvent.wheel(wrapper, { deltaY: -100, clientX: 1.5, clientY: 50 });
+    await act(async () => { flushFrames(); });
+    const calls = plot.setData.mock.calls.length;
+    fireEvent.wheel(wrapper, { deltaY: -100, clientX: 1.5, clientY: 50 });
+    const latestRange = { ...plot.scales.x };
+    await act(async () => finish(indexedResponse));
+    expect(plot.setData.mock.calls.length).toBeGreaterThan(calls);
+    expect(plot.scales.x).toEqual(latestRange);
+    await act(async () => { flushFrames(); });
+    expect(bridgeMocks.querySessionPlotData).toHaveBeenCalledTimes(3);
+    expect(plot.scales.x).toEqual(latestRange);
   });
 });

@@ -14,6 +14,7 @@ const noCapabilities: ParserCapabilities = {
   protocolPanel: null,
   txTemplates: false,
   indexedPlot: false,
+  messageHistory: false,
 };
 
 const fullCapabilities: ParserCapabilities = {
@@ -22,6 +23,7 @@ const fullCapabilities: ParserCapabilities = {
   protocolPanel: 'mavlink-flight',
   txTemplates: true,
   indexedPlot: false,
+  messageHistory: false,
 };
 
 function sessionConfig(overrides: Partial<SessionConfig> = {}): SessionConfig {

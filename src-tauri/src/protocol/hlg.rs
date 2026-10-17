@@ -1,4 +1,8 @@
+mod messages;
+use super::message_history::MessageHistoryIndex;
+use messages::decode_topic;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -207,7 +211,7 @@ enum State {
 struct Snapshot {
     expected: usize,
     timestamp_us: u64,
-    parameters: Vec<DecodedMessage>,
+    parameters: Vec<(DecodedMessage, u64)>,
 }
 
 pub struct HlgAdapter {
@@ -215,6 +219,8 @@ pub struct HlgAdapter {
     buf: Vec<u8>,
     schema: Option<ValidSchema>,
     start_boot_us: u64,
+    buf_file_offset: u64,
+    history: MessageHistoryIndex,
     known_channels: HashSet<String>,
     snapshot: Option<Snapshot>,
     partial: bool,
@@ -227,6 +233,8 @@ impl HlgAdapter {
             buf: Vec::new(),
             schema: None,
             start_boot_us: 0,
+            buf_file_offset: 0,
+            history: MessageHistoryIndex::default(),
             known_channels: HashSet::new(),
             snapshot: None,
             partial: false,
@@ -269,7 +277,7 @@ impl HlgAdapter {
         Ok((size, le_u32(&bytes[20..24])))
     }
 
-    fn parse_record(&mut self, record: &[u8], output: &mut ProtocolOutput) {
+    fn parse_record(&mut self, record: &[u8], file_offset: u64, output: &mut ProtocolOutput) {
         let id = le_u16(&record[..2]);
         let length = le_u16(&record[2..4]) as usize;
         if crc32(&record[..4 + length]) != le_u32(&record[4 + length..]) {
@@ -283,6 +291,7 @@ impl HlgAdapter {
             return;
         }
         let payload = &record[4..4 + length];
+        let first_message = output.decoded_messages.len();
         let result = match id {
             0 => {
                 if self.snapshot.take().is_some() {
@@ -296,7 +305,7 @@ impl HlgAdapter {
                 self.parse_loss(payload, output)
             }
             65_534 => self.parse_snapshot_header(payload, output),
-            65_533 => self.parse_parameter(payload, output),
+            65_533 => self.parse_parameter(payload, file_offset, output),
             65_535 => {
                 if !payload.is_empty() {
                     Err("HLG end record has a payload".into())
@@ -325,6 +334,18 @@ impl HlgAdapter {
                 self.parse_topic(id, payload, output)
             }
         };
+        if result.is_ok() && id != 65_533 {
+            for message in &output.decoded_messages[first_message..] {
+                let timestamp = message
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta["timestampUs"].as_str())
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(message.timestamp_ms * 1000);
+                self.history
+                    .push(&message.message_key, timestamp, file_offset);
+            }
+        }
         if let Err(error) = result {
             self.partial = true;
             if id == 65_533 {
@@ -344,39 +365,12 @@ impl HlgAdapter {
             .schema
             .as_ref()
             .expect("schema is valid before records");
-        let Some(definition) = schema.records.get(&id) else {
-            return Ok(()); // Unknown IDs are safely skipped using their validated length.
+        let Some(decoded) = decode_topic(schema, id, payload, self.start_boot_us)? else {
+            return Ok(());
         };
-        if payload.len() != schema.payload_sizes[&id] {
-            return Err(format!(
-                "HLG topic {} has the wrong payload length",
-                definition.topic
-            ));
-        }
-        let key = format!("hlg.{}", definition.topic);
-        let mut fields = Vec::new();
-        let mut numbers = Vec::new();
-        let mut offset = 0;
-        let mut timestamp_us = self.start_boot_us;
-        decode_type(
-            &definition.type_name,
-            &schema.types,
-            payload,
-            &mut offset,
-            &key,
-            true,
-            &mut timestamp_us,
-            &mut fields,
-            &mut numbers,
-        )?;
-        if offset != payload.len() {
-            return Err(format!(
-                "HLG topic {} did not consume its payload",
-                definition.topic
-            ));
-        }
-        let timestamp_ms = timestamp_us / 1000;
-        for (channel_key, value, unit) in numbers {
+        let key = &decoded.message.message_key;
+        let timestamp_ms = decoded.message.timestamp_ms;
+        for (channel_key, value, unit) in decoded.numbers {
             if self.known_channels.insert(channel_key.clone()) {
                 let local_key = channel_key
                     .strip_prefix(&format!("{key}."))
@@ -402,22 +396,11 @@ impl HlgAdapter {
                 value,
             });
         }
-        output.decoded_messages.push(DecodedMessage {
-            session_id: String::new(),
-            peer_id: None,
-            peer_addr: None,
-            message_key: key.clone(),
-            message_name: key,
-            timestamp_ms,
-            fields,
-            meta: Some(
-                serde_json::json!({ "recordId": id, "timestampUs": timestamp_us.to_string() }),
-            ),
-        });
+        output.decoded_messages.push(decoded.message);
         Ok(())
     }
 
-    fn parse_loss(&mut self, payload: &[u8], output: &mut ProtocolOutput) -> Result<(), String> {
+    fn parse_loss(&self, payload: &[u8], output: &mut ProtocolOutput) -> Result<(), String> {
         if payload.len() != 16 {
             return Err("HLG loss record must contain 16 bytes".into());
         }
@@ -474,17 +457,21 @@ impl HlgAdapter {
     fn parse_parameter(
         &mut self,
         payload: &[u8],
+        file_offset: u64,
         output: &mut ProtocolOutput,
     ) -> Result<(), String> {
         let Some(snapshot) = self.snapshot.as_mut() else {
             return Err("HLG parameter record appears outside a snapshot".into());
         };
         let message = decode_parameter(payload, snapshot.timestamp_us)?;
-        snapshot.parameters.push(message);
+        snapshot.parameters.push((message, file_offset));
         if snapshot.parameters.len() == snapshot.expected {
-            output
-                .decoded_messages
-                .extend(self.snapshot.take().unwrap().parameters);
+            let snapshot = self.snapshot.take().unwrap();
+            for (message, offset) in snapshot.parameters {
+                self.history
+                    .push(&message.message_key, snapshot.timestamp_us, offset);
+                output.decoded_messages.push(message);
+            }
         }
         Ok(())
     }
@@ -493,6 +480,7 @@ impl HlgAdapter {
 impl ProtocolAdapter for HlgAdapter {
     fn retained_memory_bytes(&self) -> usize {
         self.buf.capacity()
+            + self.history.memory_bytes()
             + self
                 .known_channels
                 .iter()
@@ -502,7 +490,7 @@ impl ProtocolAdapter for HlgAdapter {
                 snapshot
                     .parameters
                     .iter()
-                    .map(super::memory::message_bytes)
+                    .map(|(message, _)| 8 + super::memory::message_bytes(message))
                     .sum::<usize>()
             })
             + self.schema.as_ref().map_or(0, |schema| {
@@ -543,6 +531,7 @@ impl ProtocolAdapter for HlgAdapter {
                 State::Header if self.buf.len() >= HEADER_SIZE => match self.read_header() {
                     Ok((size, crc)) => {
                         self.buf.drain(..HEADER_SIZE);
+                        self.buf_file_offset += HEADER_SIZE as u64;
                         self.state = State::Schema { size, crc };
                     }
                     Err(error) => {
@@ -559,6 +548,7 @@ impl ProtocolAdapter for HlgAdapter {
                         Ok(schema) => {
                             self.schema = Some(schema);
                             self.buf.drain(..size);
+                            self.buf_file_offset += size as u64;
                             self.state = State::Records;
                         }
                         Err(error) => {
@@ -588,7 +578,8 @@ impl ProtocolAdapter for HlgAdapter {
                 break;
             }
             let record = self.buf.drain(..total).collect::<Vec<_>>();
-            self.parse_record(&record, &mut output);
+            self.parse_record(&record, self.buf_file_offset, &mut output);
+            self.buf_file_offset += total as u64;
             parsed += 1;
             if matches!(self.state, State::Ended) {
                 if !self.buf.is_empty() {
@@ -604,6 +595,17 @@ impl ProtocolAdapter for HlgAdapter {
             }
         }
         output
+    }
+
+    fn query_message(
+        &self,
+        request: &crate::session::types::SessionMessageQueryRequest,
+    ) -> Result<crate::session::types::SessionMessageQueryResponse, String> {
+        self.query_history_message(request)
+    }
+
+    fn set_source_path(&mut self, path: PathBuf) {
+        self.history.set_source(path);
     }
 
     fn build_tx(&mut self, _request: ProtocolTxRequest) -> Result<Vec<Vec<u8>>, String> {
@@ -660,6 +662,7 @@ impl ProtocolAdapter for HlgAdapter {
                 "Incomplete HLG parameter snapshot discarded".into(),
             );
         }
+        self.history.finalize();
         Ok(InputCloseOutput {
             output,
             completeness: if self.partial {

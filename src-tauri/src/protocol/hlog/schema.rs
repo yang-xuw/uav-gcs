@@ -27,7 +27,7 @@ impl HlogScalarType {
         }
     }
 
-    fn size(self) -> usize {
+    pub(super) fn size(self) -> usize {
         match self {
             Self::Float | Self::Uint32 | Self::Int32 => 4,
             Self::Uint16 | Self::Int16 => 2,
@@ -313,7 +313,11 @@ pub(super) fn decode_record(
     })
 }
 
-fn read_scalar(buf: &[u8], offset: usize, scalar_type: HlogScalarType) -> Result<f64, String> {
+pub(super) fn read_scalar(
+    buf: &[u8],
+    offset: usize,
+    scalar_type: HlogScalarType,
+) -> Result<f64, String> {
     let end = offset
         .checked_add(scalar_type.size())
         .ok_or_else(|| format!("HLOG field offset overflow at {offset}"))?;

@@ -82,6 +82,8 @@ describe('MAVLink inspector utilities', () => {
     expect(matchesMavlinkMessageQuery(group, '1/1')).toBe(true);
     expect(matchesMavlinkMessageQuery(group, '14550')).toBe(true);
     expect(matchesMavlinkMessageQuery(group, 'not-present')).toBe(false);
+    group.lastMessage.fields.push({ kind: 'number', key: 'acc.1', value: 1 });
+    expect(matchesMavlinkMessageQuery(group, 'acc[0]')).toBe(true);
   });
 
   it('aggregates fallback source rows and retains heartbeat state', () => {

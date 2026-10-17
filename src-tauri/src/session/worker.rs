@@ -6,8 +6,9 @@ use crate::session::events::{
 };
 use crate::session::types::{
     LogLevel, ProtocolCommandRequest, RawDirection, RawFrameEvent, RepeatSendStatus,
-    SessionLogEntry, SessionPeerInfo, SessionPeerSnapshotEvent, SessionPlotQueryRequest,
-    SessionPlotQueryResponse, SessionRepeatSendEvent, SessionStatus, SessionStatusEvent,
+    SessionLogEntry, SessionMessageQueryRequest, SessionMessageQueryResponse, SessionPeerInfo,
+    SessionPeerSnapshotEvent, SessionPlotQueryRequest, SessionPlotQueryResponse,
+    SessionRepeatSendEvent, SessionStatus, SessionStatusEvent,
 };
 use crate::transport::{TransportPeer, TransportReadEvent, TransportWriteTarget};
 use std::collections::HashMap;
@@ -46,6 +47,10 @@ pub(super) enum WorkerCommand {
     QueryPlotData {
         request: SessionPlotQueryRequest,
         reply_tx: oneshot::Sender<Result<SessionPlotQueryResponse, String>>,
+    },
+    QueryMessage {
+        request: SessionMessageQueryRequest,
+        reply_tx: oneshot::Sender<Result<SessionMessageQueryResponse, String>>,
     },
     Disconnect,
 }
@@ -190,6 +195,9 @@ impl SessionWorker {
                     }
                     WorkerCommand::QueryPlotData { request, reply_tx } => {
                         let _ = reply_tx.send(worker.parser.query_plot_data(&request));
+                    }
+                    WorkerCommand::QueryMessage { reply_tx, .. } => {
+                        let _ = reply_tx.send(Err("Message history requires a log file".into()));
                     }
                     WorkerCommand::Disconnect => {
                         worker.running = false;

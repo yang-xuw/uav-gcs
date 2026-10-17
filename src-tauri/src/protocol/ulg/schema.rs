@@ -1,6 +1,6 @@
 //! ULog format definitions, nested field sizes, and primitive reads.
-use super::UlgAdapter;
-use std::collections::HashSet;
+
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub(super) struct UlgFieldDef {
@@ -256,7 +256,11 @@ fn is_timestamp_field(name: &str) -> bool {
     matches!(name, "timestamp" | "timestamp_sample" | "time_utc_usec")
 }
 
-impl UlgAdapter {
+pub(super) struct UlgValueDecoder<'a> {
+    pub(super) formats: &'a HashMap<String, UlgFormatDef>,
+}
+
+impl UlgValueDecoder<'_> {
     pub(super) fn parse_format_values(
         &self,
         format: &UlgFormatDef,

@@ -64,6 +64,8 @@ export default function PlotPanel({ sessionId }: Props) {
     (s) => s.plotUiBySession[sessionId] ?? EMPTY_PLOT_PANEL_UI_STATE,
   );
   const updatePlotUi = useSessionStore((s) => s.updatePlotUi);
+  const revealChartId = useSessionStore(s => s.plotRevealBySession[sessionId]);
+  const revealPlotChart = useSessionStore(s => s.revealPlotChart);
 
   const isReadOnlySession = config?.transport.kind === 'file';
   const timelineMode =
@@ -95,6 +97,16 @@ export default function PlotPanel({ sessionId }: Props) {
   const showTwoColumns = layoutMode === 'grid' && contentWidth >= MIN_TWO_COLUMN_WIDTH;
   const isUlgFileSession = config && sessionSourceKind(config) === 'log-file' && config.parser.id === 'ulg';
   const usesIndexedSource = canQueryIndexedPlot(config, status, caps);
+
+  useEffect(() => {
+    if (!revealChartId || !hasChartContent) return;
+    const element = [...(scrollContainerRef.current?.querySelectorAll<HTMLElement>('[data-plot-chart-id]') ?? [])]
+      .find(item => item.dataset.plotChartId === revealChartId);
+    if (!element) return;
+    element.scrollIntoView({ block: 'nearest' });
+    element.focus({ preventScroll: true });
+    revealPlotChart(sessionId, null);
+  }, [hasChartContent, revealChartId, revealPlotChart, sessionId, showTwoColumns]);
 
   useEffect(() => {
     if (

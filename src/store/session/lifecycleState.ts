@@ -24,6 +24,8 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
         ? withoutKey(state.sessionStatusMessageById, id) : state.sessionStatusMessageById,
   };
   if (starting) Object.assign(patch, {
+    plotRevealBySession: withoutKey(state.plotRevealBySession, id),
+    messageInspectorBySession: withoutKey(state.messageInspectorBySession, id),
     cacheErrorsBySession: withoutKey(state.cacheErrorsBySession, id),
     channelSamplesBySession: { ...state.channelSamplesBySession, [id]: {} },
     decodedGroupsBySession: { ...state.decodedGroupsBySession, [id]: {} },

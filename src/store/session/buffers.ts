@@ -41,13 +41,13 @@ export function withoutKey<T>(record: Record<string, T>, key: string): Record<st
 }
 
 export function decodedMessageCountDelta(message: DecodedMessage): number {
-  const hlogRecordCount = message.meta?.hlogRecordCount;
+  const recordCount = message.meta?.recordCount ?? message.meta?.hlogRecordCount;
   if (
-    message.messageKey.startsWith('hlog.')
-    && typeof hlogRecordCount === 'number'
-    && Number.isFinite(hlogRecordCount)
+    typeof recordCount === 'number'
+    && Number.isSafeInteger(recordCount)
+    && recordCount > 0
   ) {
-    return Math.max(1, Math.trunc(hlogRecordCount));
+    return recordCount;
   }
   return 1;
 }

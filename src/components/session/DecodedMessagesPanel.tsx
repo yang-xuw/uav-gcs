@@ -1,6 +1,6 @@
 import { useSessionStore } from '../../store/useSessionStore';
-import GenericDecodedMessagesPanel from './messages/GenericDecodedMessagesPanel';
 import MavlinkDecodedPanel from './mavlink/MavlinkDecodedPanel';
+import GenericDecodedMessagesPanel from './messages/GenericDecodedMessagesPanel';
 
 interface Props {
   sessionId: string;
@@ -9,8 +9,9 @@ export default function DecodedMessagesPanel({ sessionId }: Props) {
   const parserId = useSessionStore(
     (state) => state.sessionsById[sessionId]?.parser.id ?? null,
   );
+  const file = useSessionStore(state => state.sessionsById[sessionId]?.transport.kind === 'file');
 
-  return parserId === 'mavlink'
+  return parserId === 'mavlink' && !file
     ? <MavlinkDecodedPanel sessionId={sessionId} />
     : <GenericDecodedMessagesPanel sessionId={sessionId} />;
 }

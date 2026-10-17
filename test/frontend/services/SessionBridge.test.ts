@@ -1,4 +1,4 @@
-import { refreshMavlinkParams, setMavlinkParam } from '@src/services/SessionBridge';
+import { querySessionMessage, refreshMavlinkParams, setMavlinkParam } from '@src/services/SessionBridge';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -21,4 +21,12 @@ describe('MAVLink parameter routing', () => {
       request: { sessionId: 'session', peerId: 'peer-b', commandId: 'mavlink.params.set', payload },
     });
   });
+});
+
+it('passes history query identity and exact microseconds through the IPC contract', async () => {
+  const { messageResponse } = await import('../fixtures/sessionContracts.generated');
+  invoke.mockResolvedValueOnce(messageResponse);
+  const request = { sessionId: 's', generation: 2, messageKey: 'sensor', timestampUs: 1_000_001 };
+  expect(await querySessionMessage(request)).toEqual(messageResponse);
+  expect(invoke).toHaveBeenLastCalledWith('query_session_message', { request });
 });

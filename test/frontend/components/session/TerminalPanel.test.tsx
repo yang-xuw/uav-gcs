@@ -1,8 +1,9 @@
 import TerminalPanel from '@src/components/session/TerminalPanel';
+import ContextMenuHost from '@src/components/ui/ContextMenuHost';
 import type { RawFrameEvent } from '@src/models/session';
 import { initialSessionState } from '@src/store/session/initialState';
 import { useSessionStore } from '@src/store/useSessionStore';
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -16,6 +17,9 @@ const mocks = vi.hoisted(() => {
     focus = vi.fn();
     loadAddon = vi.fn();
     open = vi.fn();
+    getSelection = vi.fn(() => 'terminal output');
+    paste = vi.fn((data: string) => this.input(data));
+    selectAll = vi.fn();
     constructor(options: { disableStdin?: boolean; }) { this.options = options; instances.push(this); }
     onData(callback: (data: string) => void) { this.input = callback; return { dispose: vi.fn() }; }
   }
@@ -91,5 +95,27 @@ describe('TerminalPanel stream lifetime', () => {
     const terminal = current();
     unmount();
     expect(terminal.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps terminal copy and paste available and discards a paste from an old session', async () => {
+    let finish!: (value: string) => void;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const readText = vi.fn().mockResolvedValueOnce('help\r')
+      .mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText, readText } });
+    const { rerender } = render(<><ContextMenuHost /><TerminalPanel sessionId="a" /></>);
+    fireEvent.contextMenu(screen.getByLabelText('Terminal'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('terminal output'));
+    fireEvent.contextMenu(screen.getByLabelText('Terminal'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Paste' }));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('a', [104, 101, 108, 112, 13]));
+    const oldTerminal = current();
+    fireEvent.contextMenu(screen.getByLabelText('Terminal'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Paste' }));
+    rerender(<><ContextMenuHost /><TerminalPanel sessionId="b" /></>);
+    await act(async () => finish('late command\r'));
+    expect(oldTerminal.paste).toHaveBeenCalledTimes(1);
+    expect(current().paste).not.toHaveBeenCalled();
   });
 });

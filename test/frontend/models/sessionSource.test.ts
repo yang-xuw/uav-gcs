@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import type { ParserCapabilities, SessionConfig } from '@src/models/session';
 import {
   canQueryIndexedPlot,
@@ -6,6 +5,7 @@ import {
   parserForDocument,
   sessionSourceKind,
 } from '@src/models/sessionSource';
+import { describe, expect, it } from 'vitest';
 
 const capabilities: ParserCapabilities = {
   decodedView: true,
@@ -13,6 +13,7 @@ const capabilities: ParserCapabilities = {
   protocolPanel: null,
   txTemplates: false,
   indexedPlot: true,
+  messageHistory: true,
 };
 const file = (path: string): SessionConfig => ({ id: 's', name: 's', parser: { id: 'hlog' }, transport: { kind: 'file', path, readOnly: true } });
 

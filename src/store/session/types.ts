@@ -41,6 +41,13 @@ export interface PendingMavlinkParameterWrite {
   baselineTimestampMs: number;
 }
 
+export interface MessageInspectorView {
+  selectedKey?: string;
+  timestampUs?: number;
+  recordIndex?: number;
+  recordMessageKey?: string;
+}
+
 export interface SessionState {
   cacheBudgetBytes: number | null;
   resourceStats: SessionDeliveryStats | null;
@@ -76,7 +83,9 @@ export interface SessionState {
   peersBySession: Record<string, SessionPeerInfo[]>;
   selectedPeerBySession: Record<string, string | null>;
   plotUiBySession: Record<string, PlotPanelUiState>;
+  plotRevealBySession: Record<string, string | null>;
   activePanelBySession: Record<string, SessionPanelTabId>;
+  messageInspectorBySession: Record<string, MessageInspectorView>;
   dynamicPanelsBySession: Record<string, MavlinkToolPanelTabId[]>;
   repeatSendBySession: Record<string, SessionRepeatSendEvent>;
   pendingMavlinkParamWritesBySession: Record<
@@ -111,6 +120,8 @@ export interface SessionState {
   setSessionStatusLocally: (sessionId: string, status: SessionStatus) => void;
   setSelectedPeer: (sessionId: string, peerId: string | null) => void;
   setSessionActivePanel: (sessionId: string, panel: SessionPanelTabId) => void;
+  updateMessageInspector: (sessionId: string, view: Partial<MessageInspectorView>) => void;
+  revealPlotChart: (sessionId: string, chartId: string | null) => void;
   openSessionDynamicPanel: (sessionId: string, panel: MavlinkToolPanelTabId) => void;
   closeSessionDynamicPanel: (sessionId: string, panel: MavlinkToolPanelTabId) => void;
   trackMavlinkParameterWrite: (

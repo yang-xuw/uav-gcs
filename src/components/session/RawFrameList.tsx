@@ -7,6 +7,8 @@ import {
   useState,
 } from 'react';
 import type { RawFrameEvent } from '../../models/session';
+import { copyText, openContextMenu } from '../../services/contextMenu';
+import { rawFrameKey, rawFramesText, selectedConsoleText } from './io/consoleClipboard';
 import { RawTextIndex, type TextDisplayRow } from './io/RawTextIndex';
 
 // ---------------------------------------------------------------------------
@@ -112,7 +114,7 @@ function RawFrameHeader({
 }) {
   return (
     <div
-      className={`sticky top-0 z-10 flex items-center gap-2 border-b border-slate-800 bg-slate-950/95 font-mono text-xs uppercase leading-none tracking-normal text-slate-500 backdrop-blur ${showHex ? 'w-max min-w-full' : 'min-w-full'
+      className={`sticky top-0 z-10 flex select-none items-center gap-2 border-b border-slate-800 bg-slate-950/95 font-mono text-xs uppercase leading-none tracking-normal text-slate-500 backdrop-blur ${showHex ? 'w-max min-w-full' : 'min-w-full'
         }`}
       style={{ height: HEADER_HEIGHT_PX, width: showHex ? rowWidth : undefined }}
     >
@@ -138,19 +140,20 @@ const HexFrameRow = memo(function HexFrameRow({
   return (
     <div
       className="absolute left-0 flex w-max min-w-full items-center gap-2 border-b border-slate-800/50 font-mono text-xs leading-none"
+      data-raw-frame-key={rawFrameKey(frame)}
       style={{ top, height: ROW_HEIGHT_PX, width: rowWidth }}
     >
-      <span className="w-28 shrink-0 text-slate-500">{fmtTs(frame.timestampMs)}</span>
-      <span className="w-12 shrink-0 text-right tabular-nums text-slate-500">
+      <span className="w-28 shrink-0 select-none text-slate-500">{fmtTs(frame.timestampMs)}</span>
+      <span className="w-12 shrink-0 select-none text-right tabular-nums text-slate-500">
         {frame.sizeBytes} B
       </span>
       <span
-        className="w-20 shrink-0 truncate text-slate-500"
+        className="w-20 shrink-0 select-none truncate text-slate-500"
         title={frame.peerAddr ?? frame.peerId ?? undefined}
       >
         {sourceLabel(frame)}
       </span>
-      <span className="whitespace-pre font-mono text-xs text-slate-300">
+      <span data-console-payload data-console-line-start="true" className="select-text whitespace-pre font-mono text-xs text-slate-300">
         {frame.hexPreview}
       </span>
     </div>
@@ -169,26 +172,27 @@ const TextFrameRow = memo(function TextFrameRow({
   return (
     <div
       className="absolute left-0 right-0 flex min-w-0 items-center gap-2 border-b border-slate-800/50 font-mono text-xs leading-none"
+      data-raw-frame-key={rawFrameKey(row.frame)}
       style={{ top, height: ROW_HEIGHT_PX }}
     >
-      <span className={`w-28 shrink-0 text-slate-500 ${metadataVisibility}`}>
+      <span className={`w-28 shrink-0 select-none text-slate-500 ${metadataVisibility}`}>
         {fmtTs(row.frame.timestampMs)}
       </span>
       <span
-        className={`w-12 shrink-0 text-right tabular-nums text-slate-500 ${metadataVisibility}`}
+        className={`w-12 shrink-0 select-none text-right tabular-nums text-slate-500 ${metadataVisibility}`}
       >
         {row.sizeBytes} B
       </span>
       <span
-        className={`w-20 shrink-0 truncate text-slate-500 ${metadataVisibility}`}
+        className={`w-20 shrink-0 select-none truncate text-slate-500 ${metadataVisibility}`}
         title={row.showMetadata
           ? row.frame.peerAddr ?? row.frame.peerId ?? undefined
           : undefined}
       >
         {sourceLabel(row.frame)}
       </span>
-      <span className="min-w-0 flex-1 whitespace-pre text-slate-300">
-        {row.text}
+      <span data-console-payload data-console-line-start={row.showMetadata} data-raw-frame-key={rawFrameKey(row.parts[0]?.frame ?? row.frame)} className="min-w-0 flex-1 select-text whitespace-pre text-slate-300">
+        {row.parts.map((part, index) => <span key={index} data-raw-frame-key={rawFrameKey(part.frame)}>{part.text}</span>)}
       </span>
     </div>
   );
@@ -436,6 +440,24 @@ export default function RawFrameList({
     <div
       ref={listRef}
       onScroll={handleScroll}
+      tabIndex={0}
+      onCopy={event => {
+        const text = selectedConsoleText(event.currentTarget);
+        if (text === null) return;
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', text);
+      }}
+      onContextMenu={event => {
+        const owner = event.currentTarget;
+        const selected = selectedConsoleText(owner);
+        const key = (event.target as Element).closest<HTMLElement>('[data-raw-frame-key]')?.dataset.rawFrameKey;
+        const frame = key ? frames.find(item => rawFrameKey(item) === key) : undefined;
+        openContextMenu(event, owner, [
+          { id: 'copy-selection', label: 'Copy selected data', disabled: !selected, action: () => copyText(selected ?? '') },
+          { id: 'copy-frame', label: 'Copy current frame', disabled: !frame, action: () => copyText(rawFramesText(frame ? [frame] : [], displayMode)) },
+          { id: 'copy-all', label: 'Copy all buffered data', separatorBefore: true, disabled: !frames.length, action: () => copyText(rawFramesText(frames, displayMode)) },
+        ]);
+      }}
       className="plot-scrollbar h-full overflow-auto overscroll-contain px-2 pb-2 pt-0 [scrollbar-gutter:stable]"
     >
       {frames.length === 0 ? (

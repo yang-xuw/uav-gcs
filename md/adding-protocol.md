@@ -27,6 +27,7 @@
 | `panel` | 可选的协议专用面板 ID |
 | `tx` | 是否提供协议发送模板 |
 | `indexed_plot` | 是否实现按时间范围查询曲线 |
+| `message_history` | 是否实现原始日志按序号或微秒时间戳读取消息；对应 `query_message` |
 | `create` | 创建独立解析器实例 |
 
 创建窗口、文件打开入口和来源校验都读取这个注册信息。普通新协议可使用 `ParserConfig::Custom` 的 ID。

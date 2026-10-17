@@ -34,6 +34,7 @@ export interface ParserCapabilities {
   protocolPanel: string | null;
   txTemplates: boolean;
   indexedPlot: boolean;
+  messageHistory: boolean;
 }
 
 export interface ParserDescriptor {
@@ -148,6 +149,23 @@ export interface SessionPlotQueryRequest {
   startTimeUs?: number;
   endTimeUs?: number;
   targetPointsPerSeries: number;
+}
+
+export interface SessionMessageQueryRequest {
+  sessionId: string;
+  generation: number;
+  messageKey: string;
+  recordIndex?: number;
+  timestampUs?: number;
+}
+
+export interface SessionMessageQueryResponse {
+  message: DecodedMessage;
+  recordIndex: number;
+  recordCount: number;
+  timestampUs: number;
+  firstTimestampUs: number;
+  lastTimestampUs: number;
 }
 
 export interface SessionPlotPoint {

@@ -70,6 +70,92 @@ fn parses_basic_ulg_numeric_data() {
 }
 
 #[test]
+fn reports_the_number_of_data_records_for_each_message_instance() {
+    let mut bytes = header();
+    bytes.extend(message('F', b"sensor:uint64_t timestamp;float value;"));
+    bytes.extend(add_logged_message(1, 0, "sensor"));
+    bytes.extend(add_logged_message(2, 1, "sensor"));
+    for (id, time) in [(1u16, 1_000_001u64), (2, 1_000_002), (1, 1_000_003)] {
+        let mut data = id.to_le_bytes().to_vec();
+        data.extend(time.to_le_bytes());
+        data.extend(1.0f32.to_le_bytes());
+        bytes.extend(message('D', &data));
+    }
+    let mut adapter = UlgAdapter::new();
+    adapter.on_rx(&bytes, 0);
+    let closed = adapter.on_input_closed().unwrap();
+    let count = |key: &str| {
+        closed
+            .output
+            .decoded_messages
+            .iter()
+            .find(|message| message.message_key == key)
+            .unwrap()
+            .meta
+            .as_ref()
+            .unwrap()["recordCount"]
+            .as_u64()
+    };
+    assert_eq!(count("sensor"), Some(2));
+    assert_eq!(count("sensor#1"), Some(1));
+}
+
+#[test]
+fn history_reads_original_records_with_their_subscription_and_format_versions() {
+    use crate::session::types::SessionMessageQueryRequest;
+    let mut bytes = header();
+    bytes.extend(message('F', b"sensor:uint64_t timestamp;float value;"));
+    bytes.extend(add_logged_message(1, 0, "sensor"));
+    let data = |time: u64, value: &[u8]| {
+        let mut payload = 1u16.to_le_bytes().to_vec();
+        payload.extend(time.to_le_bytes());
+        payload.extend(value);
+        message('D', &payload)
+    };
+    bytes.extend(data(1_000_001, &1.25f32.to_le_bytes()));
+    bytes.extend(data(1_000_001, &2.5f32.to_le_bytes()));
+    bytes.extend(message('F', b"sensor:uint64_t timestamp;int32_t value;"));
+    bytes.extend(data(1_000_003, &(-17i32).to_le_bytes()));
+    bytes.extend(message('R', &1u16.to_le_bytes()));
+    bytes.extend(add_logged_message(1, 1, "sensor"));
+    bytes.extend(data(1_000_004, &42i32.to_le_bytes()));
+    let path = std::env::temp_dir().join(format!("uav-ulg-history-{}.ulg", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let mut parser = UlgAdapter::new();
+    parser.set_source_path(path.clone());
+    for chunk in bytes.chunks(7) {
+        parser.on_rx(chunk, 0);
+    }
+    parser.on_input_closed().unwrap();
+    let mut request = SessionMessageQueryRequest {
+        session_id: "log".into(),
+        generation: 1,
+        message_key: "sensor".into(),
+        record_index: Some(0),
+        timestamp_us: None,
+    };
+    for (index, value) in [1.25, 2.5, -17.0].into_iter().enumerate() {
+        request.record_index = Some(index as u64);
+        let result = parser.query_message(&request).unwrap();
+        assert_eq!(result.message.session_id, "log");
+        assert_eq!(result.record_count, 3);
+        assert_eq!(result.first_timestamp_us, 1_000_001);
+        assert_eq!(result.last_timestamp_us, 1_000_003);
+        assert!(result.message.fields.iter().any(|field| matches!(field, DecodedField::Number { key, value: actual, .. } if key == "sensor.value" && *actual == value)));
+    }
+    request.record_index = None;
+    request.timestamp_us = Some(1_000_002);
+    assert_eq!(parser.query_message(&request).unwrap().record_index, 1);
+    request.message_key = "sensor#1".into();
+    assert_eq!(parser.query_message(&request).unwrap().record_count, 1);
+    std::fs::remove_file(&path).unwrap();
+    assert!(parser
+        .query_message(&request)
+        .unwrap_err()
+        .contains("Cannot read source log"));
+}
+
+#[test]
 fn derives_flight_overview_attitude_angles() {
     let half_angle = std::f64::consts::FRAC_PI_4;
     let mut fields = vec![

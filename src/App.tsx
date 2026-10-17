@@ -7,6 +7,7 @@ import SessionCreateDialog from './components/session/SessionCreateDialog';
 import SessionWorkspace from './components/session/SessionWorkspace';
 import AppErrorBoundary from './components/ui/AppErrorBoundary';
 import ConfirmDialogHost from './components/ui/ConfirmDialogHost';
+import ContextMenuHost from './components/ui/ContextMenuHost';
 import ToastHost from './components/ui/ToastHost';
 import { applyVisualPreferences } from './services/appPreferences';
 import { initializeConnectionProfiles } from './services/connectionProfiles';
@@ -160,6 +161,7 @@ function GroundStationApp() {
 
       <SettingsDialog open={showSettings} onClose={() => setShowSettings(false)} />
       <ConfirmDialogHost />
+      <ContextMenuHost />
       <ToastHost />
 
     </div>

@@ -154,6 +154,59 @@ fn snapshot_is_emitted_only_when_complete() {
 }
 
 #[test]
+fn history_queries_include_typed_topics_and_only_complete_parameter_snapshots() {
+    use crate::session::types::SessionMessageQueryRequest;
+    let mut bytes = file_prefix(SCHEMA.as_bytes());
+    bytes.extend(record(1, &imu_payload()));
+    let mut parameter = 42u16.to_le_bytes().to_vec();
+    parameter.push(2);
+    parameter.extend(4u16.to_le_bytes());
+    parameter.extend(b"GAIN");
+    parameter.extend((-3i32).to_le_bytes());
+    for (time, expected, count) in [
+        (2_000_001u64, 1u16, 1),
+        (3_000_002, 1, 1),
+        (4_000_003, 2, 1),
+    ] {
+        let mut header = time.to_le_bytes().to_vec();
+        header.extend(expected.to_le_bytes());
+        bytes.extend(record(65_534, &header));
+        for _ in 0..count {
+            bytes.extend(record(65_533, &parameter));
+        }
+    }
+    bytes.extend(record(65_535, &[]));
+    let path = std::env::temp_dir().join(format!("uav-hlg-history-{}.hlg", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let mut parser = HlgAdapter::new();
+    parser.set_source_path(path.clone());
+    let (_, completeness) = collect(&mut parser, &bytes, 7);
+    assert_eq!(completeness, InputCompleteness::Partial);
+    let mut request = SessionMessageQueryRequest {
+        session_id: "log".into(),
+        generation: 1,
+        message_key: "hlg.hammer.imu".into(),
+        record_index: Some(0),
+        timestamp_us: None,
+    };
+    let topic = parser.query_message(&request).unwrap();
+    assert_eq!(topic.timestamp_us, 1_234_567);
+    assert!(topic.message.fields.iter().any(|field| matches!(field, DecodedField::Boolean { key, value: true } if key.ends_with("state.armed"))));
+    request.message_key = "hlg.parameter.GAIN".into();
+    let first = parser.query_message(&request).unwrap();
+    assert_eq!(first.record_count, 2);
+    assert_eq!(first.timestamp_us, 2_000_001);
+    request.record_index = Some(1);
+    assert_eq!(
+        parser.query_message(&request).unwrap().timestamp_us,
+        3_000_002
+    );
+    request.record_index = Some(2);
+    assert!(parser.query_message(&request).is_err());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn truncated_tail_is_discarded() {
     let mut bytes = file_prefix(SCHEMA.as_bytes());
     let full_record = record(1, &imu_payload());

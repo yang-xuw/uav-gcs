@@ -1,5 +1,5 @@
 //! Disk-backed viewport queries and sparse file offsets.
-use super::schema::decode_record;
+use super::schema::{read_scalar, HlogScalarType, HlogSchema};
 use super::{
     HlogAdapter, HlogFileIndexEntry, FILE_HEADER_SIZE, HLOG_FILE_INDEX_STRIDE,
     MAX_EXACT_PLOT_POINTS_PER_SERIES, MAX_PLOT_QUERY_CHANNELS, MAX_PLOT_QUERY_POINTS,
@@ -11,6 +11,51 @@ use crate::session::types::{
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
+
+struct PlotField {
+    channel_key: String,
+    offset: usize,
+    scalar_type: HlogScalarType,
+}
+
+struct PlotRecord {
+    payload_size: usize,
+    fields: Vec<PlotField>,
+}
+
+// Resolve names and array offsets once per query, then read only selected fields.
+fn selected_fields(schema: &HlogSchema, keys: &HashSet<String>) -> HashMap<u16, PlotRecord> {
+    let mut records = HashMap::new();
+    for definition in schema.records.values() {
+        let mut fields = Vec::new();
+        for field in &definition.fields {
+            for index in 0..field.count {
+                let key = if field.count == 1 {
+                    format!("hlog.{}.{}", definition.name, field.name)
+                } else {
+                    format!("hlog.{}.{}.{}", definition.name, field.name, index + 1)
+                };
+                if keys.contains(&key) {
+                    fields.push(PlotField {
+                        channel_key: key,
+                        offset: field.offset + index * field.scalar_type.size(),
+                        scalar_type: field.scalar_type,
+                    });
+                }
+            }
+        }
+        if !fields.is_empty() {
+            records.insert(
+                definition.id,
+                PlotRecord {
+                    payload_size: definition.payload_size,
+                    fields,
+                },
+            );
+        }
+    }
+    records
+}
 
 impl HlogAdapter {
     pub(super) fn note_file_record(&mut self, timestamp_us: u64, file_offset: u64) {
@@ -72,21 +117,11 @@ impl HlogAdapter {
             .source_path
             .as_ref()
             .ok_or_else(|| "HLOG source path is unavailable for an exact plot query".to_string())?;
-        let schema = self
-            .schema
-            .as_ref()
-            .ok_or_else(|| "HLOG schema is unavailable for an exact plot query".to_string())?;
-        let selected_record_ids = schema
-            .records
+        let schemas = self
+            .history_schemas
             .iter()
-            .filter_map(|(record_id, definition)| {
-                let prefix = format!("hlog.{}.", definition.name);
-                channel_keys
-                    .iter()
-                    .any(|channel_key| channel_key.starts_with(&prefix))
-                    .then_some(*record_id)
-            })
-            .collect::<HashSet<_>>();
+            .map(|(offset, schema)| (*offset, selected_fields(schema, channel_keys)))
+            .collect::<Vec<_>>();
 
         let file = File::open(source_path).map_err(|error| {
             format!(
@@ -94,9 +129,10 @@ impl HlogAdapter {
                 source_path.display()
             )
         })?;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::with_capacity(256 * 1024, file);
+        let mut file_offset = self.file_offset_for_time(start_time_us);
         reader
-            .seek(SeekFrom::Start(self.file_offset_for_time(start_time_us)))
+            .seek(SeekFrom::Start(file_offset))
             .map_err(|error| format!("Failed to seek HLOG source: {error}"))?;
 
         let mut output = channel_keys
@@ -104,6 +140,7 @@ impl HlogAdapter {
             .map(|channel_key| (channel_key.clone(), Vec::new()))
             .collect::<HashMap<_, _>>();
         let mut header = [0u8; RECORD_HEADER_SIZE];
+        let mut payload = Vec::new();
 
         loop {
             match reader.read_exact(&mut header) {
@@ -118,38 +155,38 @@ impl HlogAdapter {
                 header[8], header[9], header[10], header[11], header[12], header[13], header[14],
                 header[15],
             ]);
+            let schema_index = schemas.partition_point(|(offset, _)| *offset <= file_offset);
+            let definition = schema_index
+                .checked_sub(1)
+                .and_then(|index| schemas[index].1.get(&record_id));
+            file_offset += (RECORD_HEADER_SIZE + payload_length) as u64;
 
             if self.file_timestamps_monotonic && timestamp_us > end_time_us {
                 break;
             }
 
-            if !selected_record_ids.contains(&record_id)
+            if definition.is_none_or(|record| record.payload_size != payload_length)
                 || timestamp_us < start_time_us
                 || timestamp_us > end_time_us
             {
+                // Keep BufReader's read-ahead buffer when skipping other topics.
+                // Seek::seek discards it and turns each skipped record into I/O.
                 reader
-                    .seek(SeekFrom::Current(payload_length as i64))
+                    .seek_relative(payload_length as i64)
                     .map_err(|error| format!("Failed to skip HLOG record payload: {error}"))?;
                 continue;
             }
 
-            let mut payload = vec![0u8; payload_length];
+            payload.resize(payload_length, 0);
             reader
                 .read_exact(&mut payload)
                 .map_err(|error| format!("Failed to read HLOG record payload: {error}"))?;
-            let Some(definition) = schema.records.get(&record_id) else {
-                continue;
-            };
-            let Ok(decoded) = decode_record(definition, &payload) else {
-                continue;
-            };
-            let message_key = format!("hlog.{}", decoded.name);
-            for (local_key, value) in decoded.values {
+            for field in &definition.unwrap().fields {
+                let value = read_scalar(&payload, field.offset, field.scalar_type)?;
                 if !value.is_finite() {
                     continue;
                 }
-                let channel_key = format!("{message_key}.{local_key}");
-                if let Some(points) = output.get_mut(&channel_key) {
+                if let Some(points) = output.get_mut(&field.channel_key) {
                     points.push(SessionPlotPoint {
                         timestamp_us,
                         value,
@@ -244,7 +281,7 @@ impl HlogAdapter {
             })
             .cloned()
             .collect::<HashSet<_>>();
-        let exact_points = if exact_keys.is_empty() {
+        let mut exact_points = if exact_keys.is_empty() {
             HashMap::new()
         } else {
             self.read_exact_plot_points(
@@ -262,7 +299,7 @@ impl HlogAdapter {
                     index.estimated_visible_count(requested_start_time_us, requested_end_time_us);
                 let exact = exact_keys.contains(&channel_key);
                 let points = if exact {
-                    exact_points.get(&channel_key).cloned().unwrap_or_default()
+                    exact_points.remove(&channel_key).unwrap_or_default()
                 } else {
                     index.summarized_points(
                         requested_start_time_us,

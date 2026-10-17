@@ -1,7 +1,9 @@
 //! HLOG streaming adapter; schema, index, and disk queries have separate owners.
 mod index;
+mod messages;
 mod query;
 mod schema;
+use super::message_history::MessageHistoryIndex;
 use index::{HlogIndexedPoint, HlogPlotSeriesIndex};
 use schema::{decode_record, parse_schema_text, DecodedHlogRecord, HlogSchema};
 
@@ -14,6 +16,7 @@ use crate::session::types::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const HLOG_MAGIC: &[u8; 4] = b"HLOG";
 const HLOG_FORMAT_VERSION: u16 = 2;
@@ -56,7 +59,9 @@ pub struct HlogAdapter {
     buf: Vec<u8>,
     buf_file_offset: u64,
     source_path: Option<PathBuf>,
-    schema: Option<HlogSchema>,
+    schema: Option<Arc<HlogSchema>>,
+    history: MessageHistoryIndex,
+    history_schemas: Vec<(u64, Arc<HlogSchema>)>,
     schema_record_seen: bool,
     warned_records_without_schema: HashSet<u16>,
     known_channels: HashSet<String>,
@@ -65,7 +70,7 @@ pub struct HlogAdapter {
     sample_buffers: HashMap<String, Vec<HlogSamplePoint>>,
     record_sample_strides: HashMap<u16, u64>,
     record_counts: HashMap<u16, u64>,
-    latest_messages: HashMap<u16, DecodedMessage>,
+    latest_messages: HashMap<String, DecodedMessage>,
     // Multi-resolution summaries reference raw samples that remain in the
     // original HLOG file; expanded source points are never retained here.
     plot_series: HashMap<String, HlogPlotSeriesIndex>,
@@ -85,6 +90,8 @@ impl HlogAdapter {
             buf_file_offset: 0,
             source_path: None,
             schema: None,
+            history: MessageHistoryIndex::default(),
+            history_schemas: Vec::new(),
             schema_record_seen: false,
             warned_records_without_schema: HashSet::new(),
             known_channels: HashSet::new(),
@@ -151,7 +158,7 @@ impl HlogAdapter {
 
         match parse_schema_text(schema_text) {
             Ok(schema) => {
-                self.schema = Some(schema);
+                self.schema = Some(Arc::new(schema));
                 ProtocolOutput {
                     decoded_messages: vec![DecodedMessage {
                         session_id: String::new(),
@@ -210,7 +217,14 @@ impl HlogAdapter {
 
         let output = if record_id == SCHEMA_RECORD_ID {
             let payload = self.buf[payload_start..payload_end].to_vec();
-            self.parse_schema_record(&payload, time_us)
+            let output = self.parse_schema_record(&payload, time_us);
+            if let Some(schema) = &self.schema {
+                self.history_schemas
+                    .push((record_file_offset, schema.clone()));
+                self.history
+                    .push("hlog.schema", time_us, record_file_offset);
+            }
+            output
         } else if let Some(decoded_result) = self
             .schema
             .as_ref()
@@ -219,7 +233,7 @@ impl HlogAdapter {
         {
             self.note_file_record(time_us, record_file_offset);
             match decoded_result {
-                Ok(decoded) => self.record_data(record_id, time_us, decoded),
+                Ok(decoded) => self.record_data(record_id, time_us, record_file_offset, decoded),
                 Err(error) => {
                     self.completeness = InputCompleteness::Partial;
                     ProtocolOutput {
@@ -254,10 +268,12 @@ impl HlogAdapter {
         &mut self,
         record_id: u16,
         time_us: u64,
+        file_offset: u64,
         decoded: DecodedHlogRecord,
     ) -> ProtocolOutput {
         let timestamp_ms = time_us / 1000;
         let message_key = format!("hlog.{}", decoded.name);
+        self.history.push(&message_key, time_us, file_offset);
         let record_count = self.record_counts.entry(record_id).or_insert(0);
         let record_index = *record_count;
         *record_count = record_count.saturating_add(1);
@@ -312,7 +328,7 @@ impl HlogAdapter {
         }
 
         self.latest_messages.insert(
-            record_id,
+            message_key.clone(),
             DecodedMessage {
                 session_id: String::new(),
                 peer_id: None,
@@ -321,7 +337,7 @@ impl HlogAdapter {
                 message_name: message_key,
                 timestamp_ms,
                 fields,
-                meta: None,
+                meta: Some(serde_json::json!({ "recordId": record_id, "timestampUs": time_us.to_string() })),
             },
         );
 
@@ -397,26 +413,31 @@ impl HlogAdapter {
     fn build_latest_message_output(&self) -> Vec<DecodedMessage> {
         let mut messages = self
             .latest_messages
-            .iter()
-            .map(|(record_id, message)| {
+            .values()
+            .map(|message| {
+                let record_id = message
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta["recordId"].as_u64())
+                    .unwrap_or(0) as u16;
                 let mut message = message.clone();
-                let record_count = self.record_counts.get(record_id).copied().unwrap_or(0);
+                let record_count = self.history.count(&message.message_key);
                 let sample_stride = self
                     .record_sample_strides
-                    .get(record_id)
+                    .get(&record_id)
                     .copied()
                     .unwrap_or(1);
                 let rate_hz = self
                     .schema
                     .as_ref()
-                    .and_then(|schema| schema.records.get(record_id))
+                    .and_then(|schema| schema.records.get(&record_id))
                     .and_then(|definition| definition.rate_hz);
                 message.meta = Some(serde_json::json!({
                     "hlogRecordCount": record_count,
                     "recordId": record_id,
                     "rateHz": rate_hz,
                     "sampleStride": sample_stride,
-                    "samplesPerChannel": self.retained_samples_for_record(*record_id),
+                    "samplesPerChannel": self.retained_samples_for_record(record_id),
                 }));
                 message
             })
@@ -448,6 +469,8 @@ impl HlogAdapter {
 impl ProtocolAdapter for HlogAdapter {
     fn retained_memory_bytes(&self) -> usize {
         self.buf.capacity()
+            + self.history.memory_bytes()
+            + self.history_schema_memory_bytes()
             + self.file_index.capacity() * std::mem::size_of::<HlogFileIndexEntry>()
             + self
                 .sample_buffers
@@ -472,20 +495,6 @@ impl ProtocolAdapter for HlogAdapter {
                 .values()
                 .map(super::memory::message_bytes)
                 .sum::<usize>()
-            + self.schema.as_ref().map_or(0, |schema| {
-                schema
-                    .records
-                    .values()
-                    .map(|record| {
-                        256 + record.name.capacity()
-                            + record
-                                .fields
-                                .iter()
-                                .map(|field| 128 + field.name.capacity())
-                                .sum::<usize>()
-                    })
-                    .sum::<usize>()
-            })
     }
     fn on_rx(&mut self, bytes: &[u8], _timestamp_ms: u64) -> ProtocolOutput {
         if matches!(self.state, HlogState::Failed(_)) {
@@ -578,6 +587,7 @@ impl ProtocolAdapter for HlogAdapter {
             }
             HlogState::Records => {
                 self.finalize_plot_index();
+                self.history.finalize();
                 final_output
                     .decoded_messages
                     .extend(self.build_latest_message_output());
@@ -642,7 +652,15 @@ impl ProtocolAdapter for HlogAdapter {
         self.query_indexed_plot_data(request)
     }
 
+    fn query_message(
+        &self,
+        request: &crate::session::types::SessionMessageQueryRequest,
+    ) -> Result<crate::session::types::SessionMessageQueryResponse, String> {
+        self.query_history_message(request)
+    }
+
     fn set_source_path(&mut self, path: PathBuf) {
+        self.history.set_source(path.clone());
         self.source_path = Some(path);
     }
 }

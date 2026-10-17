@@ -52,7 +52,19 @@ Rust 管理器负责定义和 worker 注册；worker 独占 transport、解析�
 
 `models/sessionSource.ts` 集中判断来源。归档虽然使用文件路径，也不应触发连接或索引查询。例如由 HLOG 保存的 UGS 使用快照里的样本，不向不存在的文件 worker 请求数据。
 
-协议的 `sourceKind`、文件扩展名和 `indexedPlot` 能力由 Rust 注册表提供。创建会话窗口和文件选择器读取这些信息。
+协议的 `sourceKind`、文件扩展名、`indexedPlot` 和 `messageHistory` 能力由 Rust 注册表提供。创建会话窗口、文件选择器和消息面板读取这些信息。
+
+## 日志消息历史
+
+ULG、HLOG、HLG 共用 `protocol/message_history.rs` 的记录索引，按消息键保存原始微秒时间戳和文件偏移。解析完成后，仅对发生乱序的消息类型排序；相同时间戳按文件顺序排列。ULG 在最终消息摘要中携带每种消息及实例的实际 `recordCount`，前端不再把每个摘要算作一条消息。
+
+`query_session_message` 接收会话、连接代次、消息键，以及记录序号或时间戳。管理器检查文件 worker 和代次，文件 worker 通过 `ProtocolAdapter::query_message` 读取一条记录。按时间查询选择不晚于请求时刻的最后一条，超出范围时落到首尾。读取前检查源文件长度和修改时间，文件丢失或变化时返回明确错误。
+
+各格式的 `messages.rs` 负责按原格式解码。ULG 保留格式及订阅的共享版本，HLOG 保留各段 schema，查询早期数据时使用当时的定义。HLG 继续验证 CRC，只有完整参数快照中的记录进入历史索引。加载和历史查询复用字段解码，前端不解析文件。
+
+`GenericDecodedMessagesPanel` 为所有文件提供同一消息列表和字段详情；原始日志使用 `LogMessageDetail` 的时间条和逐条按钮。详情保留数量、频率、时间和字段类型；日志的 Avg. rate 按 `(记录数 − 1) / 首尾时间跨度` 计算，仅一条记录或所有记录时间相同时显示未知。实时连接继续显示滚动窗口频率。
+
+`MessageHistoryReader` 与 `IndexedPlotSource` 共用 `LatestRequestQueue`：每个视图最多一个正在执行的读取和一个最新待处理位置，下一次读取按动画帧调度，不等待用户停止拖动。连续移动期间显示已完成的同一来源结果，避免每次新位置都使结果失效；切换来源、连接代次或卸载仍会使旧结果失效。前端只保存当前展开的一条记录；消息选择、时间和序号放在 `workspaceSlice`，切换类型时沿用时间，返回同一详情时恢复精确序号。UGS 没有完整消息历史，显示带 Snapshot 标记的最新字段详情。
 
 ## 三层身份
 
@@ -85,7 +97,7 @@ Rust 管理器负责定义和 worker 注册；worker 独占 transport、解析�
 | `parameterSlice` | MAVLink 参数和写入确认 |
 | `shellSlice` | 按会话保留有界的 MAVLink Shell 字节历史 |
 | `remoteLogSlice` | 目录快照、下载和删除进度 |
-| `workspaceSlice` | 当前面板、动态标签、图表配置 |
+| `workspaceSlice` | 当前面板、动态标签、图表配置、消息详情位置 |
 | `mavlinkStats` | 心跳摘要、来源统计和丢包统计 |
 | `peerFilters` / `selectors` | 读取和筛选状态 |
 | `cacheBudget` / `cacheMemory` | 按会话估算保留量、回收实时历史、拒绝超限加载 |
@@ -94,11 +106,27 @@ IPC 类型放在 `models/session.ts`，图表配置放在 `models/plot.ts`。Sto
 
 类型仍由 Rust 与 TypeScript 分别声明。`test/rust/session/events.rs` 用真实 Rust 序列化生成契约样本，普通 Rust 测试检查样本是否过期；前端通过 `satisfies` 检查类型，并将样本送入实际事件桥与 Store。这能发现样本覆盖的字段命名、可空性和枚举变化。协议变化时需要扩充样本，不能只更新快照绕过检查。
 
+## 右键菜单与剪贴板
+
+`ContextMenuHost` 在应用级拦截默认浏览器菜单，用 `useContextMenuStore` 保存当前菜单及所属元素。各区域通过 `services/contextMenu.ts` 的 `openContextMenu` 注册操作。菜单使用主题颜色并约束在窗口内；关闭、滚动、失焦或所属区域卸载时清理，支持键盘选择和焦点恢复。
+
+Console 的 `consoleClipboard.ts` 只提取选中的数据单元格，拼回软换行；整帧和全部缓存直接读取 `RawFrameEvent` 的文本或十六进制内容。`RawTextIndex` 的可见行保留文本片段与源帧的对应关系，避免一行合并多帧后复制了错误的帧。操作捕获菜单打开时的当前区域快照，沿用 RX/TX、peer 筛选和暂停范围。
+
+Messages 的 `useMessageContextMenu` 直接捕获当前展示的 `DecodedMessage` 和原始记录时间，复制与添加曲线不再读取消息组的最新一帧。`messagePlot.ts` 依据消息名称、原始字段键和 peer 匹配实际通道；没有曲线、来源有歧义时不提供绘图入口。选择目标图表后再次校验连接代次、通道和图表是否存在，添加字段并保留其他序列及配置。时间图表暂停并定位到记录附近，自定义 X 图表保持视图；`plotRevealBySession` 是工作区临时状态，负责切入 Plot 后滚动到相应图表，不写入归档。
+
+列表与详情通过 `messageCopyMenu.ts` 共用 JSON 序列化。`LogMessageDetail` 向父组件发布当前已渲染记录的引用，列表右键选中项时直接使用该帧；其他项按这一原始时间查询，保留当前选择。磁盘读取完成后才启用复制项，剪贴板写入直接发生在用户点击中。菜单 ID、所属元素和会话代次防止迟到结果更新已关闭或已替换的菜单；读取失败保留错误提示，不退回最后一帧摘要。
+
+数组名称统一由 `models/fieldNames.ts` 转换：先剥离消息前缀，再将字段的 `.1`、`.2` 显示为 `[0]`、`[1]`。该规则用于详情、复制的路径和 JSON 字段键、搜索以及 Plot 标签。内部键保持稳定，原始日志索引、已保存图表和飞行预设不需要迁移；peer 地址和消息实例标识不参与数组转换。
+
+`inputContextMenu.ts` 保留输入框焦点与选区，使用 Clipboard API 读写文本；编辑命令用于保留原生撤销历史和输入验证。`execCommand` 已废弃，但目前直接改 DOM 不能保留相同的撤销历史，因此只在这个编辑适配层使用，并验证实际 WebView 行为，参见 [MDN 的使用说明](https://developer.mozilla.org/en-US/docs/Web/API/Document/execCommand)。迟到的粘贴会检查输入框是否仍存在、可写、聚焦且内容未变。xterm 使用自己的选择和粘贴接口，避免将隐藏输入框当作普通文本编辑器。
+
 ## 串口终端与 PX4 Shell
 
 `TerminalPanel` 和 `MavlinkShellPanel` 共用 `terminal/TerminalView`。该组件管理 xterm、尺寸适配、输出游标和串行输入队列。输出 ID 按完整字符串比较，不能对 `generation:sequence` 使用 `parseInt`。会话、连接代次或来源变化会创建新终端；断连和卸载使旧输入队列及迟到错误失效。串口打开时显式启用 DTR，支持等待主机就绪的 USB CDC 控制台；此行为与 [Zephyr 的 CDC 控制台用法](https://docs.zephyrproject.org/latest/services/connectivity/usb/device/usb_device.html#console-over-cdc-acm-uart)对应。
 
 PX4 Shell 从实时 MAVLink 会话的 Overview 打开，作为动态页签注册。`services/MavlinkShell.ts` 串行化打开、输入和关闭操作，携带连接代次、peer、飞控地址和独立 Shell ID。后端管理器拒绝旧代次命令，解析器用 Shell ID 拒绝旧输入和过期关闭。多客户端或同一来源存在多架 PX4 时，需要明确选择目标。
+
+PX4 识别依赖 HEARTBEAT 的 `autopilot` 字段。rust-mavlink 将枚举序列化为 `{"type": "MAV_AUTOPILOT_PX4"}` 这样的单字段对象，`mavlink/codec.rs` 将其转换为解码模型中的字符串，保留同类的机型、状态和命令结果字段。Shell 在身份缺失或 INVALID 时等待心跳，只有明确识别到其他飞控类型才显示不支持提示。Rust 契约测试用实际二进制心跳经过解析器生成前端样本，前端使用该样本验证终端开启。
 
 Rust `mavlink/shell.rs` 按 [PX4 MAVLink Shell](https://docs.px4.io/main/en/debug/mavlink_shell) 的 SERIAL_CONTROL 协议收发：70 字节分包，打开时请求提示符，保持 GCS 心跳，关闭时释放 Shell；启用 MAVLink 2 扩展字段以传递目标地址。接收时校验设备、回复标志、源地址、目标地址和长度，输出进入独立业务事件，不展开为绘图通道。前端为 NSH 将 Enter 转成 LF，并处理仅带 LF 的输出。
 
@@ -115,11 +143,13 @@ Shell 历史最多保留 4096 个输出块，计入统一缓存预算，内存�
 | `PlotChartPanel` | 字段选择、工具栏、图例和界面组装 |
 | `usePlotController` / `PlotController` | React 输入同步、uPlot 实例、帧调度和资源释放 |
 | `PlotViewport` / `interactions` | 坐标范围、跟随、缩放和平移 |
-| `IndexedPlotSource` | 索引查询、防抖和迟到响应失效 |
+| `IndexedPlotSource` | 连续视口查询、每帧请求合并和来源失效处理 |
 | `sampleWindow` / `data` | 时间窗口查找、跨通道合并、自定义 X 插值 |
 | `cursor` / `PlotTooltip` | 光标数据与浮层渲染 |
 
 有序采样通过二分定位可见窗口，保留左右相邻点以维持边界插值；随后合并有序序列，避免每帧建立全量时间戳集合和映射。偶发乱序数据先排序其不可变快照。实时缩放根据完整保留数据确定跟随边界；暂停时保持上一次显示的采样快照，平移可查看该快照内的其他历史。重置视图重新捕获并显示全部保留数据，运行中的时间图随后按此跨度跟随新数据，自定义 X 图则恢复自动适配完整范围。文件解析完成后显示全部保留样本。
+
+缩放或平移到已加载数组覆盖的范围时复用数组，不重新合并相同的日志采样。索引查询返回时使用当前视口，避免把正在拖动的坐标轴拉回请求发出时的位置。HLOG 精确查询按 schema 预先解析选中字段的位置，只读取需要的标量；256 KiB 文件缓冲、缓冲内跳过其他消息和复用载荷数组减少文件操作及临时分配。schema 变更后的记录按各自定义读取。
 
 HLOG 的时间图按视口查询 Rust 索引，放大后读取原始样本；原始文件路径需要保持可读。ULG 分批输出采样，后端不再复制保留全量数值历史。其他来源和自定义 X 图使用前端保留的样本。实时普通时间图仅处理可见窗口；完整文件视图和任意自定义 X 视图仍需处理全部选定数据，成本随样本量增长。
 

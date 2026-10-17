@@ -6,6 +6,7 @@ import { useSessionStore } from '@src/store/useSessionStore';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { px4Heartbeat } from '../../../fixtures/sessionContracts.generated';
 
 const send = vi.hoisted(() => vi.fn());
 vi.mock('@src/services/SessionBridge', () => ({ sendSessionProtocolCommand: send }));
@@ -18,10 +19,10 @@ vi.mock('@src/components/session/terminal/TerminalView', () => ({
     </div>,
 }));
 
-function heartbeat(systemId = 7, peerId?: string, autopilot = 'MAV_AUTOPILOT_PX4') {
+function heartbeat(systemId = 7, peerId?: string, autopilot: string | null = 'MAV_AUTOPILOT_PX4') {
   useSessionStore.getState().applyDecodedMessages([{
     sessionId: 's', peerId, messageKey: `heartbeat:${peerId}:${systemId}`, messageName: 'HEARTBEAT', timestampMs: 100,
-    fields: [{ kind: 'string', key: 'autopilot', value: autopilot }],
+    fields: autopilot === null ? [] : [{ kind: 'string', key: 'autopilot', value: autopilot }],
     meta: { systemId, componentId: 1, messageId: 0, packetSequence: 1 },
   }]);
 }
@@ -45,6 +46,34 @@ beforeEach(() => {
 });
 
 describe('PX4 Shell panel', () => {
+  it('opens NSH when the Rust-decoded PX4 heartbeat replaces an unidentified heartbeat', async () => {
+    heartbeat(7, undefined, null);
+    render(<MavlinkShellPanel sessionId="s" />);
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => useSessionStore.getState().applyDecodedMessages([px4Heartbeat]));
+    expect(opened()).toHaveLength(1);
+    expect(opened()[0]).toMatchObject({ sessionId: 's', generation: 1, payload: { systemId: 7, componentId: 1 } });
+    expect(useSessionStore.getState().mavlinkProtocolStatsBySession.s.sources['local:7/1'].heartbeat).toMatchObject({
+      autopilot: 'MAV_AUTOPILOT_PX4', vehicleType: 'MAV_TYPE_QUADROTOR', systemStatus: 'MAV_STATE_STANDBY',
+    });
+    act(() => output(opened()[0].payload.shellId, 'nsh> '));
+    expect(screen.getByTestId('shell-output').textContent).toBe('nsh> ');
+    expect((screen.getByRole('button', { name: 'Type Enter' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([null, 'MAV_AUTOPILOT_INVALID', '8'])('waits instead of rejecting PX4 when autopilot identification is %s', autopilot => {
+    heartbeat(7, undefined, autopilot);
+    render(<MavlinkShellPanel sessionId="s" />);
+    expect(screen.getByText('Waiting for a PX4 heartbeat…')).toBeTruthy();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(['MAV_AUTOPILOT_ARDUPILOTMEGA', '3'])('keeps NSH unavailable for an identified non-PX4 autopilot: %s', autopilot => {
+    heartbeat(7, undefined, autopilot);
+    render(<MavlinkShellPanel sessionId="s" />);
+    expect(screen.getByText('NSH is available for PX4 flight controllers.')).toBeTruthy();
+    expect(send).not.toHaveBeenCalled();
+  });
   it('holds early output until terminal input is ready to answer device control requests', async () => {
     heartbeat();
     let finish!: () => void;

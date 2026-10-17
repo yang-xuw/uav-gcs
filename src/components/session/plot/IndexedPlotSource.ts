@@ -1,8 +1,8 @@
 import type { PlotAxisRange } from '../../../models/plot';
 import type { SessionPlotQueryResponse } from '../../../models/session';
+import { LatestRequestQueue } from '../../../services/LatestRequestQueue';
 import { querySessionPlotData } from '../../../services/SessionBridge';
 import { indexedPlotTargetPoints } from '../indexedPlotData';
-import { INDEXED_PLOT_QUERY_DEBOUNCE_MS } from './constants';
 
 export interface IndexedQueryState {
   response: SessionPlotQueryResponse | null;
@@ -10,11 +10,12 @@ export interface IndexedQueryState {
   error: string | null;
 }
 
-/** Owns query debounce and invalidation independently of React and uPlot. */
+/** Reads the latest viewport continuously, with one native query in flight. */
 export class IndexedPlotSource {
-  private sequence = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private queue = new LatestRequestQueue(querySessionPlotData);
+  private source: string | undefined;
   private response: SessionPlotQueryResponse | null = null;
+  private loading = false;
   private publish: (state: IndexedQueryState) => void;
 
   constructor(publish: (state: IndexedQueryState) => void) {
@@ -26,42 +27,36 @@ export class IndexedPlotSource {
   }
 
   cancel(clear = false): void {
-    this.sequence++;
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    this.queue.cancel();
+    this.loading = false;
     if (clear) this.response = null;
   }
 
   query(
     sessionId: string, keys: string[], width: number, range: PlotAxisRange | null,
-    receive: (response: SessionPlotQueryResponse) => void, debounce = false,
+    receive: (response: SessionPlotQueryResponse, latest: boolean) => void,
   ): void {
-    this.cancel();
-    const sequence = this.sequence;
-    const run = async () => {
-      this.timer = undefined;
+    const source = JSON.stringify([sessionId, keys]);
+    if (source !== this.source) {
+      this.cancel(true);
+      this.source = source;
+    }
+    if (!this.loading) {
+      this.loading = true;
       this.publish({ response: this.response, loading: true, error: null });
-      try {
-        const response = await querySessionPlotData({
-          sessionId, channelKeys: keys,
-          startTimeUs: range ? Math.max(0, Math.floor(range.min * 1_000_000)) : undefined,
-          endTimeUs: range ? Math.max(0, Math.ceil(range.max * 1_000_000)) : undefined,
-          targetPointsPerSeries: indexedPlotTargetPoints(width),
-        });
-        if (sequence !== this.sequence) return;
-        this.response = response;
-        receive(response);
-        this.publish({ response, loading: false, error: null });
-      } catch (error) {
-        if (sequence !== this.sequence) return;
-        this.publish({
-          response: this.response,
-          loading: false,
-          error: String(error instanceof Error ? error.message : error),
-        });
+    }
+    this.queue.request({
+      sessionId, channelKeys: keys,
+      startTimeUs: range ? Math.max(0, Math.floor(range.min * 1_000_000)) : undefined,
+      endTimeUs: range ? Math.max(0, Math.ceil(range.max * 1_000_000)) : undefined,
+      targetPointsPerSeries: indexedPlotTargetPoints(width),
+    }, (result, latest) => {
+      this.loading = !latest;
+      if (result.data) {
+        this.response = result.data;
+        receive(result.data, latest);
       }
-    };
-    if (debounce) this.timer = setTimeout(() => void run(), INDEXED_PLOT_QUERY_DEBOUNCE_MS);
-    else void run();
+      this.publish({ response: this.response, loading: this.loading, error: result.error ?? null });
+    });
   }
 }

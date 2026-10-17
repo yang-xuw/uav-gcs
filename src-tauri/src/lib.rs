@@ -11,7 +11,8 @@ use serialport::{SerialPortInfo as SerialPortInfoRaw, SerialPortType};
 use session::delivery::{DeliveryStats, EventAcknowledgement};
 use session::manager::SessionManager;
 use session::types::{
-    ProtocolCommandRequest, SessionConfig, SessionPlotQueryRequest, SessionPlotQueryResponse,
+    ProtocolCommandRequest, SessionConfig, SessionMessageQueryRequest, SessionMessageQueryResponse,
+    SessionPlotQueryRequest, SessionPlotQueryResponse,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -235,6 +236,19 @@ async fn query_session_plot_data(
             session_id,
             SESSION_PLOT_QUERY_TIMEOUT.as_secs()
         )),
+    }
+}
+
+#[tauri::command]
+async fn query_session_message(
+    session_mgr: State<'_, SessionManager>,
+    request: SessionMessageQueryRequest,
+) -> Result<SessionMessageQueryResponse, String> {
+    let response = session_mgr.start_session_message_query(request)?;
+    match tokio::time::timeout(Duration::from_secs(5), response).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("Source log closed before the message could be read".into()),
+        Err(_) => Err("Message query timed out".into()),
     }
 }
 
@@ -488,6 +502,7 @@ pub fn run() {
             stop_session_repeat_send,
             send_session_protocol_command,
             query_session_plot_data,
+            query_session_message,
             documents::ensure_session_archive_directory,
             archive::begin_session_archive_write,
             archive::append_session_archive_write,

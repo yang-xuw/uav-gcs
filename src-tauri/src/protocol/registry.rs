@@ -14,6 +14,7 @@ struct Registration {
     panel: Option<&'static str>,
     tx: bool,
     indexed_plot: bool,
+    message_history: bool,
     create: fn() -> Box<dyn ProtocolAdapter>,
 }
 
@@ -29,6 +30,7 @@ const PARSERS: &[Registration] = &[
         panel: None,
         tx: false,
         indexed_plot: false,
+        message_history: false,
         create: || Box::new(super::raw::RawAdapter),
     },
     Registration {
@@ -41,6 +43,7 @@ const PARSERS: &[Registration] = &[
         panel: None,
         tx: false,
         indexed_plot: false,
+        message_history: false,
         create: || Box::new(super::raw::RawAdapter),
     },
     Registration {
@@ -53,6 +56,7 @@ const PARSERS: &[Registration] = &[
         panel: Some("mavlink-flight"),
         tx: true,
         indexed_plot: false,
+        message_history: false,
         create: || Box::new(super::mavlink::MavlinkAdapter::new()),
     },
     Registration {
@@ -65,6 +69,7 @@ const PARSERS: &[Registration] = &[
         panel: None,
         tx: false,
         indexed_plot: false,
+        message_history: false,
         create: || Box::new(super::line_csv::LineCsvAdapter::new()),
     },
     Registration {
@@ -77,6 +82,7 @@ const PARSERS: &[Registration] = &[
         panel: None,
         tx: false,
         indexed_plot: false,
+        message_history: true,
         create: || Box::new(super::hlg::HlgAdapter::new()),
     },
     Registration {
@@ -89,6 +95,7 @@ const PARSERS: &[Registration] = &[
         panel: None,
         tx: false,
         indexed_plot: true,
+        message_history: true,
         create: || Box::new(super::hlog::HlogAdapter::new()),
     },
     Registration {
@@ -101,6 +108,7 @@ const PARSERS: &[Registration] = &[
         panel: None,
         tx: false,
         indexed_plot: false,
+        message_history: true,
         create: || Box::new(super::ulg::UlgAdapter::new()),
     },
 ];
@@ -119,6 +127,7 @@ pub fn list_parsers() -> Vec<ParserDescriptor> {
                 protocol_panel: parser.panel.map(str::to_string),
                 tx_templates: parser.tx,
                 indexed_plot: parser.indexed_plot,
+                message_history: parser.message_history,
             },
             default_options: None,
         })

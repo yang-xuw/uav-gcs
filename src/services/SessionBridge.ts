@@ -14,6 +14,8 @@ import type {
   SerialPortInfo,
   SessionArchiveDirectoryResult,
   SessionConfig,
+  SessionMessageQueryRequest,
+  SessionMessageQueryResponse,
   SessionPlotQueryRequest,
   SessionPlotQueryResponse,
   SessionRecoveryInfo,
@@ -86,6 +88,10 @@ export function querySessionPlotData(
   request: SessionPlotQueryRequest,
 ): Promise<SessionPlotQueryResponse> {
   return invoke('query_session_plot_data', { request });
+}
+
+export function querySessionMessage(request: SessionMessageQueryRequest): Promise<SessionMessageQueryResponse> {
+  return invoke('query_session_message', { request });
 }
 
 export function ensureSessionArchiveDirectory(): Promise<SessionArchiveDirectoryResult> {

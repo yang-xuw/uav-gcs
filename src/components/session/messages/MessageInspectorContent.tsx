@@ -7,12 +7,16 @@ interface Props {
   sidebar: ReactNode;
   selectedGroup: DecodedMessageGroup | null;
   effectiveNow: number;
+  detail?: ReactNode;
+  live?: boolean;
 }
 
 export default function MessageInspectorContent({
   sidebar,
   selectedGroup,
   effectiveNow,
+  detail,
+  live = true,
 }: Props) {
   const selectedRate = selectedGroup
     ? computeMessageRate(selectedGroup.recentTimestamps, effectiveNow)
@@ -23,13 +27,13 @@ export default function MessageInspectorContent({
       {sidebar}
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-hidden">
-          <DecodedMessageDetail
+          {detail ?? <DecodedMessageDetail
             group={selectedGroup}
             displayedRateHz={selectedRate}
-          />
+            live={live}
+          />}
         </div>
       </div>
     </div>
   );
 }
-

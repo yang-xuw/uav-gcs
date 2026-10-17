@@ -1,5 +1,19 @@
+import { displayFieldPath } from '../../../models/fieldNames';
 import { RATE_WINDOW_MS } from '../../../store/session/defaults';
 import type { DecodedMessageGroup } from '../../../store/session/types';
+
+export function displayMessageName(name: string): string {
+  return name.replace(/^(hlog|hlg)\./, '');
+}
+
+export function formatLogTime(timestampUs: number): string {
+  return `${(timestampUs / 1_000_000).toFixed(6)} s`;
+}
+
+export function averageMessageRate(count: number, firstTimestampUs: number, lastTimestampUs: number): number | null {
+  if (count < 2 || lastTimestampUs <= firstTimestampUs) return null;
+  return (count - 1) * 1_000_000 / (lastTimestampUs - firstTimestampUs);
+}
 
 export function formatMessageTimestamp(timestampMs: number): string {
   const date = new Date(timestampMs);
@@ -37,6 +51,8 @@ export function matchesGenericMessageQuery(
 ): boolean {
   if (group.messageName.toLowerCase().includes(query)) return true;
   if (group.messageKey.toLowerCase().includes(query)) return true;
+  if (group.lastMessage.fields.some(field => field.key.toLowerCase().includes(query)
+    || displayFieldPath(group.lastMessage, field.key).toLowerCase().includes(query))) return true;
 
   for (const [key, value] of Object.entries(group.lastMessage.meta ?? {})) {
     if (key.toLowerCase().includes(query)) return true;
@@ -45,4 +61,3 @@ export function matchesGenericMessageQuery(
 
   return false;
 }
-

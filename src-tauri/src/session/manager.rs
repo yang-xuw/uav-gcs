@@ -12,8 +12,9 @@ use super::events::{emit_session_status, SessionEmitter};
 use super::worker::{SessionWorker, WorkerCommand};
 use crate::protocol::registry;
 use crate::session::types::{
-    ParserDescriptor, ProtocolCommandRequest, SessionConfig, SessionPlotQueryRequest,
-    SessionPlotQueryResponse, SessionStatus, SessionStatusEvent, TransportConfig,
+    ParserDescriptor, ProtocolCommandRequest, SessionConfig, SessionMessageQueryRequest,
+    SessionMessageQueryResponse, SessionPlotQueryRequest, SessionPlotQueryResponse, SessionStatus,
+    SessionStatusEvent, TransportConfig,
 };
 
 const REPEAT_SEND_MAX_COUNT: u64 = 100_000;
@@ -462,6 +463,36 @@ impl SessionManager {
         Ok(reply_rx)
     }
 
+    pub fn start_session_message_query(
+        &self,
+        request: SessionMessageQueryRequest,
+    ) -> Result<oneshot::Receiver<Result<SessionMessageQueryResponse, String>>, String> {
+        validate_command_size(request.message_key.len())?;
+        {
+            let sessions = self.sessions.lock().unwrap();
+            let session = sessions
+                .get(&request.session_id)
+                .ok_or("Session does not exist")?;
+            if !matches!(session.config.transport, TransportConfig::File { .. }) {
+                return Err("Message history requires a log file".into());
+            }
+        }
+        let active = self.active_tx.lock().unwrap();
+        let handle = active
+            .get(&request.session_id)
+            .ok_or("Source log is no longer open")?;
+        ensure_worker_ready(handle, &request.session_id)?;
+        if handle.worker_id != request.generation {
+            return Err("Message query belongs to a previous connection".into());
+        }
+        let (reply_tx, reply_rx) = oneshot::channel();
+        handle
+            .tx
+            .try_send(WorkerCommand::QueryMessage { request, reply_tx })
+            .map_err(command_queue_error)?;
+        Ok(reply_rx)
+    }
+
     fn ensure_tx_allowed(&self, session_id: &str) -> Result<(), String> {
         let sessions = self.sessions.lock().unwrap();
         let config = sessions
@@ -512,6 +543,9 @@ fn consume_startup_commands(cmd_rx: &mpsc::Receiver<WorkerCommand>) -> bool {
                 let _ = reply_tx.send(Err("Session is still connecting".into()));
             }
             WorkerCommand::QueryPlotData { reply_tx, .. } => {
+                let _ = reply_tx.send(Err("Session is still loading".into()));
+            }
+            WorkerCommand::QueryMessage { reply_tx, .. } => {
                 let _ = reply_tx.send(Err("Session is still loading".into()));
             }
             WorkerCommand::SendBytes(_)

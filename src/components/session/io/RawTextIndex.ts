@@ -6,7 +6,7 @@ export interface TextDisplayRow {
   frame: RawFrameEvent;
   showMetadata: boolean;
   sizeBytes: number;
-  text: string;
+  parts: { frame: RawFrameEvent; text: string; }[];
 }
 
 interface Segment {
@@ -163,18 +163,19 @@ export class RawTextIndex {
         if (line.segments[mid]!.endChars <= from) low = mid + 1;
         else high = mid;
       }
-      let text = '';
+      const parts: TextDisplayRow['parts'] = [];
       for (let i = low; i < line.segments.length; i++) {
         const segment = line.segments[i]!;
         const chars = characters(segment);
         const begin = segment.endChars - chars.length;
         if (begin >= to) break;
-        text += chars.slice(Math.max(0, from - begin), Math.min(chars.length, to - begin)).join('');
+        const part = chars.slice(Math.max(0, from - begin), Math.min(chars.length, to - begin)).join('');
+        if (part) parts.push({ frame: segment.frame, text: part });
       }
       const first = line.segments[line.head]!;
       rows.push({
         key: `${first.key}:${within}`, frame: first.frame, showMetadata: within === 0,
-        sizeBytes: line.segments.at(-1)!.endBytes - line.skippedBytes, text
+        sizeBytes: line.segments.at(-1)!.endBytes - line.skippedBytes, parts
       });
       row++;
     }

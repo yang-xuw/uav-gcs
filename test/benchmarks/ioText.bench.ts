@@ -26,7 +26,7 @@ describe('I/O text: append 64 frames to a rolling 10,000-frame history', () => {
   const options = { time: 1000, iterations: 3, warmupTime: 100, warmupIterations: 1 };
   index.update(frames, width, null);
   index.update(next, width, null);
-  expect(index.rows(index.length - visibleRows, index.length).map(row => row.text)).toEqual(fullTextLayout(next));
+  expect(index.rows(index.length - visibleRows, index.length).map(row => row.parts.map(part => part.text).join(''))).toEqual(fullTextLayout(next));
   let oldHistory = next;
   let newHistory = next;
   let sequence = 10064;
@@ -41,7 +41,9 @@ describe('I/O text: append 64 frames to a rolling 10,000-frame history', () => {
     newHistory = advance(newHistory);
     index.update(newHistory, width, null);
     index.rows(index.length - visibleRows, index.length);
-  }, { ...options, teardown: () => {
-    expect(index.rows(index.length - 1, index.length)[0].frame).toBe(newHistory.at(-1));
-  } });
+  }, {
+    ...options, teardown: () => {
+      expect(index.rows(index.length - 1, index.length)[0].frame).toBe(newHistory.at(-1));
+    }
+  });
 });

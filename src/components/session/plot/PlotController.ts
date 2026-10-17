@@ -43,8 +43,8 @@ export class PlotController {
     this.callbacks = callbacks;
     this.capturedSamples = this.selectedSamples(input);
     this.viewport = new PlotViewport(this.runtime, () => this.sourceXs(), range => {
-      if (isIndexed(this.runtime.input)) this.queryIndexed(range, false, true);
-      else if (!this.runtime.input.config.xAxisChannelKey) this.setData(this.retainedData(range));
+      if (isIndexed(this.runtime.input)) this.queryIndexed(range, false);
+      else if (!this.runtime.input.config.xAxisChannelKey) this.ensureTimeData(range);
     });
     this.indexed = new IndexedPlotSource(state => {
       this.indexedState = state;
@@ -65,6 +65,19 @@ export class PlotController {
   private selectedSamples(input: PlotInput): ChannelSampleMap {
     return Object.fromEntries([...fieldKeys(input), input.config.xAxisChannelKey]
       .filter(key => input.sampleMap[key]).map(key => [key, input.sampleMap[key]]));
+  }
+
+  private ensureTimeData(range: PlotAxisRange): void {
+    const xs = this.runtime.data?.[0] as number[] | undefined;
+    const bounds = this.timeBounds();
+    if (xs?.length && bounds.length) {
+      const min = Math.max(range.min, bounds[0]);
+      const max = Math.min(range.max, bounds[1]);
+      // A loaded log often already covers the new viewport. Reusing its arrays
+      // avoids merging the same source samples on every wheel/mouse event.
+      if (xs[0] <= min && xs[xs.length - 1] >= max) return;
+    }
+    this.setData(this.retainedData(range));
   }
 
   private timeBounds(): number[] {
@@ -121,7 +134,7 @@ export class PlotController {
     this.applyVisibility();
   }
 
-  private queryIndexed(range: PlotAxisRange | null, reset: boolean, debounce = false, resetFixedY = false): void {
+  private queryIndexed(range: PlotAxisRange | null, reset: boolean, resetFixedY = false): void {
     const { input, plot } = this.runtime;
     if (!plot || !isIndexed(input)) return;
     const full = this.fullIndexedRange;
@@ -132,17 +145,19 @@ export class PlotController {
       this.callbacks.indexed({ ...this.indexedState, loading: false });
       return;
     }
-    this.indexed.query(input.sessionId, fieldKeys(input), plot.width, requested, response => {
+    this.indexed.query(input.sessionId, fieldKeys(input), plot.width, requested, (response, latest) => {
       // Query invalidation also runs on source changes and teardown.
       const current = this.runtime.input;
       this.setData(buildIndexedTimeData(response, fieldKeys(current)));
       this.fullIndexedRange = computeFullWindow([response.fullStartTimeUs / 1e6, response.fullEndTimeUs / 1e6]);
-      const x = reset ? this.fullIndexedRange : range ?? this.viewport.x ?? this.fullIndexedRange;
+      // A completed read may trail an ongoing drag. Display its data without
+      // pulling the axes back to the viewport that originally requested it.
+      const x = reset && latest ? this.fullIndexedRange : this.viewport.x ?? range ?? this.fullIndexedRange;
       const y = current.config.yMode === 'auto' || resetFixedY ? this.viewport.autoY(x) : this.viewport.y ?? current.config.fixedYRange;
       this.viewport.commit(x, y);
       if (resetFixedY && current.config.yMode === 'fixed') this.callbacks.config({ ...current.config, fixedYRange: y });
       this.refreshCursor();
-    }, debounce);
+    });
   }
 
   private refresh(preserveView = false, capture = true): void {
@@ -309,8 +324,10 @@ export class PlotController {
   resetZoom = (): void => {
     this.cancelFrame();
     this.viewport.reset();
-    if (isIndexed(this.runtime.input)) this.queryIndexed(null, true, false, true);
-    else {
+    if (isIndexed(this.runtime.input)) {
+      this.indexed.cancel();
+      this.queryIndexed(null, true, true);
+    } else {
       this.capturedSamples = this.selectedSamples(this.runtime.input);
       const customX = this.runtime.input.config.xAxisChannelKey;
       const xs = customX ? getPrimaryXs(this.retainedData(), true) : this.timeBounds();
@@ -337,7 +354,7 @@ export class PlotController {
     const width = Math.max(360, Math.floor(wrapper.getBoundingClientRect().width - 2));
     const changed = width !== plot.width;
     if (changed || height !== plot.height) plot.setSize({ width, height });
-    if (changed && isIndexed(this.runtime.input) && this.viewport.x) this.queryIndexed(this.viewport.x, false, true);
+    if (changed && isIndexed(this.runtime.input) && this.viewport.x) this.queryIndexed(this.viewport.x, false);
     this.refreshCursor();
   }
 

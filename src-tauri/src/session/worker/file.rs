@@ -63,6 +63,9 @@ impl SessionWorker {
                 WorkerCommand::QueryPlotData { request, reply_tx } => {
                     let _ = reply_tx.send(parser.query_plot_data(&request));
                 }
+                WorkerCommand::QueryMessage { request, reply_tx } => {
+                    let _ = reply_tx.send(parser.query_message(&request));
+                }
                 WorkerCommand::SendProtocolCommand { reply_tx, .. } => {
                     let _ = reply_tx.send(Err("File sessions do not support protocol TX".into()));
                 }
@@ -103,6 +106,9 @@ fn file_load_cancelled(commands: &mpsc::Receiver<WorkerCommand>) -> bool {
             Ok(WorkerCommand::Disconnect) | Err(mpsc::TryRecvError::Disconnected) => return true,
             Err(mpsc::TryRecvError::Empty) => return false,
             Ok(WorkerCommand::QueryPlotData { reply_tx, .. }) => {
+                let _ = reply_tx.send(Err("File is still loading".into()));
+            }
+            Ok(WorkerCommand::QueryMessage { reply_tx, .. }) => {
                 let _ = reply_tx.send(Err("File is still loading".into()));
             }
             Ok(WorkerCommand::SendProtocolCommand { reply_tx, .. }) => {

@@ -37,6 +37,56 @@ fn decode(frame: &[u8]) -> MavMessage {
     extract_frame(frame).0.unwrap().msg
 }
 
+#[test]
+fn px4_heartbeat_keeps_enum_fields_for_shell_detection() {
+    let heartbeat = MavMessage::HEARTBEAT(HEARTBEAT_DATA {
+        autopilot: MavAutopilot::MAV_AUTOPILOT_PX4,
+        mavtype: MavType::MAV_TYPE_QUADROTOR,
+        system_status: MavState::MAV_STATE_STANDBY,
+        ..Default::default()
+    });
+    let mut adapter = MavlinkAdapter::new();
+    let output = adapter.on_rx(&wire(&heartbeat, 7, 1), 1000);
+    let message = &output.decoded_messages[0];
+    for (key, value) in [
+        ("autopilot", "MAV_AUTOPILOT_PX4"),
+        ("mavtype", "MAV_TYPE_QUADROTOR"),
+        ("system_status", "MAV_STATE_STANDBY"),
+    ] {
+        assert!(
+            message.fields.iter().any(|field| matches!(field,
+            DecodedField::String { key: actual_key, value: actual_value }
+                if actual_key == key && actual_value == value)),
+            "Missing decoded enum {key}={value}: {:?}",
+            message.fields
+        );
+    }
+    assert!(adapter.discovered_px4_targets.contains(&(7, 1)));
+}
+
+#[test]
+fn decoded_command_ack_keeps_command_and_result_enums() {
+    use mavlink::dialects::ardupilotmega::{MavCmd, MavResult, COMMAND_ACK_DATA};
+    let ack = MavMessage::COMMAND_ACK(COMMAND_ACK_DATA {
+        command: MavCmd::MAV_CMD_REQUEST_MESSAGE,
+        result: MavResult::MAV_RESULT_DENIED,
+        ..Default::default()
+    });
+    let output = MavlinkAdapter::new().on_rx(&wire(&ack, 7, 1), 1000);
+    let fields = &output.decoded_messages[0].fields;
+    for (key, value) in [
+        ("command", "MAV_CMD_REQUEST_MESSAGE"),
+        ("result", "MAV_RESULT_DENIED"),
+    ] {
+        assert!(
+            fields.iter().any(|field| matches!(field,
+            DecodedField::String { key: actual_key, value: actual_value }
+                if actual_key == key && actual_value == value)),
+            "Missing decoded enum {key}={value}: {fields:?}"
+        );
+    }
+}
+
 fn reply(data: &[u8]) -> SERIAL_CONTROL_DATA {
     let mut buffer = [0; 70];
     buffer[..data.len()].copy_from_slice(data);

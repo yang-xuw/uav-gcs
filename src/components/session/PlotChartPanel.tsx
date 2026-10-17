@@ -229,7 +229,7 @@ export default function PlotChartPanel({
   const handleResizeMouseDown = useChartResize(wrapperRef, controllerRef, config.height,
     height => onConfigChange({ ...config, height }));
   return (
-    <div className="border-b border-slate-800">
+    <div data-plot-chart-id={config.id} tabIndex={-1} className="border-b border-slate-800 outline-none">
       <PlotChartToolbar
         {...{
           config,

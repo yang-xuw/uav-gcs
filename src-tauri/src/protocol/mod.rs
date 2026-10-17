@@ -4,6 +4,7 @@ pub mod hlog;
 pub mod line_csv;
 pub mod mavlink;
 mod memory;
+mod message_history;
 pub mod raw;
 pub mod registry;
 pub mod ulg;
@@ -132,6 +133,14 @@ pub trait ProtocolAdapter: Send {
         _request: &SessionPlotQueryRequest,
     ) -> Result<SessionPlotQueryResponse, String> {
         Err("This parser does not support indexed plot queries".into())
+    }
+
+    /// Decode one original file record selected by ordinal or source timestamp.
+    fn query_message(
+        &self,
+        _request: &crate::session::types::SessionMessageQueryRequest,
+    ) -> Result<crate::session::types::SessionMessageQueryResponse, String> {
+        Err("This source does not support message history queries".into())
     }
 
     /// Attach the original finite-source path so indexed parsers can read exact

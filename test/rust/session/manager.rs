@@ -420,3 +420,61 @@ fn protocol_command_from_an_old_connection_cannot_reach_a_new_worker() {
         Ok(WorkerCommand::SendProtocolCommand { .. })
     ));
 }
+
+#[test]
+fn history_query_is_scoped_to_an_open_file_and_its_current_generation() {
+    let manager = SessionManager::new();
+    manager
+        .create_session(SessionConfig {
+            id: "log".into(),
+            name: "log".into(),
+            transport: TransportConfig::File {
+                path: "/tmp/test.hlog".into(),
+                read_only: true,
+            },
+            parser: ParserConfig::Hlog { options: None },
+        })
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(4);
+    manager.active_tx.lock().unwrap().insert(
+        "log".into(),
+        ActiveWorkerHandle {
+            worker_id: 9,
+            tx,
+            flow: manager.delivery.open(9),
+            ready: true,
+            disconnect_requested: false,
+            stop_waiters: Vec::new(),
+        },
+    );
+    let mut request = SessionMessageQueryRequest {
+        session_id: "log".into(),
+        generation: 8,
+        message_key: "hlog.sensor".into(),
+        record_index: None,
+        timestamp_us: Some(1_000_001),
+    };
+    assert!(manager
+        .start_session_message_query(request.clone())
+        .unwrap_err()
+        .contains("previous connection"));
+    assert!(rx.try_recv().is_err());
+    request.generation = 9;
+    let _reply = manager.start_session_message_query(request).unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(WorkerCommand::QueryMessage { .. })
+    ));
+    let _ = manager.start_disconnect_session("log").unwrap();
+    let request = SessionMessageQueryRequest {
+        session_id: "log".into(),
+        generation: 9,
+        message_key: "hlog.sensor".into(),
+        record_index: Some(0),
+        timestamp_us: None,
+    };
+    assert!(manager
+        .start_session_message_query(request)
+        .unwrap_err()
+        .contains("disconnecting"));
+}

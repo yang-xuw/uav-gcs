@@ -79,6 +79,15 @@ pub(super) fn extract_decoded_fields(msg: &MavMessage) -> Vec<DecodedField> {
 
     let mut fields = Vec::new();
     for (key, val) in obj {
+        // rust-mavlink serializes enum fields as {"type": "MAV_..."}.
+        // Preserve their names in the same string fields consumed by the UI.
+        let val = match val {
+            serde_json::Value::Object(tagged) if tagged.len() == 1 => tagged
+                .get("type")
+                .filter(|value| value.is_string())
+                .unwrap_or(val),
+            _ => val,
+        };
         match val {
             serde_json::Value::Number(n) => {
                 if let Some(f) = n.as_f64() {

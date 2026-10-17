@@ -7,9 +7,23 @@ type Actions = Pick<SessionState,
   | 'openSessionDynamicPanel'
   | 'closeSessionDynamicPanel'
   | 'updatePlotUi'
+  | 'updateMessageInspector'
+  | 'revealPlotChart'
 >;
 
 export const createWorkspaceSlice: StateCreator<SessionState, [], [], Actions> = (set) => ({
+  revealPlotChart: (sessionId, chartId) => set(state => state.sessionsById[sessionId] ? ({
+    plotRevealBySession: { ...state.plotRevealBySession, [sessionId]: chartId },
+  }) : state),
+  updateMessageInspector: (sessionId, view) => set(state => {
+    if (!state.sessionsById[sessionId]) return state;
+    return {
+      messageInspectorBySession: {
+        ...state.messageInspectorBySession,
+        [sessionId]: { ...state.messageInspectorBySession[sessionId], ...view },
+      },
+    };
+  }),
   setSessionActivePanel: (sessionId, panel) =>
     set((s) => ({
       activePanelBySession: { ...s.activePanelBySession, [sessionId]: panel },

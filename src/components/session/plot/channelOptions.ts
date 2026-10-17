@@ -1,4 +1,5 @@
 import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
+import { displayFieldName } from '../../../models/fieldNames';
 import type { PlotMessageOption } from '../../../models/plot';
 import type { ChannelDescriptor } from '../../../models/session';
 
@@ -67,7 +68,7 @@ export function buildMessageOptions(
       message.fields.push({
         channelKey: channel.channelKey,
         fieldKey,
-        displayName: fieldKey,
+        displayName: displayFieldName(fieldKey.startsWith(`${messageName}.`) ? fieldKey.slice(messageName.length + 1) : fieldKey),
         unit: channel.unit,
       });
     }
@@ -75,7 +76,3 @@ export function buildMessageOptions(
 
   return [...byMessage.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
-
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------

@@ -42,6 +42,56 @@ fn inspect_local_hlog() {
         .query_plot_data(&plot_query(first, None, None, 1000))
         .unwrap();
     assert!(!query.series[0].points.is_empty());
+    let span = (query.full_end_time_us - query.full_start_time_us) / 5;
+    let mut query_times_ms = Vec::new();
+    for step in 0..20 {
+        let start = query.full_start_time_us + span * step / 5;
+        let clock = std::time::Instant::now();
+        let response = parser
+            .query_plot_data(&plot_query(first, Some(start), Some(start + span), 1600))
+            .unwrap();
+        assert!(!response.series[0].points.is_empty());
+        query_times_ms.push(clock.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!(
+        "pan_queries={} mean_ms={:.3} max_ms={:.3}",
+        query_times_ms.len(),
+        query_times_ms.iter().sum::<f64>() / query_times_ms.len() as f64,
+        query_times_ms.iter().copied().fold(0.0_f64, f64::max)
+    );
+    let mut history_examples = Vec::new();
+    let history_clock = std::time::Instant::now();
+    for message in &output.decoded_messages {
+        let count = parser.history.count(&message.message_key) as u64;
+        if count == 0 {
+            continue;
+        }
+        for index in [0, count / 2, count - 1] {
+            let response = parser
+                .query_message(&crate::session::types::SessionMessageQueryRequest {
+                    session_id: "hlog-preview".into(),
+                    generation: 0,
+                    message_key: message.message_key.clone(),
+                    record_index: Some(index),
+                    timestamp_us: None,
+                })
+                .unwrap();
+            assert_eq!(response.record_count, count);
+            assert_eq!(response.record_index, index);
+            history_examples.push(response);
+        }
+    }
+    println!(
+        "history_queries={} history_index_bytes={} mean_ms={:.3}",
+        history_examples.len(),
+        parser.history.memory_bytes(),
+        history_clock.elapsed().as_secs_f64() * 1000.0 / history_examples.len() as f64
+    );
+    if let Some(path) = std::env::var_os("UAV_GCS_MESSAGES_PREVIEW") {
+        let payload =
+            serde_json::json!({ "messages": output.decoded_messages, "history": history_examples });
+        serde_json::to_writer(std::fs::File::create(path).unwrap(), &payload).unwrap();
+    }
     if let Some(path) = std::env::var_os("UAV_GCS_HLOG_OUTPUT") {
         #[derive(serde::Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -291,6 +341,16 @@ fn parses_every_supported_scalar_type_from_schema() {
     );
     assert_eq!(number_field(message, "hlog.scalars.array.1"), Some(-7.0));
     assert_eq!(number_field(message, "hlog.scalars.array.2"), Some(8.0));
+    let (indexed, path) = parse_indexed_test_file(&data, "scalar-plot-query");
+    for field in &message.fields {
+        if let DecodedField::Number { key, value, .. } = field {
+            let result = indexed
+                .query_plot_data(&plot_query(key, None, None, 1000))
+                .unwrap();
+            assert_eq!(result.series[0].points[0].value, *value);
+        }
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -531,6 +591,82 @@ fn indexed_zoom_query_reads_every_microsecond_sample_from_source() {
         interval_us
     );
     assert_eq!(series.points[9].timestamp_us, end_time_us);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn message_history_reads_all_original_frames_even_when_plot_preview_is_reduced() {
+    use crate::session::types::SessionMessageQueryRequest;
+    let data = indexed_test_file(12_000, 3);
+    let (parser, path) = parse_indexed_test_file(&data, "message-history");
+    assert!(parser.sample_buffers["hlog.imu.acc.1"].len() < 12_000);
+    let mut request = SessionMessageQueryRequest {
+        session_id: "s".into(),
+        generation: 1,
+        message_key: "hlog.imu".into(),
+        record_index: Some(0),
+        timestamp_us: None,
+    };
+    for index in [0u64, 1, 6001, 11999] {
+        request.record_index = Some(index);
+        let response = parser.query_message(&request).unwrap();
+        assert_eq!(response.record_count, 12_000);
+        assert_eq!(response.timestamp_us, 1_000_000 + index * 3);
+        assert_eq!(
+            number_field(&response.message, "hlog.imu.acc.1"),
+            Some(if index % 2 == 0 { -100.0 } else { 100.0 })
+        );
+    }
+    request.record_index = None;
+    request.timestamp_us = Some(1_000_004);
+    assert_eq!(parser.query_message(&request).unwrap().record_index, 1);
+    std::fs::write(&path, [data, vec![0]].concat()).unwrap();
+    assert!(parser
+        .query_message(&request)
+        .unwrap_err()
+        .contains("changed"));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn message_history_uses_the_schema_that_was_active_for_each_record() {
+    use crate::session::types::SessionMessageQueryRequest;
+    let schema = "format: hlog\nversion: 2\nrecords:\n  - id: 10\n    name: sensor\n    fields:\n      - value: float\n";
+    let mut data = make_valid_header();
+    data.extend(make_schema_record(schema));
+    data.extend(make_record(10, 1_000_001, &1.25f32.to_le_bytes()));
+    data.extend(make_schema_record(
+        &schema.replace("value: float", "value: int32"),
+    ));
+    data.extend(make_record(10, 1_000_002, &(-42i32).to_le_bytes()));
+    let (parser, path) = parse_indexed_test_file(&data, "message-schema-history");
+    let mut request = SessionMessageQueryRequest {
+        session_id: "s".into(),
+        generation: 1,
+        message_key: "hlog.sensor".into(),
+        record_index: Some(0),
+        timestamp_us: None,
+    };
+    assert_eq!(
+        number_field(
+            &parser.query_message(&request).unwrap().message,
+            "hlog.sensor.value"
+        ),
+        Some(1.25)
+    );
+    request.record_index = Some(1);
+    assert_eq!(
+        number_field(
+            &parser.query_message(&request).unwrap().message,
+            "hlog.sensor.value"
+        ),
+        Some(-42.0)
+    );
+    let plot = parser
+        .query_plot_data(&plot_query("hlog.sensor.value", None, None, 1000))
+        .unwrap();
+    assert_eq!(plot.series[0].points[0].value, 1.25);
+    assert_eq!(plot.series[0].points[1].value, -42.0);
     std::fs::remove_file(path).unwrap();
 }
 

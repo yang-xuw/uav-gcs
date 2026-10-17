@@ -1,3 +1,4 @@
+import { displayFieldPath } from '../../../models/fieldNames';
 import type {
   MavlinkHeartbeatSummary,
   MavlinkProtocolStats,
@@ -76,7 +77,7 @@ export function matchesMavlinkMessageQuery(
     values.push(key, value == null ? 'null' : String(value));
   }
   for (const field of group.lastMessage.fields) {
-    values.push(field.key, field.kind, fieldValueToText(field));
+    values.push(field.key, displayFieldPath(group.lastMessage, field.key), field.kind, fieldValueToText(field));
   }
 
   return values.some((value) => value.toLowerCase().includes(query));
@@ -185,4 +186,3 @@ export function countMavlinkSources(
   }
   return sources.size;
 }
-

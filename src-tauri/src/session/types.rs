@@ -147,6 +147,7 @@ pub struct ParserCapabilities {
     pub protocol_panel: Option<String>,
     pub tx_templates: bool,
     pub indexed_plot: bool,
+    pub message_history: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -324,6 +325,27 @@ pub struct SessionPlotQueryResponse {
     pub requested_start_time_us: u64,
     pub requested_end_time_us: u64,
     pub series: Vec<SessionPlotSeries>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMessageQueryRequest {
+    pub session_id: String,
+    pub generation: u64,
+    pub message_key: String,
+    pub record_index: Option<u64>,
+    pub timestamp_us: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMessageQueryResponse {
+    pub message: DecodedMessage,
+    pub record_index: u64,
+    pub record_count: u64,
+    pub timestamp_us: u64,
+    pub first_timestamp_us: u64,
+    pub last_timestamp_us: u64,
 }
 
 // ---------------------------------------------------------------------------

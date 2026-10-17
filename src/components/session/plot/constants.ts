@@ -22,8 +22,6 @@ export const PLOT_TARGET_FPS = 60;
 
 export const PLOT_FRAME_INTERVAL_MS = 1000 / PLOT_TARGET_FPS;
 
-export const INDEXED_PLOT_QUERY_DEBOUNCE_MS = 50;
-
 export const LIVE_WINDOW_S = 5;
 
 export const MIN_CHART_HEIGHT = 120;
