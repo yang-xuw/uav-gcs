@@ -1,0 +1,140 @@
+import 'uplot/dist/uPlot.min.css';
+import uPlot from 'uplot';
+import { webglPlugin } from '../../../../src/components/session/plot/gpu/webglPlugin';
+import { unorderedXYPathBuilder } from '../../../../src/components/session/plot/theme';
+import { timePath } from '../../../../src/components/session/plot/timePath';
+
+interface Fixture {
+  title: string;
+  xs: number[];
+  ys: (number | null)[];
+  x: { min: number; max: number };
+  y: { min: number; max: number };
+  ordered: boolean;
+  spanGaps: boolean;
+}
+
+const epoch = 1_760_000_000;
+const fixtures: Fixture[] = [
+  { title: 'Microseconds after a long timeline / large Y offset',
+    xs: [epoch, epoch + 600, epoch + 600.0002, epoch + 600.0005, epoch + 600.0008, epoch + 600.001],
+    ys: [1e12, 1e12 + 0.002, 1e12 + 0.008, 1e12 + 0.003, 1e12 + 0.009, 1e12 + 0.005],
+    x: { min: epoch + 600, max: epoch + 600.001 }, y: { min: 1e12, max: 1e12 + 0.01 }, ordered: true, spanGaps: true },
+  { title: 'Gaps and duplicate timestamps', xs: [0, 1, 1, 2, 3, 4, 5, 6, 7], ys: [1, 3, 6, 3, null, 6, 3, 5, 2],
+    x: { min: 0, max: 7 }, y: { min: 0, max: 8 }, ordered: true, spanGaps: false },
+  { title: 'Unordered XY loop', xs: [2, 5, 7, 4, 2, 6], ys: [1, 3, 6, 7, 1, 4],
+    x: { min: 0, max: 8 }, y: { min: 0, max: 8 }, ordered: false, spanGaps: true },
+];
+
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+let plots: uPlot[] = [];
+let running = false;
+
+function plot(fixture: Fixture, gpu: boolean, host: HTMLElement): uPlot {
+  const chart = new uPlot({ mode: 2, width: 500, height: 220, legend: { show: false }, cursor: { show: false },
+    plugins: gpu ? [webglPlugin(true, fixture.ordered)] : [],
+    scales: { x: { time: false, auto: false, range: [fixture.x.min, fixture.x.max] }, y: { auto: false, range: [fixture.y.min, fixture.y.max] } },
+    axes: [{ show: false }, { show: false }],
+    series: [{}, { stroke: '#34d399', width: 1.6, points: { show: false }, spanGaps: fixture.spanGaps,
+      paths: fixture.ordered ? timePath : unorderedXYPathBuilder,
+      facets: [{ scale: 'x', auto: false, sorted: fixture.ordered ? 1 : 0 }, { scale: 'y', auto: false, sorted: 0 }] }],
+  }, [null, [fixture.xs, fixture.ys]] as unknown as uPlot.AlignedData, host);
+  plots.push(chart);
+  return chart;
+}
+
+function agreement(first: uPlot, second: uPlot): number {
+  const width = first.ctx.canvas.width;
+  const height = first.ctx.canvas.height;
+  const a = first.ctx.getImageData(0, 0, width, height).data;
+  const b = second.ctx.getImageData(0, 0, width, height).data;
+  let total = 0;
+  let matched = 0;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (a[(y * width + x) * 4 + 3] < 180) continue;
+    total++;
+    let found = false;
+    for (let dy = -2; dy <= 2 && !found; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const xx = x + dx;
+      const yy = y + dy;
+      if (xx >= 0 && xx < width && yy >= 0 && yy < height && b[(yy * width + xx) * 4 + 3] >= 100) { found = true; break; }
+    }
+    if (found) matched++;
+  }
+  return total ? matched / total : 0;
+}
+
+async function run(): Promise<void> {
+  if (running) return;
+  running = true;
+  plots.forEach(chart => chart.destroy()); plots = [];
+  const charts = document.querySelector<HTMLDivElement>('#charts')!;
+  charts.replaceChildren();
+  const output = document.querySelector<HTMLPreElement>('#result')!;
+  output.textContent = 'Checking…';
+  const contexts: WebGL2RenderingContext[] = [];
+  const original = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: Parameters<typeof original>) {
+    const context = original.apply(this, args);
+    if (args[0] === 'webgl2' && context) contexts.push(context as WebGL2RenderingContext);
+    return context;
+  } as typeof original;
+  const results: Record<string, unknown> = {};
+  try {
+    const pairs = fixtures.map(fixture => {
+      const title = document.createElement('h3'); title.textContent = fixture.title; charts.append(title);
+      const row = document.createElement('section'); charts.append(row);
+      return [plot(fixture, false, row), plot(fixture, true, row)] as const;
+    });
+    await frame(); await frame();
+    if (!contexts.length) throw new Error('WebGL 2 was not initialized; Canvas fallback cannot pass this check.');
+    results.device = contexts[0].getParameter(contexts[0].RENDERER);
+    for (const [index, pair] of pairs.entries()) {
+      const score = Math.min(agreement(pair[0], pair[1]), agreement(pair[1], pair[0]));
+      results[fixtures[index].title] = score;
+      if (score < 0.97) throw new Error(`Canvas/WebGL geometry mismatch: ${fixtures[index].title} (${score})`);
+    }
+    const moving = pairs[2];
+    moving.forEach(chart => {
+      chart.setData([null, [fixtures[2].xs, fixtures[2].ys.map(value => value === null ? null : 8 - value)]] as unknown as uPlot.AlignedData, false);
+      chart.setSize({ width: 430, height: 180 });
+    });
+    await frame();
+    results.dataUpdateAndResize = Math.min(agreement(moving[0], moving[1]), agreement(moving[1], moving[0]));
+    if ((results.dataUpdateAndResize as number) < 0.97) throw new Error('New data or resized GPU surface is incorrect.');
+    moving.forEach(chart => chart.batch(() => {
+      chart.setSeries(1, { show: false });
+      chart.setScale('x', fixtures[2].x); chart.setScale('y', fixtures[2].y);
+    }));
+    const hidden = moving[1].ctx.getImageData(0, 0, moving[1].ctx.canvas.width, moving[1].ctx.canvas.height).data;
+    results.hiddenSeriesCleared = !hidden.some((value, index) => index % 4 === 3 && value > 0);
+    if (!results.hiddenSeriesCleared) throw new Error('Hidden GPU curve remains visible.');
+    moving.forEach(chart => chart.batch(() => {
+      chart.setSeries(1, { show: true });
+      chart.setScale('x', fixtures[2].x); chart.setScale('y', fixtures[2].y);
+    }));
+    // More charts than typical per-page context limits must still use one context.
+    const extraHost = document.createElement('div'); extraHost.hidden = true; charts.append(extraHost);
+    const extra = Array.from({ length: 20 }, () => plot(fixtures[2], true, extraHost));
+    await frame();
+    results.contextsFor23Charts = contexts.length;
+    if (contexts.length !== 1) throw new Error('GPU context was not shared.');
+    extra.forEach(chart => { chart.destroy(); plots.splice(plots.indexOf(chart), 1); });
+    if (contexts[0].getError() !== contexts[0].NO_ERROR) throw new Error('WebGL reported an error.');
+    const loss = contexts[0].getExtension('WEBGL_lose_context');
+    if (!loss) throw new Error('Cannot exercise context loss.');
+    const lost = new Promise<void>(resolve => contexts[0].canvas.addEventListener('webglcontextlost', () => resolve(), { once: true }));
+    loss.loseContext();
+    await lost; await frame();
+    results.contextLossFallback = pairs.every(pair => agreement(pair[0], pair[1]) > 0.99);
+    if (!results.contextLossFallback) throw new Error('Canvas fallback lost chart data.');
+    results.passed = true;
+  } catch (error) { results.error = String(error); results.passed = false; }
+  finally { HTMLCanvasElement.prototype.getContext = original; running = false; }
+  output.textContent = JSON.stringify(results, null, 2);
+  const native = window as unknown as { webkit?: { messageHandlers?: { result?: { postMessage: (message: string) => void } } } };
+  native.webkit?.messageHandlers?.result?.postMessage(output.textContent);
+}
+
+document.querySelector('#run')!.addEventListener('click', () => void run());
+Object.assign(window, { previewReady: true, runBenchmark: run });

@@ -50,7 +50,7 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - MAVLink parameter download/edit UI with generated multi-version PX4 metadata.
 - MAVLink SD-log catalog, resumable missing-range retries, local persistence,
   and reopening downloaded ULG/HLOG files.
-- Multi-chart uPlot dashboard with cross-topic series, custom X fields, live
+- Multi-chart uPlot dashboard with WebGL 2 curves and Canvas fallback, cross-topic series, custom X fields, live
   follow, pause, pan/zoom, Auto/Fix Y ranges, cursor values, and persisted UI.
 - Automatic PX4 Flight Overview charts for newly opened ULG files.
 - PX4 bootloader firmware flashing.
@@ -80,7 +80,7 @@ MAVLink command generation, and the PX4 bootloader protocol.
 | Frontend | React 19, TypeScript 6, Vite 8 |
 | Styling | Tailwind CSS 3 |
 | State | Zustand 5 |
-| Charts | uPlot 1.6 |
+| Charts | uPlot 1.6 + WebGL 2 curve renderer |
 | Map | Leaflet / React-Leaflet |
 | Icons | Lucide React |
 | MAVLink | `mavlink` crate 0.18, `ardupilotmega` dialect |
@@ -116,6 +116,8 @@ See [README.md](README.md) for development commands and code entry points,
 - `PlotChartPanel` renders controls; `plot/PlotController` owns uPlot, frame scheduling and teardown.
   `PlotViewport` owns axis state, `IndexedPlotSource` invalidates stale queries, and
   `sampleWindow` locates retained time windows without a full history scan.
+  `plot/gpu/webglPlugin` replaces curve paths; `WebglLineRenderer` shares one WebGL 2
+  context across charts, composites into uPlot's canvas, and releases buffers on teardown.
 - `protocol/hlog/` separates schema decoding, summary indexes and disk queries;
   `protocol/ulg/` separates field decoding and flight-derived channels.
 - `protocol/message_history.rs` indexes message timestamps and source offsets for
@@ -306,6 +308,13 @@ Important behavior:
   pending ranges. Cancel pending gestures on reset, source/mode changes and teardown.
 - Auto Y follows visible non-hidden data; Fix Y supports manual pan/zoom.
 - ULG data is not thinned. Numeric history is governed by the shared adaptive memory budget.
+- GPU curves retain buffers while source arrays are unchanged; pan/zoom updates uniforms
+  and visible segment ranges. Pack coordinates relative to a source origin as high/low
+  Float32 pairs; keep original Float64 samples for cursor values and persistence.
+  Preserve gaps and unordered XY segments. Use triangle strokes for consistent width
+  and antialiasing. Context loss, allocation failure or unsupported ranges restore
+  native Canvas paths without changing samples or axes. Log the renderer under `plot`.
+  Browser pixel/resource checks live in `test/frontend/browser/plot-webgl/`.
 - ULG emits complete sample batches during parsing instead of retaining and
   replaying a second full numeric history at EOF. Frontend memory budgets still apply.
 - Active HLOG file sessions use indexed, disk-backed time plots. The parser

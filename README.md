@@ -81,6 +81,7 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 | 缓存配置、估算预算与 IPC 额度 | [bufferLimits.ts](src/models/bufferLimits.ts)、[cacheBudget.ts](src/store/session/cacheBudget.ts)、[delivery.rs](src-tauri/src/session/delivery.rs) |
 | 状态仓库的组成 | [useSessionStore.ts](src/store/useSessionStore.ts)、[session/](src/store/session/) |
 | 绘图实例、视口和数据窗口 | [PlotController.ts](src/components/session/plot/PlotController.ts)、[plot/](src/components/session/plot/) |
+| GPU 曲线、共享显存资源与 Canvas 回退 | [gpu/](src/components/session/plot/gpu/) |
 | 日志消息索引和历史详情 | [message_history.rs](src-tauri/src/protocol/message_history.rs)、[LogMessageDetail.tsx](src/components/session/messages/LogMessageDetail.tsx) |
 | 归档校验和分块保存 | [archiveSchema.ts](src/services/archiveSchema.ts)、[archive.rs](src-tauri/src/archive.rs) |
 | 添加或选择会话面板 | [sessionPanelRegistry.ts](src/components/session/workspace/sessionPanelRegistry.ts) |
@@ -100,7 +101,7 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 
 ```text
 test/
-├── frontend/     # 前端单元测试、组件测试和 setup.ts
+├── frontend/     # 前端单元、组件测试、浏览器绘图检查和 setup.ts
 ├── rust/         # Rust 单元测试与回环场景测试
 ├── benchmarks/   # 绘图与 I/O 文本处理性能基准
 └── simulators/   # 手动联调用的 TCP 模拟器

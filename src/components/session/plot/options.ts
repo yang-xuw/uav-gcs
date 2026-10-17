@@ -1,6 +1,7 @@
 import type uPlot from 'uplot';
 import { NUMERIC_AXIS_INCREMENTS, TIME_AXIS_INCREMENTS_S, Y_AXIS_SIZE } from './constants';
 import { formatAxisTick } from './format';
+import { webglPlugin } from './gpu/webglPlugin';
 import type { PlotViewport } from './PlotViewport';
 import { isFaceted, isIndexed, type PlotRuntime } from './runtime';
 import { createPlotSeriesOptions } from './theme';
@@ -13,6 +14,7 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
   const width = Math.max(360, Math.floor(runtime.wrapper.getBoundingClientRect().width - 2));
   return {
     mode: faceted ? 2 : 1,
+    plugins: [webglPlugin(faceted, !input.config.xAxisChannelKey)],
     width,
     height: input.config.height,
     legend: { show: false },
