@@ -12,7 +12,7 @@ describe('incremental archive serialization', () => {
     for await (const chunk of archiveChunks(snapshot)) {
       expect(chunk.length).toBeLessThanOrEqual(65536);
       parts.push(chunk);
-      buffer.append([values[0]], 10000); // A concurrently updated store cannot mutate this snapshot.
+      buffer.append([values[0]]); // A concurrently updated store cannot mutate this snapshot.
     }
     expect(parts.length).toBeGreaterThan(10);
     expect(flatten).not.toHaveBeenCalled();

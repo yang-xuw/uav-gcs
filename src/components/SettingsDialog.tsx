@@ -1,7 +1,7 @@
 import { Clipboard, Info, Monitor, PanelsTopLeft, RotateCcw, ScrollText } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { AppRuntimeInfo } from '../models/session';
-import type { AppLogLevel, ThemePreference, UiDensity } from '../services/appPreferences';
+import type { AppLogLevel, ThemePreference } from '../services/appPreferences';
 import { getAppRuntimeInfo } from '../services/SessionBridge';
 import { useAppLogStore } from '../store/useAppLogStore';
 import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
@@ -49,7 +49,7 @@ function SettingRow({
     <div className="flex items-center justify-between gap-6 max-[560px]:items-start max-[560px]:gap-3">
       <div className="min-w-0">
         <div className="text-sm text-slate-300">{label}</div>
-        <div className="mt-0.5 text-[11px] leading-5 text-slate-600">{description}</div>
+        <div className="mt-0.5 text-xs leading-5 text-slate-600">{description}</div>
       </div>
       <div className="shrink-0">{children}</div>
     </div>
@@ -72,9 +72,9 @@ function SegmentedControl<T extends string>({
           key={option.value}
           type="button"
           onClick={() => onChange(option.value)}
-          className={`h-7 rounded-md px-2.5 text-[11px] font-medium transition-colors ${value === option.value
-              ? 'bg-slate-700 text-slate-100'
-              : 'text-slate-500 hover:text-slate-300'
+          className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors ${value === option.value
+            ? 'bg-slate-700 text-slate-100'
+            : 'text-slate-500 hover:text-slate-300'
             }`}
         >
           {option.label}
@@ -93,8 +93,8 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (che
       aria-label={label}
       onClick={() => onChange(!checked)}
       className={`relative h-6 w-11 rounded-full border transition-colors ${checked
-          ? 'border-emerald-600 bg-emerald-700'
-          : 'border-slate-700 bg-slate-800'
+        ? 'border-emerald-600 bg-emerald-700'
+        : 'border-slate-700 bg-slate-800'
         }`}
     >
       <span
@@ -152,7 +152,7 @@ export default function SettingsDialog({ open, onClose }: Props) {
       <SettingSection
         icon={Monitor}
         title="Appearance"
-        description="Adjust the application theme and information density."
+        description="Adjust the application theme."
       >
         <SettingRow label="Theme" description="Follow the operating system or use a fixed theme.">
           <SegmentedControl<ThemePreference>
@@ -162,16 +162,6 @@ export default function SettingsDialog({ open, onClose }: Props) {
               { value: 'system', label: 'System' },
               { value: 'dark', label: 'Dark' },
               { value: 'light', label: 'Light' },
-            ]}
-          />
-        </SettingRow>
-        <SettingRow label="Interface density" description="Compact mode leaves more room for plots and tables.">
-          <SegmentedControl<UiDensity>
-            value={preferences.density}
-            onChange={(density) => updatePreferences({ density })}
-            options={[
-              { value: 'comfortable', label: 'Comfortable' },
-              { value: 'compact', label: 'Compact' },
             ]}
           />
         </SettingRow>
@@ -244,11 +234,11 @@ export default function SettingsDialog({ open, onClose }: Props) {
         <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-4">
           <div className="flex items-baseline justify-between gap-4">
             <div className="text-sm font-semibold text-slate-200">uav-gcs v1.0</div>
-            <div className="font-mono text-[10px] text-slate-600">
+            <div className="font-mono text-xs text-slate-600">
               build {runtimeInfo?.packageVersion ?? '…'}
             </div>
           </div>
-          <dl className="mt-4 grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[11px]">
+          <dl className="mt-4 grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">
             <dt className="text-slate-600">Platform</dt>
             <dd className="text-slate-400">
               {runtimeInfo ? `${runtimeInfo.platform} · ${runtimeInfo.architecture}` : 'Loading…'}
@@ -274,7 +264,7 @@ export default function SettingsDialog({ open, onClose }: Props) {
       </SettingSection>
 
       <footer className="flex items-center justify-between gap-4 border-t border-slate-800 bg-slate-950/50 px-6 py-4 max-[560px]:items-start max-[560px]:px-4">
-        <span className="text-[11px] text-slate-600">Safety confirmations remain enabled for flight controls.</span>
+        <span className="text-xs text-slate-600">Safety confirmations remain enabled for flight controls.</span>
         <Button
           size="sm"
           variant="ghost"

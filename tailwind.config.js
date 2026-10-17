@@ -15,6 +15,9 @@ export default {
   ],
   theme: {
     extend: {
+      fontSize: {
+        '2xs': ['0.6875rem', { lineHeight: '1rem' }],
+      },
       colors: {
         amber: themeColor('amber'),
         blue: themeColor('blue'),

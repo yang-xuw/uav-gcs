@@ -8,12 +8,13 @@ function cachedLoader<Module>(loader: () => Promise<Module>): () => Promise<Modu
 
 function createPreloader(loader: () => Promise<unknown>): () => void {
   return () => {
-    void loader().catch(() => {});
+    void loader().catch(() => { });
   };
 }
 
 export const loadIoPanel = cachedLoader(() => import('../IoPanel'));
 export const loadTerminalPanel = cachedLoader(() => import('../TerminalPanel'));
+export const loadMavlinkShellPanel = cachedLoader(() => import('../mavlink/MavlinkShellPanel'));
 export const loadSessionLogPanel = cachedLoader(() => import('../SessionLogPanel'));
 export const loadDecodedMessagesPanel = cachedLoader(() => import('../DecodedMessagesPanel'));
 export const loadPlotPanel = cachedLoader(() => import('../PlotPanel'));
@@ -30,6 +31,7 @@ export const loadMavlinkFlightPanel = cachedLoader(
 
 export const preloadIoPanel = createPreloader(loadIoPanel);
 export const preloadTerminalPanel = createPreloader(loadTerminalPanel);
+export const preloadMavlinkShellPanel = createPreloader(loadMavlinkShellPanel);
 export const preloadSessionLogPanel = createPreloader(loadSessionLogPanel);
 export const preloadDecodedMessagesPanel = createPreloader(loadDecodedMessagesPanel);
 export const preloadPlotPanel = createPreloader(loadPlotPanel);

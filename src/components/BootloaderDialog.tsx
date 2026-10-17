@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Upload, RefreshCw } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
+import { RefreshCw, Upload } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  startBootloaderDetection,
-  stopBootloaderDetection,
-  flashBootloaderFirmware,
   cancelBootloaderFlash,
-  onFlashProgress,
+  flashBootloaderFirmware,
   onBootloaderFound,
   onBootloaderLog,
-  type FlashProgress,
+  onFlashProgress,
+  startBootloaderDetection,
+  stopBootloaderDetection,
   type BootloaderFound,
   type BootloaderLog,
+  type FlashProgress,
 } from '../services/TauriBridge';
 import { appendAppLog } from '../store/useAppLogStore';
 import { showToast } from '../store/useToastStore';
@@ -267,7 +267,7 @@ export default function BootloaderPanel({
       <div className="plot-scrollbar min-h-0 flex-1 overflow-y-auto p-6 max-[640px]:p-4">
         <main className="mx-auto flex min-h-full w-full max-w-5xl flex-col gap-4">
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <div className="mb-3 text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">Device</div>
+            <div className="mb-3 text-xs font-medium uppercase tracking-[0.14em] text-slate-600">Device</div>
             {deviceInfo ? (
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
@@ -283,7 +283,7 @@ export default function BootloaderPanel({
                     ['Flash size', `${(deviceInfo.flashSize / 1024).toFixed(0)} KB`],
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
-                      <div className="text-[10px] text-slate-600">{label}</div>
+                      <div className="text-xs text-slate-600">{label}</div>
                       <div className="mt-1 font-mono text-xs text-slate-300">{value}</div>
                     </div>
                   ))}
@@ -299,7 +299,7 @@ export default function BootloaderPanel({
           </section>
 
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <label className="mb-2 block text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">Firmware image</label>
+            <label className="mb-2 block text-xs font-medium uppercase tracking-[0.14em] text-slate-600">Firmware image</label>
             <div className="flex items-center gap-3">
               <input
                 value={filePath ?? ''}
@@ -341,7 +341,7 @@ export default function BootloaderPanel({
           {(progress || isFlashing) && (
             <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="mb-2 flex items-center justify-between">
-                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-500">
+                <span className="text-xs font-medium uppercase tracking-[0.14em] text-slate-500">
                   {progress?.stage ?? 'starting'}
                 </span>
                 {progress?.stage === 'erasing' ? (
@@ -362,23 +362,23 @@ export default function BootloaderPanel({
                   />
                 )}
               </div>
-              <div className="mt-2 font-mono text-[11px] text-slate-500">{progress?.message}</div>
+              <div className="mt-2 font-mono text-xs text-slate-500">{progress?.message}</div>
             </section>
           )}
 
           <section className="flex min-h-[240px] flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
-              <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">Flash log</span>
+              <span className="text-xs font-medium uppercase tracking-[0.14em] text-slate-600">Flash log</span>
               <button
                 type="button"
                 onClick={() => setLogs([])}
                 disabled={logs.length === 0}
-                className="text-[10px] text-slate-600 transition-colors hover:text-slate-300 disabled:opacity-40"
+                className="text-xs text-slate-600 transition-colors hover:text-slate-300 disabled:opacity-40"
               >
                 Clear
               </button>
             </div>
-            <div className="plot-scrollbar min-h-[190px] flex-1 select-text overflow-y-auto p-3 font-mono text-[11px] leading-relaxed">
+            <div className="plot-scrollbar min-h-[190px] flex-1 select-text overflow-y-auto p-3 font-mono text-xs leading-relaxed">
               {logs.length === 0 ? (
                 <span className="italic text-slate-600">Plug in a flight controller in bootloader mode to begin.</span>
               ) : (

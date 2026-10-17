@@ -1,11 +1,13 @@
 import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
 import type { PlotPanelUiState, PlotPanelUiUpdater } from '../../models/plot';
+import type { SessionDeliveryStats } from '../../models/resources';
 import type {
   ChannelDescriptor,
   ChannelSample,
   DecodedMessage,
   MavlinkAutopilotVersion,
   MavlinkParameterValue,
+  MavlinkShellOutput,
   ParserDescriptor,
   RawFrameEvent,
   RemoteLogCatalogSnapshot,
@@ -40,7 +42,9 @@ export interface PendingMavlinkParameterWrite {
 }
 
 export interface SessionState {
-  cacheBudgetBytes: number;
+  cacheBudgetBytes: number | null;
+  resourceStats: SessionDeliveryStats | null;
+  memoryMonitorError: string | null;
   cacheEstimatedBytes: number;
   cacheUsageBySession: Record<string, CacheUsage>;
   cacheErrorsBySession: Record<string, string>;
@@ -64,6 +68,7 @@ export interface SessionState {
     Record<string, MavlinkAutopilotVersion>
   >;
   mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
+  mavlinkShellOutputBySession: Record<string, MavlinkShellOutput[]>;
   mavlinkProtocolStatsBySession: Record<string, MavlinkProtocolStats>;
   channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
   channelSamplesBySession: Record<string, Record<string, ChannelSampleBuffer>>;
@@ -125,6 +130,7 @@ export interface SessionState {
   applyDecodedMessages: (events: DecodedMessage[]) => void;
   applyMavlinkAutopilotVersions: (events: MavlinkAutopilotVersion[]) => void;
   applyMavlinkParams: (events: MavlinkParameterValue[]) => void;
+  applyMavlinkShellOutput: (events: MavlinkShellOutput[]) => void;
   applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
   applyChannelSamples: (events: ChannelSample[]) => void;
   applyLogs: (events: SessionLogEntry[]) => void;
@@ -135,7 +141,6 @@ export interface SessionState {
   clearDecodedGroups: (sessionId: string, peerId?: string | null) => void;
   clearMavlinkParams: (sessionId: string, peerId?: string | null) => void;
   clearChannelSamples: (sessionId: string, peerId?: string | null) => void;
-  setChannelSampleLimit: (sessionId: string, maxSamples: number) => void;
   setRawFrameLimit: (sessionId: string, maxFrames: number) => void;
   clearLogs: (sessionId: string, peerId?: string | null) => void;
   updatePlotUi: (

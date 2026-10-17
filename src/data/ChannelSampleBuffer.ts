@@ -2,24 +2,83 @@ import type { ChannelSample } from '../models/session';
 
 const CHUNK_SIZE = 1024;
 
-/** Immutable sample history. Appends share completed chunks with older snapshots. */
+type SampleIdentity = Pick<ChannelSample, 'sessionId' | 'channelKey' | 'peerId' | 'peerAddr'>;
+
+interface SampleChunk {
+  // Interleaved timestamp/value pairs retain JavaScript's double precision.
+  numbers: Float64Array;
+  identities: readonly SampleIdentity[];
+  identityIndices: Uint16Array | null;
+  estimatedBytes: number;
+}
+
+function sameIdentity(left: SampleIdentity, right: SampleIdentity): boolean {
+  return left.sessionId === right.sessionId && left.channelKey === right.channelKey
+    && left.peerId === right.peerId && left.peerAddr === right.peerAddr;
+}
+
+function sampleIdentity(sample: ChannelSample): SampleIdentity {
+  return {
+    sessionId: sample.sessionId, channelKey: sample.channelKey,
+    ...(sample.peerId === undefined ? {} : { peerId: sample.peerId }),
+    ...(sample.peerAddr === undefined ? {} : { peerAddr: sample.peerAddr }),
+  };
+}
+
+function makeChunk(samples: readonly ChannelSample[], prefix?: SampleChunk): SampleChunk {
+  const prefixLength = prefix ? prefix.numbers.length / 2 : 0;
+  const length = prefixLength + samples.length;
+  const numbers = new Float64Array(length * 2);
+  if (prefix) numbers.set(prefix.numbers);
+  const identities = prefix ? [...prefix.identities] : [sampleIdentity(samples[0])];
+  let identityIndices = prefix?.identityIndices ? new Uint16Array(length) : null;
+  if (prefix?.identityIndices) identityIndices!.set(prefix.identityIndices);
+  let identityIndex = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const sample = samples[i];
+    const index = prefixLength + i;
+    numbers[index * 2] = sample.timestampMs;
+    numbers[index * 2 + 1] = sample.value;
+    if (!sameIdentity(identities[identityIndex], sample)) {
+      identityIndex = identities.findIndex(identity => sameIdentity(identity, sample));
+      if (identityIndex < 0) {
+        identityIndex = identities.length;
+        identities.push(sampleIdentity(sample));
+      }
+      identityIndices ??= new Uint16Array(length);
+    }
+    if (identityIndices) identityIndices[index] = identityIndex;
+  }
+  const identityBytes = identities.reduce((total, identity) => total + 128 + 2 * (
+    identity.sessionId.length + identity.channelKey.length + (identity.peerId?.length ?? 0) + (identity.peerAddr?.length ?? 0)
+  ), 0);
+  return {
+    numbers, identities, identityIndices,
+    estimatedBytes: 256 + numbers.byteLength + identityBytes + (identityIndices ? 96 + identityIndices.byteLength : 0),
+  };
+}
+
+function readSample(chunk: SampleChunk, index: number): ChannelSample {
+  return {
+    ...chunk.identities[chunk.identityIndices?.[index] ?? 0],
+    timestampMs: chunk.numbers[index * 2], value: chunk.numbers[index * 2 + 1],
+  };
+}
+
+/** Immutable numeric history. Completed chunks are shared; sample objects are materialized only when read. */
 export class ChannelSampleBuffer implements Iterable<ChannelSample> {
-  private readonly chunks: readonly (readonly ChannelSample[])[];
+  private readonly chunks: readonly SampleChunk[];
   private readonly offset: number;
   readonly length: number;
   readonly timeOrdered: boolean;
+  readonly estimatedBytes: number;
 
   get bytesPerSample(): number {
-    const first = this.at(0);
-    return first ? 192 + 2 * (first.sessionId.length + first.channelKey.length
-      + (first.peerId?.length ?? 0) + (first.peerAddr?.length ?? 0)) : 192;
-  }
-  get estimatedBytes(): number {
-    return this.length ? (this.length + this.offset) * this.bytesPerSample + this.chunks.length * 32 : 0;
+    return this.length ? this.estimatedBytes / (this.length + this.offset) : 16;
   }
 
   private constructor(
-    chunks: readonly (readonly ChannelSample[])[],
+    chunks: readonly SampleChunk[],
     offset: number,
     length: number,
     timeOrdered = true,
@@ -28,37 +87,36 @@ export class ChannelSampleBuffer implements Iterable<ChannelSample> {
     this.offset = offset;
     this.length = length;
     this.timeOrdered = timeOrdered;
+    // Include the complete backing chunk, even when its oldest entries are outside the retained range.
+    this.estimatedBytes = length ? 128 + chunks.length * 8 + chunks.reduce((sum, chunk) => sum + chunk.estimatedBytes, 0) : 0;
   }
 
   static readonly empty = new ChannelSampleBuffer([], 0, 0);
 
   static from(samples: readonly ChannelSample[]): ChannelSampleBuffer {
-    const chunks: ChannelSample[][] = [];
+    const chunks: SampleChunk[] = [];
     for (let index = 0; index < samples.length; index += CHUNK_SIZE) {
-      chunks.push(samples.slice(index, index + CHUNK_SIZE));
+      chunks.push(makeChunk(samples.slice(index, index + CHUNK_SIZE)));
     }
     return new ChannelSampleBuffer(chunks, 0, samples.length, timestampsOrdered(samples));
   }
 
-  append(samples: readonly ChannelSample[], limit: number): ChannelSampleBuffer {
-    const capacity = Math.max(0, Math.trunc(limit));
-    if (capacity === 0) return ChannelSampleBuffer.empty;
-    if (samples.length >= capacity) return ChannelSampleBuffer.from(samples.slice(-capacity));
-    if (samples.length === 0) return this.retainLast(capacity);
+  append(samples: readonly ChannelSample[]): ChannelSampleBuffer {
+    if (samples.length === 0) return this;
 
     const chunks = [...this.chunks];
     const last = chunks[chunks.length - 1];
     let consumed = 0;
-    if (last && last.length < CHUNK_SIZE) {
-      consumed = Math.min(CHUNK_SIZE - last.length, samples.length);
-      chunks[chunks.length - 1] = [...last, ...samples.slice(0, consumed)];
+    if (last && last.numbers.length / 2 < CHUNK_SIZE) {
+      consumed = Math.min(CHUNK_SIZE - last.numbers.length / 2, samples.length);
+      chunks[chunks.length - 1] = makeChunk(samples.slice(0, consumed), last);
     }
     for (let index = consumed; index < samples.length; index += CHUNK_SIZE) {
-      chunks.push(samples.slice(index, index + CHUNK_SIZE));
+      chunks.push(makeChunk(samples.slice(index, index + CHUNK_SIZE)));
     }
     const timeOrdered = this.timeOrdered && timestampsOrdered(samples)
       && (this.length === 0 || this.at(-1)!.timestampMs <= samples[0].timestampMs);
-    return new ChannelSampleBuffer(chunks, this.offset, this.length + samples.length, timeOrdered).retainLast(capacity);
+    return new ChannelSampleBuffer(chunks, this.offset, this.length + samples.length, timeOrdered);
   }
 
   retainLast(limit: number): ChannelSampleBuffer {
@@ -71,16 +129,16 @@ export class ChannelSampleBuffer implements Iterable<ChannelSample> {
 
   at(index: number): ChannelSample | undefined {
     const relative = index < 0 ? this.length + index : index;
-    if (relative < 0 || relative >= this.length) return undefined;
+    if (!Number.isInteger(relative) || relative < 0 || relative >= this.length) return undefined;
     const absolute = this.offset + relative;
-    return this.chunks[Math.floor(absolute / CHUNK_SIZE)]?.[absolute % CHUNK_SIZE];
+    return readSample(this.chunks[Math.floor(absolute / CHUNK_SIZE)], absolute % CHUNK_SIZE);
   }
 
   *[Symbol.iterator](): Iterator<ChannelSample> {
     for (let index = 0; index < this.chunks.length; index += 1) {
       const chunk = this.chunks[index];
-      for (let item = index === 0 ? this.offset : 0; item < chunk.length; item += 1) {
-        yield chunk[item];
+      for (let item = index === 0 ? this.offset : 0; item < chunk.numbers.length / 2; item += 1) {
+        yield readSample(chunk, item);
       }
     }
   }

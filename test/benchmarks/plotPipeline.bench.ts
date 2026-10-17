@@ -24,8 +24,8 @@ function previousFullAlignment() {
 describe('1,000,000 retained samples across four channels', () => {
   const options = { time: 1000, iterations: 3, warmupTime: 100, warmupIterations: 1 };
   bench('previous full timestamp sort and maps', () => { previousFullAlignment(); }, options);
-  bench('current full time merge', () => { buildAlignedData(samples, keys, '', 5_000_000, 0, 'source-relative'); }, options);
+  bench('current full time merge', () => { buildAlignedData(samples, keys, '', 0, 'source-relative'); }, options);
   bench('current five-second live window', () => {
-    buildAlignedData(samples, keys, '', 5_000_000, 0, 'source-relative', { min: 995, max: 1000 });
+    buildAlignedData(samples, keys, '', 0, 'source-relative', { min: 995, max: 1000 });
   }, options);
 });

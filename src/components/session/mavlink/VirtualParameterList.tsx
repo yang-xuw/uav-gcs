@@ -25,12 +25,12 @@ export default function VirtualParameterList({ groups, metadata, editingKey, res
     const byKey = new Map<string, number>();
     for (const group of groups) {
       rows.push({ kind: 'group', key: `group:${group.group}`, group: group.group, count: group.params.length });
-      heights.append(24);
+      heights.append(28);
       for (const param of group.params) {
         const key = mavlinkParamKey(param);
         byKey.set(key, rows.length);
         rows.push({ kind: 'parameter', key, group: group.group, param });
-        heights.append(metadata[param.name]?.summary ? 44 : 34);
+        heights.append(metadata[param.name]?.summary ? 52 : 40);
       }
     }
     return { rows, heights, byKey };
@@ -61,7 +61,7 @@ export default function VirtualParameterList({ groups, metadata, editingKey, res
   return <div ref={host} onScroll={event => { const top = event.currentTarget.scrollTop; setViewport(current => ({ ...current, top })); }}
     className="plot-scrollbar min-h-0 flex-1 overflow-auto rounded border border-slate-700 bg-slate-900"
     data-testid="parameter-scroll">
-    <div className="sticky top-0 z-10 grid grid-cols-[minmax(11rem,1.3fr)_8.5rem_4rem_7rem_4.5rem_5rem_4.5rem] gap-2 border-b border-slate-700 bg-slate-900 px-2 py-1 text-[9px] uppercase text-slate-600">
+    <div className="sticky top-0 z-10 grid grid-cols-[minmax(11rem,1.3fr)_8.5rem_4rem_7rem_4.5rem_5rem_4.5rem] gap-2 border-b border-slate-700 bg-slate-900 px-2 py-1 text-2xs uppercase text-slate-600">
       <span>Name</span><span>Value</span><span>Unit</span><span>Type</span><span>Index</span><span>Updated</span><span className="text-right">Edit</span>
     </div>
     <div className="relative" style={{ height: heights.total }}>
@@ -69,7 +69,7 @@ export default function VirtualParameterList({ groups, metadata, editingKey, res
         const row = rows[index];
         return <div key={row.key} className="absolute left-0 right-0" style={{ top: heights.offset(index), height: heights.offset(index + 1) - heights.offset(index) }}>
           {row.kind === 'group'
-            ? <div className="h-full border-b border-slate-800 bg-slate-950/70 px-2 py-1 text-[9px] uppercase tracking-wide text-slate-500">
+            ? <div className="h-full border-b border-slate-800 bg-slate-950/70 px-2 py-1 text-2xs uppercase tracking-wide text-slate-500">
               {row.group}<span className="ml-2 font-mono text-slate-600">{row.count}</span>
             </div>
             : renderParameter(row.param, row.group)}

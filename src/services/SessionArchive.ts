@@ -17,6 +17,7 @@ import {
 } from './archiveFormat';
 import { readArchive } from './archiveReader';
 import { archiveChunks } from './archiveStream';
+import { refreshMemoryBudget } from './memoryBudget';
 import {
   abortSessionArchiveWrite,
   appendSessionArchiveWrite,
@@ -107,7 +108,7 @@ async function rewriteChannelSamples(
       const chunk = samples.slice(index, index + 4096);
       // Parsed archive objects have no external observers yet; reuse them.
       for (const sample of chunk) sample.sessionId = sessionId;
-      buffer = buffer.append(chunk, samples.length);
+      buffer = buffer.append(chunk);
       if (performance.now() - workStarted >= 8) {
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         workStarted = performance.now();
@@ -159,8 +160,6 @@ export function captureSessionArchive(sessionId: string): SessionArchiveSnapshot
     },
     limits: {
       rawFrames: sessionBufferLimits(state.sessionsById[sessionId]).rawFrames,
-      numericSamplesPerChannel:
-        sessionBufferLimits(state.sessionsById[sessionId]).numericSamplesPerChannel,
     },
     data: {
       rawFrames: state.rawFramesBySession[sessionId] ?? [],
@@ -236,6 +235,7 @@ export function openSessionArchivePath(path: string): Promise<OpenSessionArchive
 }
 
 async function restoreArchive(path: string): Promise<OpenSessionArchiveResult> {
+  await refreshMemoryBudget(true);
   const loaded = await loadSessionArchive(path);
   const archive = await readArchive(loaded.archiveJson);
   const sessionId = crypto.randomUUID();
@@ -270,6 +270,7 @@ async function restoreArchive(path: string): Promise<OpenSessionArchiveResult> {
   );
   const plotUi = pausePlotUiCharts(archive.data.plotUi ?? EMPTY_PLOT_PANEL_UI_STATE);
 
+  await refreshMemoryBudget();
   const state = useSessionStore.getState();
   const candidate = enforceCacheBudget(state, {
     ...state,

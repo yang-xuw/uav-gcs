@@ -346,6 +346,27 @@ export const sessionEvents = [
   {
     "sessionId": "s",
     "generation": 2,
+    "name": "session-mavlink-shell-output",
+    "payload": [
+      {
+        "sessionId": "s",
+        "peerId": "p",
+        "shellId": "shell-1",
+        "sequence": 1,
+        "data": [
+          110,
+          115,
+          104,
+          62,
+          32
+        ]
+      }
+    ],
+    "deliveryId": 22
+  },
+  {
+    "sessionId": "s",
+    "generation": 2,
     "name": "session-peers",
     "payload": {
       "sessionId": "s",
@@ -363,7 +384,7 @@ export const sessionEvents = [
         }
       ]
     },
-    "deliveryId": 22
+    "deliveryId": 23
   },
   {
     "sessionId": "s",
@@ -385,7 +406,7 @@ export const sessionEvents = [
         }
       ]
     },
-    "deliveryId": 23
+    "deliveryId": 24
   },
   {
     "sessionId": "s",
@@ -410,7 +431,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 24
+    "deliveryId": 25
   },
   {
     "sessionId": "s",
@@ -435,7 +456,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 25
+    "deliveryId": 26
   },
   {
     "sessionId": "s",
@@ -460,7 +481,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 26
+    "deliveryId": 27
   },
   {
     "sessionId": "s",
@@ -485,7 +506,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 27
+    "deliveryId": 28
   },
   {
     "sessionId": "s",
@@ -510,7 +531,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 28
+    "deliveryId": 29
   },
   {
     "sessionId": "s",
@@ -535,7 +556,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 29
+    "deliveryId": 30
   },
   {
     "sessionId": "s",
@@ -560,7 +581,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 30
+    "deliveryId": 31
   },
   {
     "sessionId": "s",
@@ -585,7 +606,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 31
+    "deliveryId": 32
   },
   {
     "sessionId": "s",
@@ -613,7 +634,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 32
+    "deliveryId": 33
   },
   {
     "sessionId": "s",
@@ -641,7 +662,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 33
+    "deliveryId": 34
   },
   {
     "sessionId": "s",
@@ -669,7 +690,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 34
+    "deliveryId": 35
   },
   {
     "sessionId": "s",
@@ -697,7 +718,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 35
+    "deliveryId": 36
   },
   {
     "sessionId": "s",
@@ -725,7 +746,7 @@ export const sessionEvents = [
         "message": "message"
       }
     ],
-    "deliveryId": 36
+    "deliveryId": 37
   }
 ] satisfies SessionEvent[];
 export const sessionConfigs = [

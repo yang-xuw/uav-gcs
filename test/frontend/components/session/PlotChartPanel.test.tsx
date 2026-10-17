@@ -35,6 +35,8 @@ vi.mock('uplot', () => {
     mode: number;
     data: unknown;
     series: Array<Record<string, unknown>>;
+    axes: Array<{ values: (plot: unknown, ticks: number[]) => string[]; }>;
+    hooks: { setSelect: Array<(plot: MockUPlot) => void>; };
     cursorPointsShow: unknown;
     scales = {
       x: { min: null as number | null, max: null as number | null },
@@ -54,6 +56,8 @@ vi.mock('uplot', () => {
         height: number;
         mode?: number;
         series: Array<Record<string, unknown>>;
+        axes: Array<{ values: (plot: unknown, ticks: number[]) => string[]; }>;
+        hooks: { setSelect: Array<(plot: MockUPlot) => void>; };
         cursor?: { points?: { show?: unknown; }; };
       },
       data: unknown,
@@ -63,6 +67,8 @@ vi.mock('uplot', () => {
       this.height = options.height;
       this.mode = options.mode ?? 1;
       this.series = options.series.map((series) => ({ ...series, show: true }));
+      this.axes = options.axes;
+      this.hooks = options.hooks;
       this.cursorPointsShow = options.cursor?.points?.show;
       this.data = data;
       target.appendChild(this.over);
@@ -131,6 +137,10 @@ vi.mock('uplot', () => {
 
 interface PlotMockInstance {
   data: number[][];
+  over: HTMLDivElement;
+  axes: Array<{ values: (plot: unknown, ticks: number[]) => string[]; }>;
+  hooks: { setSelect: Array<(plot: PlotMockInstance) => void>; };
+  select: { left: number; top: number; width: number; height: number; };
   scales: {
     x: { min: number | null; max: number | null; };
     y: { min: number | null; max: number | null; };
@@ -205,13 +215,11 @@ function Harness({
       config={config}
       messageOptions={messageOptions}
       sampleMap={{}}
-      maxDataPoints={5_000}
       sessionStartedAtMs={0}
       timelineMode="source-relative"
       indexedSource
       onConfigChange={setConfig}
       onRemove={vi.fn()}
-      onMaxDataPointsChange={vi.fn()}
       clearEpoch={0}
     />
   );
@@ -279,15 +287,49 @@ describe('PlotChartPanel legend interactions', () => {
     expect(plotMocks.instances).toHaveLength(1);
     expect(instance.destroy).not.toHaveBeenCalled();
   });
+
+  it('keeps field selection and selected series visible while advanced controls are collapsed', async () => {
+    render(<Harness />);
+    await waitFor(() => expect(bridgeMocks.querySessionPlotData).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'accel.x', pressed: true })).toBeTruthy();
+    expect(screen.getAllByTitle('Hide series')).toHaveLength(2);
+    expect(screen.queryByRole('combobox', { name: 'X axis' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove chart' })).toBeNull();
+    expect(screen.getByRole('group', { name: 'Mouse drag mode' }).closest('[role="dialog"]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom' }));
+    expect(screen.getByRole('button', { name: 'Zoom', pressed: true })).toBeTruthy();
+
+    const settings = screen.getByRole('button', { name: 'Chart settings' });
+    fireEvent.click(settings);
+    expect(screen.getByRole('dialog', { name: 'Chart settings' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'X axis' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'accel.x', pressed: true })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(settings);
+    expect(screen.getAllByTitle('Hide series')).toHaveLength(2);
+  });
+
+  it('uses the selected decimal precision on both time and value axes', async () => {
+    render(<Harness />);
+    await waitFor(() => expect(bridgeMocks.querySessionPlotData).toHaveBeenCalled());
+    const plot = plotMocks.instances[0] as PlotMockInstance;
+    fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Decimals' }), { target: { value: '1' } });
+    expect(plot.axes[0].values(plot, [1.234])).toEqual(['1.2s']);
+    expect(plot.axes[1].values(plot, [1.234])).toEqual(['1.2']);
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Decimals' }), { target: { value: '0' } });
+    expect(plot.axes[0].values(plot, [1.234])).toEqual(['1s']);
+  });
 });
 
-function MemoryChart({ sampleMap, paused = false, source = false, clearEpoch = 0 }: {
-  sampleMap: ChannelSampleMap; paused?: boolean; source?: boolean; clearEpoch?: number;
+function MemoryChart({ sampleMap, paused = false, source = false, clearEpoch = 0, dragMode = 'pan', xAxisChannelKey = '' }: {
+  sampleMap: ChannelSampleMap; paused?: boolean; source?: boolean; clearEpoch?: number; dragMode?: 'pan' | 'zoom'; xAxisChannelKey?: string;
 }) {
-  return <PlotChartPanel sessionId="memory" config={{ ...initialConfig, paused }} messageOptions={messageOptions}
-    sampleMap={sampleMap} maxDataPoints={5000000} sessionStartedAtMs={0}
+  return <PlotChartPanel sessionId="memory" config={{ ...initialConfig, paused, dragMode, xAxisChannelKey }} messageOptions={messageOptions}
+    sampleMap={sampleMap} sessionStartedAtMs={0}
     timelineMode={source ? 'source-relative' : 'runtime-relative'} indexedSource={false}
-    onConfigChange={vi.fn()} onRemove={vi.fn()} onMaxDataPointsChange={vi.fn()} clearEpoch={clearEpoch} />;
+    onConfigChange={vi.fn()} onRemove={vi.fn()} clearEpoch={clearEpoch} />;
 }
 const memorySamples = (count: number) => Object.fromEntries(fields.map((field, series) => [field.channelKey,
 ChannelSampleBuffer.from(Array.from({ length: count }, (_, i) => ({
@@ -329,6 +371,67 @@ describe('PlotChartPanel lifetime and data windows', () => {
     expect(plot.scales.x).toEqual({ min: 0, max: 109 });
   });
 
+  it('zooms back to the beginning of retained data while live plotting has no new samples', () => {
+    render(<MemoryChart sampleMap={memorySamples(100)} />);
+    const plot = plotMocks.instances[0] as PlotMockInstance;
+    plot.over.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 100,
+      bottom: 100,
+      width: 100,
+      height: 100,
+      toJSON: () => ({}),
+    });
+    const wrapper = plot.over.parentElement!.parentElement!;
+    fireEvent.wheel(wrapper, { deltaY: -100, clientX: 50, clientY: 50 });
+    expect(plot.scales.x.max! - plot.scales.x.min!).toBeLessThan(5);
+    for (let i = 0; i < 30; i++) fireEvent.wheel(wrapper, { deltaY: 100, clientX: 50, clientY: 50 });
+    expect(plot.scales.x.min).toBe(0);
+    expect(plot.data[0]).toHaveLength(100);
+    expect(plot.data[0][0]).toBe(0);
+  });
+
+  it('resets a running plot to all retained data and keeps that span when following new samples', () => {
+    const { rerender } = render(<MemoryChart sampleMap={memorySamples(100)} />);
+    const plot = plotMocks.instances[0] as PlotMockInstance;
+    fireEvent.click(screen.getByTitle('Reset view'));
+    expect(plot.scales.x).toEqual({ min: 0, max: 99 });
+    expect(plot.data[0]).toHaveLength(100);
+    rerender(<MemoryChart sampleMap={memorySamples(110)} />);
+    flushFrames();
+    expect(plot.scales.x).toEqual({ min: 10, max: 109 });
+  });
+
+  it('anchors live box zoom to retained history, allows paused inspection, and resumes at the newest samples', async () => {
+    const before = memorySamples(100);
+    const { rerender } = render(<MemoryChart sampleMap={before} dragMode="zoom" />);
+    const plot = plotMocks.instances[0] as PlotMockInstance;
+    const select = async (left: number, width: number) => act(async () => {
+      plot.select = { left, width, top: 0, height: 0 };
+      plot.hooks.setSelect.forEach(hook => hook(plot));
+    });
+    await select(0, 20);
+    expect(plot.scales.x).toEqual({ min: 79, max: 99 });
+
+    rerender(<MemoryChart sampleMap={before} paused dragMode="zoom" />);
+    const frozen = plot.data;
+    const after = memorySamples(120);
+    rerender(<MemoryChart sampleMap={after} paused dragMode="zoom" />);
+    expect(plot.data).toBe(frozen);
+    await select(5, 10);
+    expect(plot.scales.x).toEqual({ min: 5, max: 15 });
+    expect(plot.data[0][0]).toBe(4);
+    expect(plot.data[0].at(-1)).toBe(16);
+
+    rerender(<MemoryChart sampleMap={after} dragMode="zoom" />);
+    flushFrames();
+    expect(plot.scales.x).toEqual({ min: 109, max: 119 });
+    expect(plot.data[0].at(-1)).toBe(119);
+  });
+
   it('shows all retained file samples as parsing completes even when the chart starts paused', () => {
     const { rerender } = render(<MemoryChart sampleMap={memorySamples(10)} paused source />);
     const plot = plotMocks.instances[0] as PlotMockInstance;
@@ -336,6 +439,21 @@ describe('PlotChartPanel lifetime and data windows', () => {
     flushFrames();
     expect(plot.data[0]).toHaveLength(1000);
     expect(plot.scales.x).toEqual({ min: 0, max: 999 });
+  });
+
+  it('keeps a reset custom X plot fitted to its full non-monotonic source as new samples arrive', () => {
+    const samples = (xs: number[]) => Object.fromEntries(fields.map((field, series) => [field.channelKey,
+    ChannelSampleBuffer.from(xs.map((x, index) => ({
+      sessionId: 'memory', channelKey: field.channelKey, timestampMs: index * 1000, value: series === 0 ? x : index,
+    }))),
+    ]));
+    const { rerender } = render(<MemoryChart sampleMap={samples([4, 1, 9, 3])} xAxisChannelKey={fields[0].channelKey} />);
+    const plot = plotMocks.instances[0] as PlotMockInstance;
+    fireEvent.click(screen.getByTitle('Reset view'));
+    expect(plot.scales.x).toEqual({ min: 1, max: 9 });
+    rerender(<MemoryChart sampleMap={samples([4, 1, 9, 3, 12])} xAxisChannelKey={fields[0].channelKey} />);
+    flushFrames();
+    expect(plot.scales.x).toEqual({ min: 1, max: 12 });
   });
 
   it('retains the paused snapshot through theme changes and cancels pending frames at teardown', () => {

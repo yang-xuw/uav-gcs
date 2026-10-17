@@ -43,7 +43,7 @@ export default function DecodedMessageDetail({ group, displayedRateHz }: Props) 
       {/* Summary */}
       <div className="mb-4">
         <h3 className="text-sm font-semibold text-slate-200">{group.messageName}</h3>
-        <p className="text-[10px] text-slate-500 mt-0.5">{group.messageKey}</p>
+        <p className="text-xs text-slate-500 mt-0.5">{group.messageKey}</p>
       </div>
 
       {/* Stats */}
@@ -55,14 +55,14 @@ export default function DecodedMessageDetail({ group, displayedRateHz }: Props) 
 
       {/* Fields */}
       <div className="mb-4">
-        <h4 className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-2">
+        <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
           Fields
         </h4>
         <div className="space-y-1">
           {fields.map((f) => (
             <div
               key={f.key}
-              className="flex items-start gap-2 text-[11px] font-mono leading-relaxed"
+              className="flex items-start gap-2 text-xs font-mono leading-relaxed"
             >
               <span className="text-slate-500 shrink-0 min-w-[100px]">{f.key}</span>
               <span className="text-slate-300 break-all">
@@ -76,7 +76,7 @@ export default function DecodedMessageDetail({ group, displayedRateHz }: Props) 
                 {f.kind === 'boolean' && (f.value ? 'true' : 'false')}
                 {f.kind === 'array' && JSON.stringify(f.value)}
               </span>
-              <span className="text-[10px] text-slate-600 shrink-0 uppercase">
+              <span className="text-xs text-slate-600 shrink-0 uppercase">
                 {f.kind}
               </span>
             </div>
@@ -87,14 +87,14 @@ export default function DecodedMessageDetail({ group, displayedRateHz }: Props) 
       {/* Metadata */}
       {meta && Object.keys(meta).length > 0 && (
         <div>
-          <h4 className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-2">
+          <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
             Metadata
           </h4>
           <div className="space-y-1">
             {Object.entries(meta).map(([key, value]) => (
               <div
                 key={key}
-                className="flex items-start gap-2 text-[11px] font-mono leading-relaxed"
+                className="flex items-start gap-2 text-xs font-mono leading-relaxed"
               >
                 <span className="text-slate-500 shrink-0 min-w-[120px]">{key}</span>
                 <span className="text-slate-400">{value === null ? 'null' : String(value)}</span>
@@ -110,7 +110,7 @@ export default function DecodedMessageDetail({ group, displayedRateHz }: Props) 
 function Stat({ label, value }: { label: string; value: string; }) {
   return (
     <div className="bg-slate-800 rounded px-2 py-1.5">
-      <div className="text-[10px] text-slate-500">{label}</div>
+      <div className="text-xs text-slate-500">{label}</div>
       <div className="text-xs text-slate-200 font-mono tabular-nums">{value}</div>
     </div>
   );

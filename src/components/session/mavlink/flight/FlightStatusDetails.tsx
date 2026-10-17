@@ -42,7 +42,7 @@ function detailContent(
   detail: FlightDetailId,
   flight: MavlinkFlightState,
   isLive: boolean,
-): { title: string; description: string; values: DetailValue[] } {
+): { title: string; description: string; values: DetailValue[]; } {
   switch (detail) {
     case 'battery':
       return {
@@ -139,7 +139,7 @@ export default function FlightStatusDetails({ detail, flight, isLive, onClose }:
       <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-4 py-3">
         <div className="min-w-0">
           <h3 className="text-[14px] font-semibold text-slate-100">{content.title}</h3>
-          <p className="mt-1 text-[11px] text-slate-500">{content.description}</p>
+          <p className="mt-1 text-xs text-slate-500">{content.description}</p>
         </div>
         <button
           type="button"
@@ -154,7 +154,7 @@ export default function FlightStatusDetails({ detail, flight, isLive, onClose }:
       <div className="grid grid-cols-4 divide-x divide-slate-800 max-[640px]:grid-cols-2 max-[640px]:divide-y">
         {content.values.map((item) => (
           <div key={item.label} className="min-w-0 px-4 py-3.5">
-            <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">
+            <div className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-500">
               {item.label}
             </div>
             <div className="mt-1.5 truncate font-mono text-[14px] font-medium tabular-nums text-slate-200" title={item.value}>

@@ -7,7 +7,7 @@ import {
   MIN_X_SPAN_S,
   MIN_Y_SPAN,
 } from './constants';
-import { computeYRange, getPrimaryXs } from './data';
+import { computeYRange } from './data';
 import { fieldKeys, isFaceted, type PlotRuntime } from './runtime';
 import { cloneRange, computeFollowWindow, computeFullWindow } from './view';
 
@@ -19,9 +19,11 @@ export class PlotViewport {
   followSpan: number | null = null;
   private runtime: PlotRuntime;
   private beforeXChange: (range: PlotAxisRange) => void;
+  private sourceXs: () => number[];
 
-  constructor(runtime: PlotRuntime, beforeXChange: (range: PlotAxisRange) => void) {
+  constructor(runtime: PlotRuntime, sourceXs: () => number[], beforeXChange: (range: PlotAxisRange) => void) {
     this.runtime = runtime;
+    this.sourceXs = sourceXs;
     this.beforeXChange = beforeXChange;
     const initial = runtime.input.config.viewState ?? EMPTY_PLOT_VIEW_STATE;
     this.x = cloneRange(initial.x);
@@ -87,10 +89,7 @@ export class PlotViewport {
         const minSpan = config.xAxisChannelKey ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
         if (Math.abs(b - a) >= minSpan) {
           x = { min: Math.min(a, b), max: Math.max(a, b) };
-          if (!config.paused) {
-            const xs = this.runtime.data ? getPrimaryXs(this.runtime.data, isFaceted(this.runtime.input)) : [];
-            x = computeFollowWindow(xs, x.max - x.min, minSpan);
-          }
+          if (!config.paused) x = this.followLiveWindow(x.max - x.min);
           this.trackInteraction(x);
         }
       }
@@ -106,9 +105,11 @@ export class PlotViewport {
     plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
   };
 
-  followWindow(xs: number[]): PlotAxisRange {
+  followLiveWindow = (span: number): PlotAxisRange => this.followWindow(this.sourceXs(), span);
+
+  followWindow(xs: number[], requestedSpan?: number): PlotAxisRange {
     const customX = Boolean(this.runtime.input.config.xAxisChannelKey);
-    const span = customX ? this.followSpan ?? LIVE_WINDOW_S : this.x ? this.x.max - this.x.min : LIVE_WINDOW_S;
+    const span = requestedSpan ?? (customX ? this.followSpan ?? LIVE_WINDOW_S : this.x ? this.x.max - this.x.min : LIVE_WINDOW_S);
     return computeFollowWindow(xs, span, customX ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S);
   }
 

@@ -250,7 +250,6 @@ export function buildAlignedData(
   sampleMap: ChannelSampleMap,
   selectedKeys: string[],
   xAxisChannelKey: string,
-  maxDataPoints: number,
   startedAtMs: number,
   mode: TimelineMode,
   range?: PlotAxisRange,
@@ -261,20 +260,20 @@ export function buildAlignedData(
   const timeRange = range && !xAxisChannelKey
     ? { min: range.min * 1000 + offset, max: range.max * 1000 + offset }
     : undefined;
-  const recentSamples = (channelKey: string) => sampleWindow(sampleMap[channelKey] ?? [], maxDataPoints, timeRange);
+  const visibleSamples = (channelKey: string) => sampleWindow(sampleMap[channelKey] ?? [], timeRange);
 
   if (xAxisChannelKey) {
-    const xSamples = recentSamples(xAxisChannelKey);
+    const xSamples = visibleSamples(xAxisChannelKey);
     if (xSamples.length === 0) return null;
 
     const series = selectedKeys.map((key) =>
-      buildFacetedSeries(xSamples, recentSamples(key)),
+      buildFacetedSeries(xSamples, visibleSamples(key)),
     );
     if (!series.some(([xs]) => xs.length > 0)) return null;
 
     return [null, ...series] as unknown as uPlot.AlignedData;
   }
 
-  const aligned = alignTimeSeries(selectedKeys.map(recentSamples), offset);
+  const aligned = alignTimeSeries(selectedKeys.map(visibleSamples), offset);
   return aligned[0].length ? aligned as uPlot.AlignedData : null;
 }

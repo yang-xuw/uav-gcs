@@ -49,8 +49,8 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
         stroke: plotTheme.axis,
         grid: { stroke: plotTheme.grid, width: 1 },
         ticks: { stroke: plotTheme.axis, width: 1, size: 3 },
-        font: '10px monospace',
-        size: 28,
+        font: '12px monospace',
+        size: 32,
         gap: 4,
         space: 72,
         incrs: () =>
@@ -61,9 +61,7 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
           ticks.map((value) =>
             formatAxisTick(
               value,
-              runtime.input.config.xAxisChannelKey
-                ? runtime.input.config.decimalPlaces
-                : Math.max(3, runtime.input.config.decimalPlaces),
+              runtime.input.config.decimalPlaces,
               runtime.input.config.xAxisChannelKey ? '' : 's',
             ),
           ),
@@ -72,14 +70,14 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
         stroke: plotTheme.axis,
         grid: { stroke: plotTheme.grid, width: 1 },
         ticks: { stroke: plotTheme.axis, width: 1, size: 4 },
-        font: '10px monospace',
+        font: '12px monospace',
         size: (_plot, values) => {
           const labels: unknown[] = Array.isArray(values) ? values : [];
           const longestLabel = labels.reduce<number>((maxLength, value) => {
             const label = typeof value === 'string' ? value : String(value ?? '');
             return Math.max(maxLength, Array.from(label).length);
           }, 0);
-          const nextSize = Math.max(Y_AXIS_SIZE, Math.ceil(longestLabel * 6.1 + 16));
+          const nextSize = Math.max(Y_AXIS_SIZE, Math.ceil(longestLabel * 7.3 + 16));
           runtime.wrapper?.style.setProperty('--plot-y-axis-size', `${nextSize}px`);
           return nextSize;
         },

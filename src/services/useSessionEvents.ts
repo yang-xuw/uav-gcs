@@ -86,7 +86,7 @@ export function useSessionEvents() {
         acknowledgementScheduled = false;
         const pending = acknowledgements;
         acknowledgements = [];
-        void acknowledgeSessionEvents(pending).catch(error => appendAppLog({
+        void acknowledgeSessionEvents(pending, useSessionStore.getState().cacheEstimatedBytes).catch(error => appendAppLog({
           level: 'error', scope: 'session-events', message: `Could not acknowledge telemetry: ${String(error)}`,
         }));
       });
@@ -186,6 +186,7 @@ export function useSessionEvents() {
         case 'session-channel-samples': channelSampleBatcher.push(event.payload, () => acknowledge(event)); break;
         case 'session-logs': logBatcher.push(Array.isArray(event.payload) ? event.payload : [event.payload], () => acknowledge(event)); break;
         case 'session-mavlink-params': mavlinkParamBatcher.push(event.payload, () => acknowledge(event)); break;
+        case 'session-mavlink-shell-output': store.applyMavlinkShellOutput(event.payload); acknowledge(event); break;
         case 'session-mavlink-autopilot-versions': store.applyMavlinkAutopilotVersions(event.payload); acknowledge(event); break;
         case 'session-peers': store.applySessionPeers(event.payload.sessionId, event.payload.peers); acknowledge(event); break;
         case 'session-remote-log-catalog': store.applyRemoteLogCatalog(event.payload); acknowledge(event); break;

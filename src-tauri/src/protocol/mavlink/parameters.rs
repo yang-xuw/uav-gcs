@@ -85,7 +85,7 @@ impl MavlinkAdapter {
 
         let target = (header.system_id, header.component_id);
         if msg.autopilot == MavAutopilot::MAV_AUTOPILOT_PX4
-            && self.autopilot_version_requested_targets.insert(target)
+            && self.discovered_px4_targets.insert(target)
         {
             return Some(build_autopilot_version_request(target.0, target.1));
         }
@@ -100,7 +100,7 @@ impl MavlinkAdapter {
         output: &mut ProtocolOutput,
     ) {
         let is_known_px4_system = self
-            .autopilot_version_requested_targets
+            .discovered_px4_targets
             .iter()
             .any(|(system_id, _)| *system_id == header.system_id);
         if !is_known_px4_system {

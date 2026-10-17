@@ -21,7 +21,7 @@ flowchart TD
 
 `Transport` 只处理字节和通信端点。串口/TCP Client 是单流来源；TCP Server/UDP 能返回 peer 标识。worker 为每个 peer 保留独立解析器，避免不同设备的半包互相拼接。
 
-`ProtocolAdapter` 解析协议，输出通用消息、数值通道、日志，以及参数/远程日志等业务事件。MAVLink 的参数、目录、下载、删除、文件管理分别放在 `protocol/mavlink/`。协议模块不依赖 React 或 Tauri 事件发送。MAVLink 帧在反序列化前验证 v1/v2 CRC，坏帧不会进入遥测状态。
+`ProtocolAdapter` 解析协议，输出通用消息、数值通道、日志，以及参数/远程日志/Shell 字节等业务事件。MAVLink 的参数、目录、下载、删除、文件管理和 Shell 分别放在 `protocol/mavlink/`。协议模块不依赖 React 或 Tauri 事件发送。MAVLink 帧在反序列化前验证 v1/v2 CRC，坏帧不会进入遥测状态。
 
 HLOG 的 `schema.rs` 解析内嵌格式与记录，`index.rs` 维护 Min/Max 索引，`query.rs` 按视口读取源文件。ULG 的 `schema.rs` 负责嵌套字段解码，`flight.rs` 负责飞行概览派生通道。Bootloader 的 `wire.rs`、`detection.rs`、`flash.rs` 分别负责线协议、发现设备、刷写流程。
 
@@ -83,6 +83,7 @@ Rust 管理器负责定义和 worker 注册；worker 独占 transport、解析�
 | `runtimeSlice` | 会话定义、连接状态、peer、关闭后的清理 |
 | `telemetrySlice` | 原始帧、消息聚合、采样与缓存上限 |
 | `parameterSlice` | MAVLink 参数和写入确认 |
+| `shellSlice` | 按会话保留有界的 MAVLink Shell 字节历史 |
 | `remoteLogSlice` | 目录快照、下载和删除进度 |
 | `workspaceSlice` | 当前面板、动态标签、图表配置 |
 | `mavlinkStats` | 心跳摘要、来源统计和丢包统计 |
@@ -93,9 +94,19 @@ IPC 类型放在 `models/session.ts`，图表配置放在 `models/plot.ts`。Sto
 
 类型仍由 Rust 与 TypeScript 分别声明。`test/rust/session/events.rs` 用真实 Rust 序列化生成契约样本，普通 Rust 测试检查样本是否过期；前端通过 `satisfies` 检查类型，并将样本送入实际事件桥与 Store。这能发现样本覆盖的字段命名、可空性和枚举变化。协议变化时需要扩充样本，不能只更新快照绕过检查。
 
+## 串口终端与 PX4 Shell
+
+`TerminalPanel` 和 `MavlinkShellPanel` 共用 `terminal/TerminalView`。该组件管理 xterm、尺寸适配、输出游标和串行输入队列。输出 ID 按完整字符串比较，不能对 `generation:sequence` 使用 `parseInt`。会话、连接代次或来源变化会创建新终端；断连和卸载使旧输入队列及迟到错误失效。串口打开时显式启用 DTR，支持等待主机就绪的 USB CDC 控制台；此行为与 [Zephyr 的 CDC 控制台用法](https://docs.zephyrproject.org/latest/services/connectivity/usb/device/usb_device.html#console-over-cdc-acm-uart)对应。
+
+PX4 Shell 从实时 MAVLink 会话的 Overview 打开，作为动态页签注册。`services/MavlinkShell.ts` 串行化打开、输入和关闭操作，携带连接代次、peer、飞控地址和独立 Shell ID。后端管理器拒绝旧代次命令，解析器用 Shell ID 拒绝旧输入和过期关闭。多客户端或同一来源存在多架 PX4 时，需要明确选择目标。
+
+Rust `mavlink/shell.rs` 按 [PX4 MAVLink Shell](https://docs.px4.io/main/en/debug/mavlink_shell) 的 SERIAL_CONTROL 协议收发：70 字节分包，打开时请求提示符，保持 GCS 心跳，关闭时释放 Shell；启用 MAVLink 2 扩展字段以传递目标地址。接收时校验设备、回复标志、源地址、目标地址和长度，输出进入独立业务事件，不展开为绘图通道。前端为 NSH 将 Enter 转成 LF，并处理仅带 LF 的输出。
+
+Shell 历史最多保留 4096 个输出块，计入统一缓存预算，内存紧张时可回收。它只服务当前交互，不进入 UGS 快照；连接重新开始和删除会话时一起清理。
+
 ## 采样、绘图与归档
 
-`ChannelSampleBuffer` 使用不可变数据块。追加数据时共享已经完成的历史块；降低上限时丢弃最早的数据块。旧快照不会被新采样修改。默认每通道上限仍为 5,000,000，保留范围内不抽掉 ULG 样本。
+`ChannelSampleBuffer` 使用不可变的 Float64 数据块保存时间戳和值，同一块内共享会话、通道与 peer 信息，读取时才构造采样对象。追加数据时共享已经完成的历史块；实时会话超过内存预算时回收最早的数据块。旧快照不会被新采样修改，数值保留 JavaScript 双精度，保留范围内不抽掉 ULG 样本。缓存估算包含完整数组分配及共享身份信息，部分丢弃但尚未释放的数据块仍计入预算。
 
 绘图模块按职责组织：
 
@@ -108,11 +119,11 @@ IPC 类型放在 `models/session.ts`，图表配置放在 `models/plot.ts`。Sto
 | `sampleWindow` / `data` | 时间窗口查找、跨通道合并、自定义 X 插值 |
 | `cursor` / `PlotTooltip` | 光标数据与浮层渲染 |
 
-有序采样通过二分定位可见窗口，保留左右相邻点以维持边界插值；随后合并有序序列，避免每帧建立全量时间戳集合和映射。偶发乱序数据先排序其不可变快照。暂停时保持上一次显示的采样快照；平移可查看该快照内的其他历史，重置视图重新捕获保留数据。文件解析完成后显示全部保留样本。
+有序采样通过二分定位可见窗口，保留左右相邻点以维持边界插值；随后合并有序序列，避免每帧建立全量时间戳集合和映射。偶发乱序数据先排序其不可变快照。实时缩放根据完整保留数据确定跟随边界；暂停时保持上一次显示的采样快照，平移可查看该快照内的其他历史。重置视图重新捕获并显示全部保留数据，运行中的时间图随后按此跨度跟随新数据，自定义 X 图则恢复自动适配完整范围。文件解析完成后显示全部保留样本。
 
 HLOG 的时间图按视口查询 Rust 索引，放大后读取原始样本；原始文件路径需要保持可读。ULG 分批输出采样，后端不再复制保留全量数值历史。其他来源和自定义 X 图使用前端保留的样本。实时普通时间图仅处理可见窗口；完整文件视图和任意自定义 X 视图仍需处理全部选定数据，成本随样本量增长。
 
-缓存条数配置统一放在 `SessionConfig.limits`，同时受单会话和全局估算内存预算约束。实时历史可回收，文件超限则停止加载，不为预算抽样。具体默认值、确认机制和统计范围见 [缓存与流量限制](resource-limits.md)。I/O 的 `RawTextIndex` 增量维护逻辑行，参数表通过 `VirtualParameterList` 只渲染可见行；两者共用前缀和索引 `RowHeightIndex`。
+缓存条数配置统一放在 `SessionConfig.limits`。Rust 的 `session/memory.rs` 读取系统可用内存并计算增长余量，前端缓存与解析器共用动态预算；`useMemoryBudget` 在应用级持续更新，事件确认同时反馈前端占用。实时历史可回收，新增文件数据超限则停止加载，不为预算抽样，也不因预算读数下降清空已加载日志。具体公式、确认机制和统计范围见 [缓存与流量限制](resource-limits.md)。I/O 的 `RawTextIndex` 增量维护逻辑行，参数表通过 `VirtualParameterList` 只渲染可见行；两者共用前缀和索引 `RowHeightIndex`。
 
 UGS v1 的持久化格式仍使用普通 JSON 数组。保存流程捕获 Store 的不可变引用，逐块生成 JSON，定期让出前端执行时间，不把所有缓存展开为一个大数组。Rust `archive.rs` 接收分块、限制大小、流式检查完整 JSON，成功后以临时文件替换目标；失败保留原文件并清理临时文件。普通保存与自动恢复共用这条路径，单个归档上限为 256 MiB。
 

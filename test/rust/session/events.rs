@@ -203,6 +203,17 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
         }]
     );
     event!(
+        "session-mavlink-shell-output",
+        vec![MavlinkShellOutputEvent {
+            session_id: "s".into(),
+            peer_id: Some("p".into()),
+            peer_addr: None,
+            shell_id: "shell-1".into(),
+            sequence: 1,
+            data: vec![110, 115, 104, 62, 32],
+        }]
+    );
+    event!(
         "session-peers",
         SessionPeerSnapshotEvent {
             session_id: "s".into(),

@@ -4,7 +4,7 @@
 
 - 实时协议：Raw、Terminal、MAVLink、Line CSV。
 - 日志文件：HLG、HLOG、PX4 ULG；UGS 用于保存和恢复会话快照。
-- MAVLink 工具：飞行状态、参数读写、设备日志下载与删除。
+- MAVLink 工具：飞行状态、参数读写、设备日志下载与删除、PX4 NSH Shell。
 - 应用工具：PX4 Bootloader 固件刷写、诊断日志、连接配置恢复。
 
 ## 开发启动
@@ -26,6 +26,12 @@ python3 test/simulators/mock_drone_tcp.py
 ```
 
 按模拟器输出的地址创建对应的 TCP Client 会话。MAVLink 模拟器还需要 Python 的 `pymavlink` 包。
+
+## 设备终端
+
+Zephyr 等设备的 USB 串口控制台使用 **Terminal** 协议。打开串口时会拉起 DTR；终端保留原始字节，支持设备返回的 ANSI 控制序列。
+
+PX4 使用 **MAVLink** 连接，在 **Overview → Shell** 打开 NSH。收到 PX4 心跳后自动请求提示符；多客户端连接需要先选定客户端。离开 Shell 时释放远端终端，回来后重新打开；无响应或报错时可用右上角的重启按钮重试。
 
 ## 从哪里读代码
 

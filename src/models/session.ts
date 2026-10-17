@@ -49,9 +49,6 @@ export interface BufferLimits {
   rawFrames?: number;
   decodedMessages?: number;
   logs?: number;
-  numericSamplesPerChannel?: number;
-  /** Estimated retained telemetry bytes; excludes WebView/Canvas overhead. */
-  memoryBytes?: number;
 }
 
 export interface SessionConnectionConfig {
@@ -94,6 +91,15 @@ export interface RawFrameEvent {
   textPreview: string | null;
   hexPreview: string;
   truncated: boolean;
+}
+
+export interface MavlinkShellOutput {
+  sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
+  shellId: string;
+  sequence: number;
+  data: number[];
 }
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue; };
@@ -177,6 +183,7 @@ export interface SessionLogEntry {
 
 export interface ProtocolCommandRequest {
   sessionId: string;
+  generation?: number;
   peerId?: string;
   commandId: string;
   payload?: Record<string, unknown>;

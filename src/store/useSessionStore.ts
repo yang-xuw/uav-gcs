@@ -5,6 +5,7 @@ import { initialSessionState } from './session/initialState';
 import { createParameterSlice } from './session/parameterSlice';
 import { createRemoteLogSlice } from './session/remoteLogSlice';
 import { createRuntimeSlice } from './session/runtimeSlice';
+import { createShellSlice } from './session/shellSlice';
 import { createTelemetrySlice } from './session/telemetrySlice';
 import type { SessionState } from './session/types';
 import { createWorkspaceSlice } from './session/workspaceSlice';
@@ -22,6 +23,7 @@ export const useSessionStore = create<SessionState>((set, get, api) => {
   return {
     ...initialSessionState,
     ...createRuntimeSlice(...args),
+    ...createShellSlice(...args),
     ...createTelemetrySlice(...args),
     ...createParameterSlice(...args),
     ...createRemoteLogSlice(...args),

@@ -10,6 +10,8 @@ pub struct SerialTransport {
 impl SerialTransport {
     pub fn open(path: &str, baud_rate: u32) -> Result<Self, String> {
         let port = serialport::new(path, baud_rate)
+            // USB CDC consoles (including Zephyr) may wait for host readiness.
+            .dtr_on_open(true)
             .timeout(Duration::from_millis(1))
             .open()
             .map_err(|e| {

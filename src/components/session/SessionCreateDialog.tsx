@@ -394,8 +394,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 type="button"
                 onClick={() => setTransportKind(transport.id)}
                 className={`h-9 rounded-lg border px-3 text-xs font-medium transition-colors ${transportKind === transport.id
-                    ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
-                    : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
+                  ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
+                  : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
                   }`}
               >
                 {transport.label}
@@ -451,7 +451,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                         className="flex w-full items-center gap-3 border-b border-slate-800 bg-slate-800/70 px-3 py-2.5 text-left"
                       >
                         <span className="shrink-0 font-mono text-sm text-slate-200">{serialPort}</span>
-                        <span className="truncate text-[11px] text-amber-400">Saved port not currently detected</span>
+                        <span className="truncate text-xs text-amber-400">Saved port not currently detected</span>
                       </button>
                     )}
                     {serialPorts.length === 0 ? (
@@ -468,7 +468,7 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                           }`}
                       >
                         <span className="shrink-0 font-mono text-sm text-slate-200">{port.name}</span>
-                        <span className="truncate text-[11px] text-slate-500">{describeSerialPort(port)}</span>
+                        <span className="truncate text-xs text-slate-500">{describeSerialPort(port)}</span>
                       </button>
                     ))}
                   </AnchoredPopover>
@@ -578,8 +578,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
                 type="button"
                 onClick={() => setParserId(parser.id)}
                 className={`h-8 rounded-lg border px-3 text-xs font-medium transition-colors ${parserId === parser.id
-                    ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
-                    : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
+                  ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
+                  : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
                   }`}
               >
                 {parser.displayName}

@@ -41,7 +41,6 @@ describe('connection profile persistence', () => {
     useSessionStore.setState(useSessionStore.getInitialState(), true);
     useSessionStore.getState().addSession(serialProfile);
     useSessionStore.getState().setRawFrameLimit(serialProfile.id, 1200);
-    useSessionStore.getState().setChannelSampleLimit(serialProfile.id, 3000);
     const saved = useSessionStore.getState().sessionsById[serialProfile.id];
     saveConnectionProfiles([saved]);
     useSessionStore.setState(useSessionStore.getInitialState(), true);

@@ -1,16 +1,17 @@
 import { lazy } from 'react';
-import type { SessionPanelRenderProps } from './sessionPanelRegistry';
 import {
   loadDecodedMessagesPanel,
   loadIoPanel,
   loadMavlinkFlightPanel,
   loadMavlinkLogBrowserPanel,
   loadMavlinkParameterPanel,
+  loadMavlinkShellPanel,
   loadPlotPanel,
   loadProtocolPanelHost,
   loadSessionLogPanel,
   loadTerminalPanel,
 } from './sessionPanelModules';
+import type { SessionPanelRenderProps } from './sessionPanelRegistry';
 
 const IoPanel = lazy(loadIoPanel);
 const TerminalPanel = lazy(loadTerminalPanel);
@@ -19,6 +20,7 @@ const DecodedMessagesPanel = lazy(loadDecodedMessagesPanel);
 const PlotPanel = lazy(loadPlotPanel);
 const ProtocolPanelHost = lazy(loadProtocolPanelHost);
 const MavlinkParameterPanel = lazy(loadMavlinkParameterPanel);
+const MavlinkShellPanel = lazy(loadMavlinkShellPanel);
 const MavlinkLogBrowserPanel = lazy(loadMavlinkLogBrowserPanel);
 const MavlinkFlightPanel = lazy(loadMavlinkFlightPanel);
 
@@ -51,6 +53,10 @@ export function ProtocolSessionPanel({
 
 export function MavlinkParameterSessionPanel({ sessionId }: SessionPanelRenderProps) {
   return <MavlinkParameterPanel sessionId={sessionId} />;
+}
+
+export function MavlinkShellSessionPanel({ sessionId }: SessionPanelRenderProps) {
+  return <MavlinkShellPanel sessionId={sessionId} />;
 }
 
 export function MavlinkLogBrowserSessionPanel({ sessionId }: SessionPanelRenderProps) {

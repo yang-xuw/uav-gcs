@@ -41,7 +41,7 @@ export default function MavlinkProtocolStatsPanel({ sources }: Props) {
 
   return (
     <div className="shrink-0 border-b border-slate-800 bg-slate-950">
-      <div className="plot-scrollbar-horizontal flex items-center gap-4 overflow-x-auto whitespace-nowrap px-3 py-1.5 text-[10px]">
+      <div className="plot-scrollbar-horizontal flex items-center gap-4 overflow-x-auto whitespace-nowrap px-3 py-1.5 text-xs">
         <ProtocolMetric
           label="Sources"
           value={String(sources.length)}
@@ -64,4 +64,3 @@ export default function MavlinkProtocolStatsPanel({ sources }: Props) {
     </div>
   );
 }
-

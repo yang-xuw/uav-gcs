@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { sessionBufferLimits } from '../../models/bufferLimits';
 import type { PlotChartConfig, PlotLayoutMode } from '../../models/plot';
 import { canQueryIndexedPlot, sessionSourceKind } from '../../models/sessionSource';
 import {
@@ -60,10 +59,6 @@ export default function PlotPanel({ sessionId }: Props) {
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const startedAt = useSessionStore((s) => s.sessionStartedAtMsById[sessionId] ?? 0);
   const clearChannelSamples = useSessionStore((s) => s.clearChannelSamples);
-  const maxDataPoints = useSessionStore(
-    (s) => sessionBufferLimits(s.sessionsById[sessionId]).numericSamplesPerChannel,
-  );
-  const setChannelSampleLimit = useSessionStore((s) => s.setChannelSampleLimit);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
   const plotUi = useSessionStore(
     (s) => s.plotUiBySession[sessionId] ?? EMPTY_PLOT_PANEL_UI_STATE,
@@ -242,11 +237,9 @@ export default function PlotPanel({ sessionId }: Props) {
         config={cfg}
         messageOptions={messageOptions}
         sampleMap={sampleMap}
-        maxDataPoints={maxDataPoints}
         sessionStartedAtMs={startedAt}
         onConfigChange={(next) => handleConfigChange(cfg.id, next)}
         onRemove={() => handleRemove(cfg.id)}
-        onMaxDataPointsChange={(maxSamples) => setChannelSampleLimit(sessionId, maxSamples)}
         timelineMode={timelineMode}
         indexedSource={usesIndexedSource}
         clearEpoch={clearEpoch}
@@ -294,7 +287,7 @@ export default function PlotPanel({ sessionId }: Props) {
               ? 'Indexed HLOG source data remains available for viewport queries'
               : 'Clear retained numeric samples'
           }
-          className="px-2 py-0.5 text-[10px] text-slate-500 hover:text-red-400 transition-colors disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-slate-500"
+          className="px-2 py-0.5 text-xs text-slate-500 hover:text-red-400 transition-colors disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-slate-500"
         >
           Clear Data
         </button>
@@ -337,7 +330,7 @@ export default function PlotPanel({ sessionId }: Props) {
         <button
           onClick={handleAddChart}
           disabled={unsupported}
-          className="flex items-center gap-1 px-2 py-0.5 text-[10px] bg-emerald-800 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-200 rounded transition-colors"
+          className="flex items-center gap-1 px-2 py-0.5 text-xs bg-emerald-800 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-200 rounded transition-colors"
         >
           <Plus size={12} /> Add Chart
         </button>

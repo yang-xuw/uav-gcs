@@ -12,6 +12,7 @@ use codec::{
     extract_decoded_fields, extract_frame, serialize_message,
 };
 mod idle;
+mod shell;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -99,11 +100,12 @@ pub struct MavlinkAdapter {
     target_system: Option<u8>,
     target_component: Option<u8>,
     target_autopilot: Option<MavAutopilot>,
-    autopilot_version_requested_targets: HashSet<(u8, u8)>,
+    discovered_px4_targets: HashSet<(u8, u8)>,
     catalog: catalog::LogCatalogState,
     download: download::LogDownloadState,
     deletion: delete::LogDeletionState,
     download_root: Option<PathBuf>,
+    shell: Option<shell::ShellSession>,
 }
 
 impl MavlinkAdapter {
@@ -114,11 +116,12 @@ impl MavlinkAdapter {
             target_system: None,
             target_component: None,
             target_autopilot: None,
-            autopilot_version_requested_targets: HashSet::new(),
+            discovered_px4_targets: HashSet::new(),
             catalog: Default::default(),
             download: Default::default(),
             deletion: Default::default(),
             download_root: None,
+            shell: None,
         }
     }
 
@@ -182,6 +185,10 @@ impl ProtocolAdapter for MavlinkAdapter {
                     }
                     MavMessage::PARAM_VALUE(data) => {
                         self.handle_param_value(data, &header, ts, &mut output);
+                    }
+                    MavMessage::SERIAL_CONTROL(data) => {
+                        self.handle_shell_output(data, &header, &mut output);
+                        suppress_decoded = data.device == mavlink::dialects::ardupilotmega::SerialControlDev::SERIAL_CONTROL_DEV_SHELL;
                     }
                     _ => {}
                 }
@@ -299,12 +306,21 @@ impl ProtocolAdapter for MavlinkAdapter {
             "mavlink.logs.delete" => self.handle_delete_logs(request.payload.as_ref()),
             "mavlink.params.refresh" => self.handle_param_refresh(),
             "mavlink.params.set" => self.handle_param_set(request.payload.as_ref()),
+            "mavlink.shell.open" | "mavlink.shell.write" | "mavlink.shell.close" => {
+                self.handle_shell_command(request)
+            }
             _ => Err(format!("Unknown MAVLink command: {}", request.command_id)),
         }
     }
 
-    fn on_idle(&mut self, _timestamp_ms: u64) -> ProtocolOutput {
-        self.process_idle()
+    fn on_idle(&mut self, timestamp_ms: u64) -> ProtocolOutput {
+        let mut output = self.process_idle();
+        self.shell_idle(timestamp_ms, &mut output);
+        output
+    }
+
+    fn on_disconnect(&mut self) {
+        self.shell = None;
     }
 
     fn set_download_root(&mut self, root: PathBuf) {

@@ -20,7 +20,7 @@ export default function FlightHud({ roll, pitch, heading }: Props) {
           Attitude
         </h3>
         <span className="font-mono text-[15px] font-semibold tabular-nums text-emerald-200">
-          <span className="mr-2 text-[11px] font-normal text-cyan-600">HDG</span>
+          <span className="mr-2 text-xs font-normal text-cyan-600">HDG</span>
           {heading === null ? '—' : `${Math.round(heading).toString().padStart(3, '0')}°`}
         </span>
       </div>
@@ -60,7 +60,7 @@ export default function FlightHud({ roll, pitch, heading }: Props) {
           ['PITCH', formatAngle(pitch)],
         ].map(([label, value]) => (
           <div key={label} className="px-3 py-2.5 text-center">
-            <div className="text-[10px] font-semibold tracking-[0.1em] text-cyan-700">{label}</div>
+            <div className="text-xs font-semibold tracking-[0.1em] text-cyan-700">{label}</div>
             <div className="mt-0.5 font-mono text-[14px] font-medium tabular-nums text-emerald-100">{value}</div>
           </div>
         ))}

@@ -108,7 +108,7 @@ function FrameLimitControl({
 }: FrameLimitControlProps) {
   return (
     <label
-      className="inline-flex h-6 items-center gap-1 rounded bg-slate-800 px-1.5 text-[10px] text-slate-500"
+      className="inline-flex h-6 items-center gap-1 rounded bg-slate-800 px-1.5 text-xs text-slate-500"
       title={`${label} row count / shared frontend raw-frame buffer limit`}
     >
       <span>Frames</span>
@@ -125,7 +125,7 @@ function FrameLimitControl({
         onKeyDown={(event) => {
           if (event.key === 'Enter') event.currentTarget.blur();
         }}
-        className="h-4 w-14 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-[10px] text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        className="h-4 w-14 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-xs text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         aria-label={`${label} raw frame buffer limit`}
       />
     </label>
@@ -144,7 +144,7 @@ function SegmentedDisplayMode({ value, onChange }: SegmentedDisplayModeProps) {
         type="button"
         onClick={() => onChange('text')}
         aria-pressed={value === 'text'}
-        className={`h-full w-9 text-[10px] transition-colors ${value === 'text'
+        className={`h-full w-9 text-xs transition-colors ${value === 'text'
           ? 'bg-slate-700 text-slate-200'
           : 'text-slate-500 hover:text-slate-300'
           }`}
@@ -155,7 +155,7 @@ function SegmentedDisplayMode({ value, onChange }: SegmentedDisplayModeProps) {
         type="button"
         onClick={() => onChange('hex')}
         aria-pressed={value === 'hex'}
-        className={`h-full w-9 border-l border-slate-700 text-[10px] transition-colors ${value === 'hex'
+        className={`h-full w-9 border-l border-slate-700 text-xs transition-colors ${value === 'hex'
           ? 'bg-slate-700 text-slate-200'
           : 'text-slate-500 hover:text-slate-300'
           }`}
@@ -190,7 +190,7 @@ function PaneToolbar({
   lineTimeoutControl,
 }: PaneToolbarProps) {
   return (
-    <div className="inline-flex h-7 shrink-0 items-center gap-2 text-[10px]">
+    <div className="inline-flex h-7 shrink-0 items-center gap-2 text-xs">
       {lineTimeoutControl}
 
       {frameLimitControl}
@@ -276,11 +276,11 @@ function LineTimeoutControl({
         onKeyDown={(event) => {
           if (event.key === 'Enter') event.currentTarget.blur();
         }}
-        className="h-full w-12 appearance-none border-l border-slate-700 bg-transparent px-1 text-right font-mono text-[10px] text-slate-300 outline-none disabled:text-slate-600 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        className="h-full w-12 appearance-none border-l border-slate-700 bg-transparent px-1 text-right font-mono text-xs text-slate-300 outline-none disabled:text-slate-600 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         aria-label="RX line timeout in milliseconds"
         title="Start a new text line after this receive idle time"
       />
-      <span className="pr-1 text-[9px] text-slate-500">ms</span>
+      <span className="pr-1 text-2xs text-slate-500">ms</span>
     </div>
   );
 }
@@ -299,7 +299,7 @@ function ClearPaneButton({
   onClear,
 }: ClearPaneButtonProps) {
   return (
-    <div className="inline-flex h-6 shrink-0 items-center gap-1.5 text-[10px] text-slate-500">
+    <div className="inline-flex h-6 shrink-0 items-center gap-1.5 text-xs text-slate-500">
       <button
         type="button"
         onClick={onClear}

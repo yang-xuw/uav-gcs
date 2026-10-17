@@ -29,19 +29,19 @@ export default function SessionLogList({ entries, isLive, listRef }: Props) {
           {entries.map((entry, index) => (
             <div
               key={`${entry.timestampMs}-${index}`}
-              className="flex min-w-max items-start gap-2 border-b border-slate-800/50 py-0.5 font-mono text-[11px] leading-relaxed"
+              className="flex min-w-max items-start gap-2 border-b border-slate-800/50 py-0.5 font-mono text-xs leading-relaxed"
             >
               <span className="w-28 shrink-0 text-slate-500">
                 {formatTimestamp(entry.timestampMs)}
               </span>
               <span
-                className={`w-12 shrink-0 rounded px-1 text-center text-[10px] font-semibold uppercase ${entry.level === 'error'
-                    ? 'bg-red-900/40 text-red-400'
-                    : entry.level === 'warn'
-                      ? 'bg-amber-900/40 text-amber-400'
-                      : entry.level === 'info'
-                        ? 'bg-cyan-900/40 text-cyan-400'
-                        : 'bg-slate-800 text-slate-500'
+                className={`w-12 shrink-0 rounded px-1 text-center text-xs font-semibold uppercase ${entry.level === 'error'
+                  ? 'bg-red-900/40 text-red-400'
+                  : entry.level === 'warn'
+                    ? 'bg-amber-900/40 text-amber-400'
+                    : entry.level === 'info'
+                      ? 'bg-cyan-900/40 text-cyan-400'
+                      : 'bg-slate-800 text-slate-500'
                   }`}
               >
                 {entry.level}
@@ -54,4 +54,3 @@ export default function SessionLogList({ entries, isLive, listRef }: Props) {
     </div>
   );
 }
-

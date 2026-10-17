@@ -245,7 +245,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
             onClick={() => void handleDeleteSelected()}
             disabled={!canDelete}
             title={selectedVisibleCount > 0 ? 'Delete selected logs' : 'Select logs to delete'}
-            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] bg-red-900/40 border border-red-700 rounded text-red-300 hover:bg-red-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            className="inline-flex items-center gap-1 px-2 py-0.5 text-xs bg-red-900/40 border border-red-700 rounded text-red-300 hover:bg-red-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             <Trash2 size={11} />
             {deleteSubmitting ? 'Starting...' : `Delete${selectedVisibleCount ? ` (${selectedVisibleCount})` : ''}`}
@@ -253,7 +253,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
           {hasActiveDownload && (
             <button
               onClick={handleCancel}
-              className="px-2 py-0.5 text-[10px] bg-red-900/40 border border-red-700 rounded text-red-300 hover:bg-red-800/40 transition-colors"
+              className="px-2 py-0.5 text-xs bg-red-900/40 border border-red-700 rounded text-red-300 hover:bg-red-800/40 transition-colors"
             >
               Cancel
             </button>
@@ -272,7 +272,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
                       ? 'Deletion in progress...'
                       : 'Refresh catalog'
             }
-            className="px-2 py-0.5 text-[10px] bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            className="px-2 py-0.5 text-xs bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             {isListing ? 'Listing...' : 'Refresh'}
           </button>
@@ -281,14 +281,14 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
 
       {/* No target */}
       {!isLive && (
-        <div className="text-[10px] text-slate-500 text-center py-4">
+        <div className="text-xs text-slate-500 text-center py-4">
           Connect a live MAVLink session to browse SD logs.
         </div>
       )}
 
       {/* Listing */}
       {isListing && (
-        <div className="text-[10px] text-amber-400 text-center py-4">
+        <div className="text-xs text-amber-400 text-center py-4">
           Listing remote logs...
         </div>
       )}
@@ -304,7 +304,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
 
       {/* Empty catalog */}
       {isLive && !isListing && catalog.length === 0 && !hasActiveDownload && (
-        <div className="text-[10px] text-slate-500 text-center py-4">
+        <div className="text-xs text-slate-500 text-center py-4">
           No logs found. Click Refresh to scan.
         </div>
       )}
@@ -312,7 +312,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
       {/* Log table */}
       {catalog.length > 0 && (
         <div className="min-h-0 flex-1 overflow-auto">
-          <table className="w-full text-[10px]">
+          <table className="w-full text-xs">
             <thead>
               <tr className="text-slate-500 border-b border-slate-700">
                 <th className="w-7 py-1 pr-2 text-left">
@@ -390,10 +390,10 @@ function DownloadProgressBar({
   return (
     <div className="mb-3 bg-slate-900 rounded p-2 border border-slate-700">
       <div className="flex items-center justify-between mb-1">
-        <span className={`text-[10px] font-medium uppercase ${stateColor(progress.state)}`}>
+        <span className={`text-xs font-medium uppercase ${stateColor(progress.state)}`}>
           {progress.state}
         </span>
-        <span className="text-[10px] text-slate-400 tabular-nums">
+        <span className="text-xs text-slate-400 tabular-nums">
           {formatSize(progress.receivedSizeBytes)} / {formatSize(progress.expectedSizeBytes)}
           {progress.state === 'retrying' && progress.missingRanges.length > 0 && (
             <span className="text-orange-400 ml-1">
@@ -407,23 +407,23 @@ function DownloadProgressBar({
       <div className="w-full h-1.5 bg-slate-700 rounded-full overflow-hidden mb-1">
         <div
           className={`h-full rounded-full transition-all duration-300 ${progress.state === 'complete'
-              ? 'bg-emerald-500'
-              : progress.state === 'error'
-                ? 'bg-red-500'
-                : 'bg-cyan-500'
+            ? 'bg-emerald-500'
+            : progress.state === 'error'
+              ? 'bg-red-500'
+              : 'bg-cyan-500'
             }`}
           style={{ width: `${pct}%` }}
         />
       </div>
 
       {progress.message && (
-        <div className="text-[9px] text-slate-500 truncate">{progress.message}</div>
+        <div className="text-2xs text-slate-500 truncate">{progress.message}</div>
       )}
 
       {canOpen && progress.localPath && (
         <button
           onClick={() => onOpen(progress.logId, progress.localPath!)}
-          className="mt-1 px-2 py-0.5 text-[10px] bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 transition-colors"
+          className="mt-1 px-2 py-0.5 text-xs bg-emerald-900/40 border border-emerald-700 rounded text-emerald-300 hover:bg-emerald-800/40 transition-colors"
         >
           Open Downloaded Log
         </button>
@@ -445,7 +445,7 @@ function DeleteProgressBar({ progress }: { progress: RemoteLogDeleteProgress; })
 
   return (
     <div className="mb-3 rounded border border-slate-700 bg-slate-900 p-2">
-      <div className="mb-1 flex items-center justify-between text-[10px]">
+      <div className="mb-1 flex items-center justify-between text-xs">
         <span className={`font-medium uppercase ${color}`}>{progress.state}</span>
         <span className="tabular-nums text-slate-400">
           {progress.completedCount} / {progress.totalCount}
@@ -454,19 +454,19 @@ function DeleteProgressBar({ progress }: { progress: RemoteLogDeleteProgress; })
       <div className="mb-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-700">
         <div
           className={`h-full rounded-full transition-all duration-300 ${isFailure
-              ? 'bg-red-500'
-              : progress.state === 'complete'
-                ? 'bg-emerald-500'
-                : 'bg-amber-500'
+            ? 'bg-red-500'
+            : progress.state === 'complete'
+              ? 'bg-emerald-500'
+              : 'bg-amber-500'
             }`}
           style={{ width: `${pct}%` }}
         />
       </div>
       {progress.message && (
-        <div className="text-[9px] text-slate-500">{progress.message}</div>
+        <div className="text-2xs text-slate-500">{progress.message}</div>
       )}
       {progress.failures.length > 0 && (
-        <div className="mt-1 max-h-16 overflow-auto text-[9px] text-red-400">
+        <div className="mt-1 max-h-16 overflow-auto text-2xs text-red-400">
           {progress.failures.map((failure) => (
             <div key={failure.logId} title={failure.message}>
               LOG{String(failure.logId).padStart(5, '0')}: {failure.message}
@@ -543,17 +543,17 @@ function LogRow({
       </td>
       <td className="py-1 text-right">
         {isThisDownload ? (
-          <span className="text-[10px] text-cyan-400">Downloading...</span>
+          <span className="text-xs text-cyan-400">Downloading...</span>
         ) : downloadedPath && isOpenableDownloadedLog(downloadedPath) ? (
           <button
             onClick={() => onOpen(entry.logId, downloadedPath)}
-            className="text-[10px] text-emerald-400 hover:text-emerald-300 transition-colors"
+            className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors"
           >
             Open
           </button>
         ) : downloadedPath ? (
           <span
-            className="text-[10px] text-emerald-400"
+            className="text-xs text-emerald-400"
             title={downloadedPath}
           >
             Saved
@@ -562,7 +562,7 @@ function LogRow({
           <button
             onClick={() => onDownload(entry.logId)}
             disabled={!canDownload}
-            className="text-[10px] text-slate-400 hover:text-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            className="text-xs text-slate-400 hover:text-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             Download
           </button>

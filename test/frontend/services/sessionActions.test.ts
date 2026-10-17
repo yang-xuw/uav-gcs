@@ -25,13 +25,12 @@ beforeEach(() => {
 
 describe('session lifecycle operations', () => {
   it('preserves current cache limits when editing connection settings', async () => {
-    useSessionStore.getState().addSession(config);
-    useSessionStore.getState().setChannelSampleLimit('s', 400);
+    useSessionStore.getState().addSession({ ...config, limits: { logs: 400 } });
     useSessionStore.getState().setRawFrameLimit('s', 300);
     await updateSession({ ...config, name: 'Edited connection' });
     const updated = useSessionStore.getState().sessionsById.s;
     expect(updated.name).toBe('Edited connection');
-    expect(updated.limits).toMatchObject({ rawFrames: 300, numericSamplesPerChannel: 400 });
+    expect(updated.limits).toMatchObject({ rawFrames: 300, logs: 400 });
   });
 
   it('registers a session in the UI only after backend creation succeeds', async () => {
@@ -80,6 +79,7 @@ it('ignores the late startup failure after a completed disconnect', async () => 
   bridge.connectSession.mockReturnValue(new Promise<void>((_resolve, reject) => { fail = reject; }));
   const connecting = connectSession('s');
   const rejected = expect(connecting).rejects.toThrow('cancelled');
+  await vi.waitFor(() => expect(bridge.connectSession).toHaveBeenCalledWith('s'));
   await disconnectSession('s');
   fail(new Error('cancelled'));
   await rejected;

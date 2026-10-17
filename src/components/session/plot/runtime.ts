@@ -8,7 +8,6 @@ export interface PlotInput {
   config: PlotChartConfig;
   fields: PlotFieldOption[];
   sampleMap: ChannelSampleMap;
-  maxDataPoints: number;
   sessionStartedAtMs: number;
   timelineMode: TimelineMode;
   indexedSource: boolean;

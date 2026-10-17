@@ -34,13 +34,18 @@ struct SerialPortInfo {
 fn acknowledge_session_events(
     state: State<'_, SessionManager>,
     acknowledgements: Vec<EventAcknowledgement>,
+    frontend_cache_bytes: Option<usize>,
 ) {
+    state.delivery.report_frontend_cache(frontend_cache_bytes);
     state.delivery.acknowledge(acknowledgements);
 }
 
 #[tauri::command]
-fn session_delivery_stats(state: State<'_, SessionManager>) -> DeliveryStats {
-    state.delivery.stats()
+fn session_delivery_stats(
+    state: State<'_, SessionManager>,
+    frontend_cache_bytes: Option<usize>,
+) -> Result<DeliveryStats, String> {
+    state.delivery.stats(frontend_cache_bytes)
 }
 
 #[tauri::command]

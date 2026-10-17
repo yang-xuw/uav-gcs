@@ -3,6 +3,7 @@ import {
   applyVisualPreferences,
   DEFAULT_APP_PREFERENCES,
   loadAppPreferences,
+  normalizeSidebarWidth,
   saveAppPreferences,
   type AppPreferences,
 } from '../services/appPreferences';
@@ -24,6 +25,7 @@ export const useAppPreferencesStore = create<AppPreferencesState>((set) => ({
   updatePreferences: (patch) => {
     set((state) => {
       const preferences = { ...state.preferences, ...patch };
+      preferences.sidebarWidth = normalizeSidebarWidth(preferences.sidebarWidth);
       persistPreferences(preferences);
       return { preferences };
     });
@@ -35,4 +37,3 @@ export const useAppPreferencesStore = create<AppPreferencesState>((set) => ({
     set({ preferences });
   },
 }));
-

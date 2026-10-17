@@ -37,7 +37,6 @@ export interface SessionArchiveV1 {
   };
   limits: {
     rawFrames: number;
-    numericSamplesPerChannel: number;
   };
   data: {
     rawFrames: RawFrameEvent[];

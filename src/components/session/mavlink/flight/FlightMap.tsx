@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
 import { Crosshair, MapPinOff } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CircleMarker,
   MapContainer,
@@ -48,7 +48,7 @@ function SyncMapView({ position, following, recenterRequest }: SyncMapViewProps)
   return null;
 }
 
-function MapInteraction({ onManualMove }: { onManualMove: () => void }) {
+function MapInteraction({ onManualMove }: { onManualMove: () => void; }) {
   useMapEvents({
     dragstart: onManualMove,
   });
@@ -111,14 +111,13 @@ export default function FlightMap({
           onClick={onInspectPosition}
           aria-controls="flight-overview-detail"
           aria-expanded={positionSelected}
-          className={`pointer-events-auto rounded-md border bg-slate-950/85 px-3 py-2 text-left shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-default ${
-            positionSelected
-              ? 'border-emerald-700/80'
-              : 'border-slate-700/80 hover:border-slate-600'
-          }`}
+          className={`pointer-events-auto rounded-md border bg-slate-950/85 px-3 py-2 text-left shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-default ${positionSelected
+            ? 'border-emerald-700/80'
+            : 'border-slate-700/80 hover:border-slate-600'
+            }`}
           title={hasPosition ? 'Inspect position telemetry' : 'Position unavailable'}
         >
-          <div className="flex items-center gap-2 text-[10px] font-semibold tracking-[0.1em] text-slate-400">
+          <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.1em] text-slate-400">
             <span className={`h-1.5 w-1.5 rounded-full ${isLive ? 'bg-emerald-400' : 'bg-slate-600'}`} />
             VEHICLE POSITION
           </div>
@@ -133,11 +132,10 @@ export default function FlightMap({
           type="button"
           disabled={!hasPosition}
           onClick={recenter}
-          className={`pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-[12px] shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-            following
-              ? 'border-cyan-800/80 bg-cyan-950/85 text-cyan-300'
-              : 'border-slate-700/80 bg-slate-950/85 text-slate-300 hover:border-slate-600 hover:text-slate-100'
-          }`}
+          className={`pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-[12px] shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${following
+            ? 'border-cyan-800/80 bg-cyan-950/85 text-cyan-300'
+            : 'border-slate-700/80 bg-slate-950/85 text-slate-300 hover:border-slate-600 hover:text-slate-100'
+            }`}
           title="Center the map on the latest vehicle position"
         >
           <Crosshair size={13} />
@@ -150,7 +148,7 @@ export default function FlightMap({
           <div className="rounded-lg border border-slate-700/80 bg-slate-950/90 px-5 py-4 text-center shadow-xl shadow-black/30 backdrop-blur-sm">
             <MapPinOff size={20} className="mx-auto mb-2 text-slate-500" />
             <div className="text-[14px] font-medium text-slate-200">Waiting for vehicle position</div>
-            <div className="mt-1 text-[11px] text-slate-500">
+            <div className="mt-1 text-xs text-slate-500">
               The map will follow the first valid GPS update.
             </div>
           </div>

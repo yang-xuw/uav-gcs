@@ -2,7 +2,6 @@ import type { StateCreator } from 'zustand';
 import { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
 import {
   normalizeBufferLimits,
-  normalizeChannelSampleLimit,
   sessionBufferLimits,
 } from '../../models/bufferLimits';
 import type {
@@ -28,7 +27,6 @@ type Actions = Pick<SessionState,
   | 'clearRawFrames'
   | 'clearDecodedGroups'
   | 'clearChannelSamples'
-  | 'setChannelSampleLimit'
   | 'setRawFrameLimit'
   | 'clearLogs'
 >;
@@ -161,10 +159,8 @@ export const createTelemetrySlice: StateCreator<SessionState, [], [], Actions> =
       const next = { ...s.channelSamplesBySession };
       for (const [sid, chMap] of Object.entries(bySession)) {
         const cur = { ...(next[sid] ?? {}) };
-        const maxSamples =
-          sessionBufferLimits(s.sessionsById[sid]).numericSamplesPerChannel;
         for (const [chKey, samples] of Object.entries(chMap)) {
-          cur[chKey] = (cur[chKey] ?? ChannelSampleBuffer.empty).append(samples, maxSamples);
+          cur[chKey] = (cur[chKey] ?? ChannelSampleBuffer.empty).append(samples);
         }
         next[sid] = cur;
       }
@@ -237,36 +233,6 @@ export const createTelemetrySlice: StateCreator<SessionState, [], [], Actions> =
           ...s.channelSamplesBySession,
           [sessionId]: nextSamples,
         },
-      };
-    }),
-  setChannelSampleLimit: (sessionId, maxSamples) =>
-    set((s) => {
-      if (!s.sessionsById[sessionId]) return s;
-      const normalizedLimit = normalizeChannelSampleLimit(maxSamples);
-      const currentLimit =
-        sessionBufferLimits(s.sessionsById[sessionId]).numericSamplesPerChannel;
-      if (normalizedLimit === currentLimit) return {};
-
-      const currentSamples = s.channelSamplesBySession[sessionId] ?? {};
-      const nextSamples = normalizedLimit < currentLimit
-        ? Object.fromEntries(
-          Object.entries(currentSamples).map(([channelKey, samples]) => [
-            channelKey,
-            samples.retainLast(normalizedLimit),
-          ]),
-        )
-        : currentSamples;
-
-      return {
-        sessionsById: {
-          ...s.sessionsById, [sessionId]: {
-            ...s.sessionsById[sessionId], limits: { ...sessionBufferLimits(s.sessionsById[sessionId]), numericSamplesPerChannel: normalizedLimit },
-          }
-        },
-        channelSamplesBySession:
-          nextSamples === currentSamples
-            ? s.channelSamplesBySession
-            : { ...s.channelSamplesBySession, [sessionId]: nextSamples },
       };
     }),
   setRawFrameLimit: (sessionId, maxFrames) =>

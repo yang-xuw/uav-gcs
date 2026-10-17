@@ -31,6 +31,7 @@ import { showToast } from '../store/useToastStore';
 import type { ToolView } from './ToolsWorkspace';
 import OpenFileButton from './session/OpenFileButton';
 import { formatRepeatSendProgress } from './session/repeatSendUi';
+import ResizableSidebar from './ui/ResizableSidebar';
 
 export type WorkspaceSection = 'live' | 'logs' | 'tools';
 
@@ -43,6 +44,8 @@ interface Props {
   firmwareFlashing: boolean;
   onSelectTool: (tool: Exclude<ToolView, 'overview'>) => void;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
+  onSidebarWidthChange: (width: number) => void;
   onToggleSidebar: () => void;
   onOpenSettings: () => void;
 }
@@ -134,9 +137,9 @@ function SectionRail({
               type="button"
               onClick={() => onSelectSection(item.id)}
               aria-current={selected ? 'page' : undefined}
-              className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${selected
-                  ? 'bg-slate-800 text-emerald-300'
-                  : 'text-slate-500 hover:bg-slate-900 hover:text-slate-300'
+              className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors ${selected
+                ? 'bg-slate-800 text-emerald-300'
+                : 'text-slate-500 hover:bg-slate-900 hover:text-slate-300'
                 }`}
             >
               <Icon size={18} />
@@ -149,7 +152,7 @@ function SectionRail({
               )}
               {item.id === 'live' && repeatSendCount > 0 && (
                 <span
-                  className="absolute right-1.5 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-slate-950"
+                  className="absolute right-1.5 top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-2xs font-bold text-slate-950"
                   title={`${repeatSendCount} repeat transmission${repeatSendCount === 1 ? '' : 's'} running`}
                 >
                   {repeatSendCount}
@@ -193,6 +196,8 @@ export default function WorkspaceSidebar({
   firmwareFlashing,
   onSelectTool,
   sidebarCollapsed,
+  sidebarWidth,
+  onSidebarWidthChange,
   onToggleSidebar,
   onOpenSettings,
 }: Props) {
@@ -301,7 +306,7 @@ export default function WorkspaceSidebar({
         onOpenSettings={onOpenSettings}
       />
 
-      {!sidebarCollapsed && <div className="flex w-64 flex-col bg-slate-900/70">
+      {!sidebarCollapsed && <ResizableSidebar width={sidebarWidth} onWidthChange={onSidebarWidthChange}>
         {section !== 'tools' && (
           <div className="border-b border-slate-800 p-3">
             {section === 'live' ? (
@@ -330,8 +335,8 @@ export default function WorkspaceSidebar({
               onClick={() => onSelectTool('firmware')}
               aria-current={activeTool === 'firmware' ? 'page' : undefined}
               className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${activeTool === 'firmware'
-                  ? 'border-amber-800 bg-amber-950/20 text-amber-100'
-                  : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-amber-800 hover:bg-amber-950/20'
+                ? 'border-amber-800 bg-amber-950/20 text-amber-100'
+                : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-amber-800 hover:bg-amber-950/20'
                 }`}
             >
               <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-950/40 text-amber-300">
@@ -339,7 +344,7 @@ export default function WorkspaceSidebar({
               </span>
               <span>
                 <span className="block text-sm font-medium">Firmware Flash</span>
-                <span className={`mt-0.5 block text-[11px] ${firmwareFlashing ? 'text-amber-400' : 'text-slate-500'}`}>
+                <span className={`mt-0.5 block text-xs ${firmwareFlashing ? 'text-amber-400' : 'text-slate-500'}`}>
                   {firmwareFlashing ? 'Flashing in progress…' : 'PX4 bootloader utility'}
                 </span>
               </span>
@@ -350,8 +355,8 @@ export default function WorkspaceSidebar({
               onClick={() => onSelectTool('diagnostics')}
               aria-current={activeTool === 'diagnostics' ? 'page' : undefined}
               className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${activeTool === 'diagnostics'
-                  ? 'border-cyan-800 bg-cyan-950/20 text-cyan-100'
-                  : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-cyan-800 hover:bg-cyan-950/20'
+                ? 'border-cyan-800 bg-cyan-950/20 text-cyan-100'
+                : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-cyan-800 hover:bg-cyan-950/20'
                 }`}
             >
               <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-950/40 text-cyan-300">
@@ -359,7 +364,7 @@ export default function WorkspaceSidebar({
               </span>
               <span>
                 <span className="block text-sm font-medium">App Diagnostics</span>
-                <span className="mt-0.5 block text-[11px] text-slate-500">Errors and runtime logs</span>
+                <span className="mt-0.5 block text-xs text-slate-500">Errors and runtime logs</span>
               </span>
             </button>
           </div>
@@ -373,7 +378,7 @@ export default function WorkspaceSidebar({
                 <div className="mt-3 text-xs font-medium text-slate-400">
                   {section === 'live' ? 'No live connections' : 'No open documents'}
                 </div>
-                <div className="mt-1 text-[11px] leading-5 text-slate-600">
+                <div className="mt-1 text-xs leading-5 text-slate-600">
                   {section === 'live'
                     ? 'Create a connection to a vehicle or simulator.'
                     : 'Open a flight log or saved session archive.'}
@@ -407,7 +412,7 @@ export default function WorkspaceSidebar({
                           </span>
                           {repeatSend && (
                             <span
-                              className="inline-flex h-4 shrink-0 items-center gap-1 rounded bg-amber-950/60 px-1.5 text-[9px] font-semibold leading-none uppercase tracking-wide text-amber-300"
+                              className="inline-flex h-4 shrink-0 items-center gap-1 rounded bg-amber-950/60 px-1.5 text-2xs font-semibold leading-none uppercase tracking-wide text-amber-300"
                               title={`Repeat transmission is running: ${formatRepeatSendProgress(repeatSend)}`}
                             >
                               <SendHorizontal size={10} />
@@ -415,7 +420,7 @@ export default function WorkspaceSidebar({
                             </span>
                           )}
                         </span>
-                        <span className={`mt-0.5 block h-4 truncate text-[11px] leading-4 ${repeatSend ? 'text-amber-400' : 'text-slate-500'
+                        <span className={`mt-0.5 block h-4 truncate text-xs leading-4 ${repeatSend ? 'text-amber-400' : 'text-slate-500'
                           }`}>
                           {repeatSend
                             ? `Sending ${formatRepeatSendProgress(repeatSend)}`
@@ -454,7 +459,7 @@ export default function WorkspaceSidebar({
 
             {section === 'logs' && recoveryEntries.length > 0 && (
               <div className="border-t border-amber-900/40 py-2">
-                <div className="flex items-center gap-2 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-amber-500">
+                <div className="flex items-center gap-2 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-amber-500">
                   <History size={12} />
                   Crash recovery
                 </div>
@@ -469,7 +474,7 @@ export default function WorkspaceSidebar({
                       <span className="block truncate text-xs font-medium text-amber-200">
                         Recover interrupted session
                       </span>
-                      <span className="mt-0.5 block text-[10px] text-slate-500">
+                      <span className="mt-0.5 block text-xs text-slate-500">
                         {formatRecentTime(entry.modifiedAtMs)} · {formatBytes(entry.sizeBytes)}
                       </span>
                     </button>
@@ -489,7 +494,7 @@ export default function WorkspaceSidebar({
 
             {section === 'logs' && recentDocuments.length > 0 && (
               <div className="border-t border-slate-800 py-2">
-                <div className="flex items-center gap-2 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="flex items-center gap-2 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
                   <History size={12} />
                   Recent
                 </div>
@@ -504,7 +509,7 @@ export default function WorkspaceSidebar({
                       <span className="block truncate text-xs font-medium text-slate-300">
                         {document.name}
                       </span>
-                      <span className="mt-0.5 block text-[10px] text-slate-600">
+                      <span className="mt-0.5 block text-xs text-slate-600">
                         {document.kind.toUpperCase()} · {formatRecentTime(document.lastOpenedAtMs)}
                       </span>
                     </button>
@@ -523,7 +528,7 @@ export default function WorkspaceSidebar({
             )}
           </div>
         )}
-      </div>}
+      </ResizableSidebar>}
     </aside>
   );
 }

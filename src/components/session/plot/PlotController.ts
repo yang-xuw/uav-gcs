@@ -2,7 +2,7 @@ import uPlot from 'uplot';
 import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, PlotChartConfig } from '../../../models/plot';
 import { buildIndexedTimeData } from '../indexedPlotData';
-import { LIVE_WINDOW_S, MIN_VALUE_X_SPAN, PLOT_FRAME_INTERVAL_MS } from './constants';
+import { MIN_VALUE_X_SPAN, PLOT_FRAME_INTERVAL_MS } from './constants';
 import { readCursor } from './cursor';
 import { buildAlignedData, emptyPlotData, getPrimaryXs, remapPlotData } from './data';
 import { computeTooltipWidths } from './format';
@@ -14,7 +14,7 @@ import { fieldKeys, isFaceted, isIndexed, type PlotInput, type PlotRuntime } fro
 import { sampleTimeRange } from './sampleWindow';
 import { createPlotSeriesOptions, readPlotTheme } from './theme';
 import type { CursorInfo, TooltipWidths } from './types';
-import { computeFollowWindow, computeFullWindow, configurePlotDrag, viewStatesEqual } from './view';
+import { computeFullWindow, configurePlotDrag, viewStatesEqual } from './view';
 
 interface Callbacks {
   cursor: (cursor: CursorInfo | null) => void;
@@ -42,7 +42,7 @@ export class PlotController {
     this.runtime = { wrapper, host, input, plot: null, data: null, theme: readPlotTheme() };
     this.callbacks = callbacks;
     this.capturedSamples = this.selectedSamples(input);
-    this.viewport = new PlotViewport(this.runtime, range => {
+    this.viewport = new PlotViewport(this.runtime, () => this.sourceXs(), range => {
       if (isIndexed(this.runtime.input)) this.queryIndexed(range, false, true);
       else if (!this.runtime.input.config.xAxisChannelKey) this.setData(this.retainedData(range));
     });
@@ -58,7 +58,7 @@ export class PlotController {
   private retainedData(range?: PlotAxisRange): uPlot.AlignedData {
     const { input } = this.runtime;
     return buildAlignedData(this.capturedSamples, fieldKeys(input), input.config.xAxisChannelKey,
-      input.maxDataPoints, input.sessionStartedAtMs, input.timelineMode, range)
+      input.sessionStartedAtMs, input.timelineMode, range)
       ?? emptyPlotData(input.fields.length, isFaceted(input));
   }
 
@@ -69,9 +69,16 @@ export class PlotController {
 
   private timeBounds(): number[] {
     const { input } = this.runtime;
-    const range = sampleTimeRange(this.capturedSamples, fieldKeys(input), input.maxDataPoints,
+    const range = sampleTimeRange(this.capturedSamples, fieldKeys(input),
       input.sessionStartedAtMs, input.timelineMode);
     return range ? [range.min, range.max] : [];
+  }
+
+  private sourceXs(): number[] {
+    if (isIndexed(this.runtime.input)) return this.fullIndexedRange ? [this.fullIndexedRange.min, this.fullIndexedRange.max] : [];
+    // Custom-X plots already contain the full snapshot; time plots only render a window.
+    if (this.runtime.input.config.xAxisChannelKey) return this.runtime.data ? getPrimaryXs(this.runtime.data, true) : [];
+    return this.timeBounds();
   }
 
   private setData(data: uPlot.AlignedData): void {
@@ -99,10 +106,9 @@ export class PlotController {
         paused: this.runtime.input.config.paused,
         yMode: this.runtime.input.config.yMode,
         dragMode: this.runtime.input.config.dragMode,
-        indexedTimeMode: isIndexed(this.runtime.input),
-        data: this.runtime.data,
       }),
-      trackCustomXRangeInteraction: this.viewport.trackInteraction,
+      trackXRangeInteraction: this.viewport.trackInteraction,
+      followXWindow: this.viewport.followLiveWindow,
       onPointerInside: inside => {
         this.pointerInside = inside;
         if (!inside) this.callbacks.cursor(null);
@@ -283,7 +289,7 @@ export class PlotController {
     }
     const cleared = input.clearEpoch !== previous.clearEpoch;
     if (cleared) this.resetZoom();
-    else if ((viewChanged || input.maxDataPoints !== previous.maxDataPoints) && !isIndexed(input)) this.refresh(true);
+    else if (viewChanged && !isIndexed(input)) this.refresh(true);
     else if (!isIndexed(input) && (!config.paused || (!this.viewport.manuallyAdjusted
       && (config.xAxisChannelKey || input.timelineMode === 'source-relative')))) {
       const samplesChanged = [...keys, config.xAxisChannelKey].some(key => input.sampleMap[key] !== previous.sampleMap[key]);
@@ -308,9 +314,7 @@ export class PlotController {
       this.capturedSamples = this.selectedSamples(this.runtime.input);
       const customX = this.runtime.input.config.xAxisChannelKey;
       const xs = customX ? getPrimaryXs(this.retainedData(), true) : this.timeBounds();
-      this.viewport.x = this.runtime.input.config.paused || customX
-        ? computeFullWindow(xs, customX ? MIN_VALUE_X_SPAN : undefined)
-        : computeFollowWindow(xs, LIVE_WINDOW_S);
+      this.viewport.x = computeFullWindow(xs, customX ? MIN_VALUE_X_SPAN : undefined);
       this.refresh(true);
       const y = this.viewport.autoY();
       this.viewport.commit(null, y);

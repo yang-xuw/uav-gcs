@@ -536,7 +536,7 @@ fn px4_autopilot_version_is_decoded_into_structured_output() {
     adapter.target_system = Some(255);
     adapter.target_component = Some(0);
     adapter.target_autopilot = Some(MavAutopilot::MAV_AUTOPILOT_PX4);
-    adapter.autopilot_version_requested_targets.insert((255, 0));
+    adapter.discovered_px4_targets.insert((255, 0));
     let encoded = (1_u32 << 24) | (15_u32 << 16) | (4_u32 << 8) | 192_u32;
     let version =
         MavMessage::AUTOPILOT_VERSION(mavlink::dialects::ardupilotmega::AUTOPILOT_VERSION_DATA {

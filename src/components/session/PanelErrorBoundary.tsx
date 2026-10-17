@@ -34,7 +34,7 @@ export default class PanelErrorBoundary extends Component<Props, State> {
           <div>
             <div>{this.props.fallbackLabel ?? 'Panel failed to render.'}</div>
             {this.state.message && (
-              <div className="mt-1 text-[10px] text-slate-600">{this.state.message}</div>
+              <div className="mt-1 text-xs text-slate-600">{this.state.message}</div>
             )}
           </div>
         </div>

@@ -56,7 +56,7 @@ export default function PlotTooltip({ cursorInfo, xAxisField, decimalPlaces }: {
     {cursorInfo && (
       <div
         ref={tooltipRef}
-        className="pointer-events-none absolute z-10 box-border flex w-max flex-wrap items-center gap-3 whitespace-nowrap rounded border border-slate-600 bg-slate-900/95 px-2 py-1 font-mono text-[10px] shadow-lg"
+        className="pointer-events-none absolute z-10 box-border flex w-max flex-wrap items-center gap-3 whitespace-nowrap rounded border border-slate-600 bg-slate-900/95 px-2 py-1 font-mono text-xs shadow-lg"
         style={{ left: tooltipLeft, top: tooltipTop, maxWidth: tooltipMaxWidth }}
       >
         <span

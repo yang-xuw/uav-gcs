@@ -1,5 +1,70 @@
 use super::*;
 
+#[test]
+#[ignore = "set UAV_GCS_HLOG_FILE to inspect a local log; optionally set UAV_GCS_HLOG_OUTPUT to export frontend events"]
+fn inspect_local_hlog() {
+    use std::io::{BufWriter, Read};
+    let path = PathBuf::from(
+        std::env::var_os("UAV_GCS_HLOG_FILE").expect("UAV_GCS_HLOG_FILE is required"),
+    );
+    let mut file = std::fs::File::open(&path).unwrap();
+    let mut parser = HlogAdapter::new();
+    parser.set_source_path(path);
+    let mut output = ProtocolOutput::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let length = file.read(&mut buffer).unwrap();
+        if length == 0 {
+            break;
+        }
+        merge_hlog_output(&mut output, parser.on_rx(&buffer[..length], 0));
+        while parser.has_pending_input() {
+            merge_hlog_output(&mut output, parser.on_rx(&[], 0));
+        }
+    }
+    let closed = parser.on_input_closed().unwrap();
+    assert_eq!(closed.completeness, InputCompleteness::Complete);
+    merge_hlog_output(&mut output, closed.output);
+    println!(
+        "file_bytes={} channels={} preview_samples={} parser_bytes={} source_samples={}",
+        file.metadata().unwrap().len(),
+        output.new_channels.len(),
+        output.channel_samples.len(),
+        parser.retained_memory_bytes(),
+        parser
+            .plot_series
+            .values()
+            .map(|series| series.total_sample_count)
+            .sum::<u64>()
+    );
+    let first = &output.new_channels[0].channel_key;
+    let query = parser
+        .query_plot_data(&plot_query(first, None, None, 1000))
+        .unwrap();
+    assert!(!query.series[0].points.is_empty());
+    if let Some(path) = std::env::var_os("UAV_GCS_HLOG_OUTPUT") {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Events<'a> {
+            descriptors: &'a [ChannelDescriptor],
+            samples: &'a [ChannelSample],
+            messages: &'a [DecodedMessage],
+            logs: &'a [SessionLogEntry],
+        }
+        let writer = BufWriter::new(std::fs::File::create(path).unwrap());
+        serde_json::to_writer(
+            writer,
+            &Events {
+                descriptors: &output.new_channels,
+                samples: &output.channel_samples,
+                messages: &output.decoded_messages,
+                logs: &output.logs,
+            },
+        )
+        .unwrap();
+    }
+}
+
 const LATEST_SCHEMA: &str = concat!(
     "format: hlog\n",
     "version: 2\n",

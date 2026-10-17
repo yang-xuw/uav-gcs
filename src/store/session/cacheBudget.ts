@@ -15,6 +15,7 @@ const telemetryMaps = [
   'channelDescriptorsBySession', 'mavlinkParamsBySession', 'mavlinkAutopilotVersionsBySession',
   'mavlinkProtocolStatsBySession', 'peersBySession', 'remoteLogCatalogBySession',
   'remoteLogDownloadsBySession', 'remoteLogDeletesBySession',
+  'mavlinkShellOutputBySession',
 ] as const;
 
 function usage(state: SessionState, id: string): CacheUsage {
@@ -35,6 +36,13 @@ function trimLiveHistory(state: SessionState, id: string, excess: number): Sessi
   const frames = state.rawFramesBySession[id] ?? [];
   const trimmed = trimRawHistory(frames, excess);
   excess -= trimmed.freed;
+  const shell = state.mavlinkShellOutputBySession[id] ?? [];
+  let droppedShell = 0;
+  while (droppedShell < shell.length && excess > 0) excess -= 8 + estimatedBytes(shell[droppedShell++]);
+  if (droppedShell) state = {
+    ...state,
+    mavlinkShellOutputBySession: { ...state.mavlinkShellOutputBySession, [id]: shell.slice(droppedShell) },
+  };
   let samples = state.channelSamplesBySession[id] ?? {};
   let evictedSamples = 0;
   // Trim the oldest channel history first; retain current data when possible.
@@ -91,7 +99,6 @@ function applyConfiguredLimits(previous: SessionState, state: SessionState): Ses
     const frames = state.rawFramesBySession[id];
     const logs = state.logsBySession[id];
     const groups = state.decodedGroupsBySession[id];
-    const samples = state.channelSamplesBySession[id];
     if (frames && frames.length > limits.rawFrames) state = {
       ...state,
       rawFramesBySession: { ...state.rawFramesBySession, [id]: frames.slice(-limits.rawFrames) },
@@ -102,13 +109,6 @@ function applyConfiguredLimits(previous: SessionState, state: SessionState): Ses
         ...state.decodedGroupsBySession,
         [id]: Object.fromEntries(Object.entries(groups).sort(([, a], [, b]) => b.lastSeenMs - a.lastSeenMs).slice(0, limits.decodedMessages)),
       }
-    };
-    if (samples && Object.values(samples).some(buffer => buffer.length > limits.numericSamplesPerChannel)) state = {
-      ...state,
-      channelSamplesBySession: {
-        ...state.channelSamplesBySession,
-        [id]: Object.fromEntries(Object.entries(samples).map(([key, buffer]) => [key, buffer.retainLast(limits.numericSamplesPerChannel)])),
-      },
     };
   }
   return state;
@@ -129,35 +129,30 @@ export function enforceCacheBudget(previous: SessionState, candidate: SessionSta
   const readings: Record<string, CacheUsage> = {};
   for (const id of state.sessionOrder) {
     if (!state.sessionsById[id]) continue;
-    let reading = usage(state, id);
-    const limit = sessionBufferLimits(state.sessionsById[id]).memoryBytes;
-    if (reading.estimatedBytes > limit) {
-      state = trimLiveHistory(state, id, reading.estimatedBytes - limit + Math.min(limit / 20, 1024 * 1024));
-      reading = usage(state, id);
-      if (reading.estimatedBytes > limit) {
-        state = rejectSessionData(state, id, `Session cache exceeds ${Math.round(limit / 1048576)} MiB. Data collection stopped; source files are unchanged.`);
-        reading = usage(state, id);
-      }
-    }
-    readings[id] = reading;
+    readings[id] = usage(state, id);
   }
   let total = Object.values(readings).reduce((sum, item) => sum + item.estimatedBytes, 0);
+  // Native connection/archive entry points obtain a measurement before admitting data.
+  // Browser previews and pure store tests can run without an OS memory provider.
+  const budget = state.cacheBudgetBytes ?? Infinity;
   const receivedData = (id: string) => telemetryMaps.some(key => previous[key][id] !== candidate[key][id]);
   for (const id of [...state.sessionOrder].sort((a, b) => Number(receivedData(a)) - Number(receivedData(b))
     || (readings[b]?.estimatedBytes ?? 0) - (readings[a]?.estimatedBytes ?? 0))) {
-    if (total <= state.cacheBudgetBytes) break;
+    if (total <= budget) break;
     if (!readings[id]) continue;
-    state = trimLiveHistory(state, id, total - state.cacheBudgetBytes + 1024 * 1024);
+    state = trimLiveHistory(state, id, total - budget + 1024 * 1024);
     const next = usage(state, id);
     total += next.estimatedBytes - readings[id].estimatedBytes;
     readings[id] = next;
   }
-  // Files are never silently shortened to satisfy a memory budget.
+  // Stop new growth; a memory reading alone must never delete a completed file.
   for (const id of [...state.sessionOrder].reverse()) {
-    if (total <= state.cacheBudgetBytes) break;
+    if (total <= budget) break;
     if (!readings[id]) continue;
-    if (previous.cacheBudgetBytes === candidate.cacheBudgetBytes && !telemetryMaps.some(key => previous[key][id] !== candidate[key][id]) && previous.sessionsById[id] === candidate.sessionsById[id]) continue;
-    state = rejectSessionData(state, id, `Total session cache exceeds ${Math.round(state.cacheBudgetBytes / 1048576)} MiB. Close an unused session and reopen this source.`);
+    if (readings[id].estimatedBytes <= (previous.cacheUsageBySession[id]?.estimatedBytes ?? 0)) continue;
+    const memory = state.resourceStats?.memory;
+    const detail = memory ? ` System available: ${Math.round(memory.availableBytes / 1048576)} MiB; reserved: ${Math.round(memory.reserveBytes / 1048576)} MiB.` : '';
+    state = rejectSessionData(state, id, `Session cache exceeds the current available memory budget (${Math.round(budget / 1048576)} MiB).${detail} Close other logs or applications and retry.`);
     const next = usage(state, id);
     total += next.estimatedBytes - readings[id].estimatedBytes;
     readings[id] = next;

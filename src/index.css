@@ -10,7 +10,7 @@
   border-radius: 6px 0 0;
   background: rgb(var(--color-slate-950) / 0.78);
   color: rgb(var(--color-slate-500));
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .flight-map .leaflet-control-attribution a {
@@ -171,7 +171,7 @@
   --social-bg: rgb(var(--color-slate-800) / 0.5);
   --shadow: rgba(0, 0, 0, 0.4) 0 10px 15px -3px,
     rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  --plot-axis: #475569;
+  --plot-axis: #94a3b8;
   --plot-grid: #1e293b;
   --plot-series-1: #22d3ee;
   --plot-series-2: #f59e0b;
@@ -186,7 +186,7 @@
   --scrollbar-thumb: #475569;
   --scrollbar-thumb-hover: #64748b;
 
-  font: 18px/145% var(--sans);
+  font: 16px/1.5 var(--sans);
   letter-spacing: 0.18px;
   color-scheme: dark;
   color: var(--text);
@@ -195,14 +195,6 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
-}
-
-[data-density='compact'] {
-  font-size: 16px;
 }
 
 [data-theme='light'] {

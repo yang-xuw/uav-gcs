@@ -13,8 +13,8 @@ import { RawTextIndex, type TextDisplayRow } from './io/RawTextIndex';
 // Constants
 // ---------------------------------------------------------------------------
 
-const ROW_HEIGHT_PX = 22;
-const HEADER_HEIGHT_PX = 24;
+const ROW_HEIGHT_PX = 24;
+const HEADER_HEIGHT_PX = 26;
 const OVERSCAN_ROWS = 12;
 const FALLBACK_VIEWPORT_HEIGHT = 420;
 const HORIZONTAL_SCROLLBAR_GUTTER_PX = 18;
@@ -23,8 +23,8 @@ const WHEEL_DELTA_LINE = 1;
 const WHEEL_DELTA_PAGE = 2;
 const WHEEL_LINE_DELTA_PX = 32;
 const DATA_ROW_FIXED_WIDTH_PX = 284;
-const HEX_CHAR_WIDTH_PX = 6.7;
-const TEXT_CHAR_WIDTH_PX = 6.7;
+const HEX_CHAR_WIDTH_PX = 7.3;
+const TEXT_CHAR_WIDTH_PX = 7.3;
 const MIN_TEXT_CHARS_PER_ROW = 8;
 
 // ---------------------------------------------------------------------------
@@ -112,7 +112,7 @@ function RawFrameHeader({
 }) {
   return (
     <div
-      className={`sticky top-0 z-10 flex items-center gap-2 border-b border-slate-800 bg-slate-950/95 font-mono text-[10px] uppercase leading-none tracking-normal text-slate-500 backdrop-blur ${showHex ? 'w-max min-w-full' : 'min-w-full'
+      className={`sticky top-0 z-10 flex items-center gap-2 border-b border-slate-800 bg-slate-950/95 font-mono text-xs uppercase leading-none tracking-normal text-slate-500 backdrop-blur ${showHex ? 'w-max min-w-full' : 'min-w-full'
         }`}
       style={{ height: HEADER_HEIGHT_PX, width: showHex ? rowWidth : undefined }}
     >
@@ -137,7 +137,7 @@ const HexFrameRow = memo(function HexFrameRow({
 }) {
   return (
     <div
-      className="absolute left-0 flex w-max min-w-full items-center gap-2 border-b border-slate-800/50 font-mono text-[11px] leading-none"
+      className="absolute left-0 flex w-max min-w-full items-center gap-2 border-b border-slate-800/50 font-mono text-xs leading-none"
       style={{ top, height: ROW_HEIGHT_PX, width: rowWidth }}
     >
       <span className="w-28 shrink-0 text-slate-500">{fmtTs(frame.timestampMs)}</span>
@@ -150,7 +150,7 @@ const HexFrameRow = memo(function HexFrameRow({
       >
         {sourceLabel(frame)}
       </span>
-      <span className="whitespace-pre font-mono text-[11px] text-slate-300">
+      <span className="whitespace-pre font-mono text-xs text-slate-300">
         {frame.hexPreview}
       </span>
     </div>
@@ -168,7 +168,7 @@ const TextFrameRow = memo(function TextFrameRow({
 
   return (
     <div
-      className="absolute left-0 right-0 flex min-w-0 items-center gap-2 border-b border-slate-800/50 font-mono text-[11px] leading-none"
+      className="absolute left-0 right-0 flex min-w-0 items-center gap-2 border-b border-slate-800/50 font-mono text-xs leading-none"
       style={{ top, height: ROW_HEIGHT_PX }}
     >
       <span className={`w-28 shrink-0 text-slate-500 ${metadataVisibility}`}>

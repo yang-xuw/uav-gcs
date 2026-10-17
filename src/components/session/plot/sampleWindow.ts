@@ -39,12 +39,8 @@ function bound(samples: SampleSeries, time: number, start: number, end: number, 
   return start;
 }
 
-export function sampleWindow(samples: SampleSeries, limit: number, range?: PlotAxisRange): SampleSeries {
-  // Retention is by arrival order, before sorting occasional out-of-order data.
-  const retained = samples.length > limit
-    ? samples instanceof ChannelSampleBuffer ? samples.retainLast(limit) : samples.slice(-limit)
-    : samples;
-  const ordered = orderedSamples(retained);
+export function sampleWindow(samples: SampleSeries, range?: PlotAxisRange): SampleSeries {
+  const ordered = orderedSamples(samples);
   if (!range || ordered.length === 0) return ordered;
   const first = Math.max(0, bound(ordered, range.min, 0, ordered.length, false) - 1);
   const after = bound(ordered, range.max, first, ordered.length, true);
@@ -55,12 +51,12 @@ export function sampleWindow(samples: SampleSeries, limit: number, range?: PlotA
 }
 
 export function sampleTimeRange(
-  map: ChannelSampleMap, keys: string[], limit: number, origin: number, mode: TimelineMode,
+  map: ChannelSampleMap, keys: string[], origin: number, mode: TimelineMode,
 ): PlotAxisRange | null {
   let min = Infinity;
   let max = -Infinity;
   for (const key of keys) {
-    const samples = sampleWindow(map[key] ?? [], limit);
+    const samples = sampleWindow(map[key] ?? []);
     if (!samples.length) continue;
     min = Math.min(min, samples.at(0)!.timestampMs);
     max = Math.max(max, samples.at(-1)!.timestampMs);

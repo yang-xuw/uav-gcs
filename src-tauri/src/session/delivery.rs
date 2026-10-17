@@ -1,4 +1,5 @@
 //! Credits bound serialized telemetry waiting for the frontend to apply it.
+use super::memory::{MemoryBudget, MemoryStats};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{
@@ -11,8 +12,6 @@ const MAX_IN_FLIGHT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_WORKER_FLIGHT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IN_FLIGHT_EVENTS: usize = 256;
 const MAX_WORKER_EVENTS: usize = 32;
-const MAX_PARSER_BYTES: usize = 256 * 1024 * 1024;
-const MAX_WORKER_PARSER_BYTES: usize = 128 * 1024 * 1024;
 const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Flight {
@@ -25,6 +24,8 @@ struct Ledger {
     bytes: usize,
     parsers: HashMap<u64, usize>,
     workers: HashMap<u64, Weak<FlowInner>>,
+    frontend_bytes: usize,
+    memory: MemoryBudget,
 }
 
 #[derive(Default)]
@@ -50,6 +51,8 @@ pub(crate) struct DeliveryStats {
     max_in_flight_bytes: usize,
     parser_bytes: usize,
     max_parser_bytes: usize,
+    cache_budget_bytes: usize,
+    memory: MemoryStats,
     waits: u64,
 }
 
@@ -95,16 +98,32 @@ impl EventDelivery {
         self.wake.notify_all();
     }
 
-    pub(crate) fn stats(&self) -> DeliveryStats {
-        let ledger = self.ledger.lock().unwrap();
-        DeliveryStats {
+    pub(crate) fn report_frontend_cache(&self, bytes: Option<usize>) {
+        if let Some(bytes) = bytes {
+            self.ledger.lock().unwrap().frontend_bytes = bytes;
+        }
+    }
+
+    pub(crate) fn stats(&self, frontend_bytes: Option<usize>) -> Result<DeliveryStats, String> {
+        let mut ledger = self.ledger.lock().unwrap();
+        if let Some(bytes) = frontend_bytes {
+            ledger.frontend_bytes = bytes;
+        }
+        let parser_bytes = ledger.parsers.values().sum::<usize>();
+        let retained = parser_bytes.saturating_add(ledger.frontend_bytes);
+        let memory = ledger.memory.refresh(retained, true)?;
+        Ok(DeliveryStats {
             in_flight_events: ledger.flights.len(),
             in_flight_bytes: ledger.bytes,
             max_in_flight_bytes: MAX_IN_FLIGHT_BYTES,
-            parser_bytes: ledger.parsers.values().sum(),
-            max_parser_bytes: MAX_PARSER_BYTES,
+            parser_bytes,
+            max_parser_bytes: memory
+                .data_budget_bytes
+                .saturating_sub(ledger.frontend_bytes),
+            cache_budget_bytes: memory.data_budget_bytes.saturating_sub(parser_bytes),
+            memory,
             waits: self.waits.load(Ordering::Relaxed),
-        }
+        })
     }
 }
 
@@ -213,12 +232,26 @@ impl ConnectionFlow {
             .filter(|(id, _)| **id != self.0.generation)
             .map(|(_, bytes)| bytes)
             .sum();
-        if bytes > MAX_WORKER_PARSER_BYTES || others + bytes > MAX_PARSER_BYTES {
+        let previous = ledger.parsers.get(&self.0.generation).copied().unwrap_or(0);
+        let retained = others
+            .saturating_add(previous)
+            .saturating_add(ledger.frontend_bytes);
+        let memory = match ledger.memory.refresh(retained, false) {
+            Ok(memory) => memory,
+            Err(error) => {
+                drop(ledger);
+                return Err(self.fail(error));
+            }
+        };
+        let next = others
+            .saturating_add(bytes)
+            .saturating_add(ledger.frontend_bytes);
+        if bytes > previous && next > memory.data_budget_bytes {
             drop(ledger);
-            return Err(self.fail(
-                "Parser memory budget reached; loading stopped and the source file is unchanged"
-                    .into(),
-            ));
+            return Err(self.fail(format!(
+                "Available memory budget reached; loading stopped. System available: {} MiB; reserved: {} MiB. Close other logs or applications and retry.",
+                memory.available_bytes / 1048576, memory.reserve_bytes / 1048576,
+            )));
         }
         ledger.parsers.insert(self.0.generation, bytes);
         Ok(())

@@ -360,6 +360,8 @@ pub enum LogLevel {
 pub struct ProtocolCommandRequest {
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_id: Option<String>,
     pub command_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -369,6 +371,19 @@ pub struct ProtocolCommandRequest {
 // ---------------------------------------------------------------------------
 // MAVLink parameters
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MavlinkShellOutputEvent {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
+    pub shell_id: String,
+    pub sequence: u64,
+    pub data: Vec<u8>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -18,7 +18,7 @@ describe('parameter virtual list', () => {
       renderParameter={param => <div data-param>{param.name}</div>} />);
     expect(container.querySelectorAll('[data-param]').length).toBeLessThan(40);
     expect(screen.getByText('PARAM_0')).toBeTruthy();
-    fireEvent.scroll(screen.getByTestId('parameter-scroll'), { target: { scrollTop: 34 * 4000 } });
+    fireEvent.scroll(screen.getByTestId('parameter-scroll'), { target: { scrollTop: 40 * 4000 } });
     expect(screen.getByText('PARAM_4000')).toBeTruthy();
     expect(container.querySelectorAll('[data-param]').length).toBeLessThan(50);
     rerender(<VirtualParameterList groups={[{ group: 'A', params: [params[4]] }]} metadata={{}} editingKey={null} resetKey="PARAM_4"

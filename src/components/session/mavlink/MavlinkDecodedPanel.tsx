@@ -106,7 +106,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
           value={inspector.query}
           onChange={(event) => inspector.setQuery(event.target.value)}
           placeholder="Search message, field, source..."
-          className="w-64 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
+          className="w-64 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
         />
         <PanelToolbarSpacer />
         <button
@@ -116,8 +116,8 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
           aria-pressed={inspector.paused}
           title={inspector.paused ? 'Resume MAVLink inspector' : 'Pause MAVLink inspector'}
           className={`rounded px-1 py-0.5 transition-colors ${inspector.paused
-              ? 'bg-amber-900/40 text-amber-300'
-              : 'text-slate-500 hover:text-slate-300'
+            ? 'bg-amber-900/40 text-amber-300'
+            : 'text-slate-500 hover:text-slate-300'
             }`}
         >
           {inspector.paused ? <Play size={12} /> : <Pause size={12} />}
@@ -126,7 +126,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
           type="button"
           onClick={clear}
           title="Clear decoded message history"
-          className="flex h-6 items-center gap-1 rounded px-2 text-[10px] text-slate-500 transition-colors hover:text-red-400 focus-visible:outline focus-visible:outline-1 focus-visible:outline-red-400"
+          className="flex h-6 items-center gap-1 rounded px-2 text-xs text-slate-500 transition-colors hover:text-red-400 focus-visible:outline focus-visible:outline-1 focus-visible:outline-red-400"
         >
           <Trash2 size={12} />
           <span>Clear</span>

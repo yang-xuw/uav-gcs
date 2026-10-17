@@ -1,4 +1,3 @@
-import { DEFAULT_CACHE_BUDGET_BYTES } from '../../models/bufferLimits';
 import type { SessionState } from './types';
 
 export const sessionScopedDefaults = {
@@ -11,6 +10,7 @@ export const sessionScopedDefaults = {
   decodedGroupsBySession: {},
   mavlinkAutopilotVersionsBySession: {},
   mavlinkParamsBySession: {},
+  mavlinkShellOutputBySession: {},
   mavlinkProtocolStatsBySession: {},
   channelDescriptorsBySession: {},
   channelSamplesBySession: {},
@@ -31,7 +31,9 @@ export const sessionScopedDefaults = {
 } satisfies Partial<SessionState>;
 
 export const initialSessionState = {
-  cacheBudgetBytes: DEFAULT_CACHE_BUDGET_BYTES,
+  cacheBudgetBytes: null,
+  resourceStats: null,
+  memoryMonitorError: null,
   cacheEstimatedBytes: 0,
   ...sessionScopedDefaults,
   sessionOrder: [],

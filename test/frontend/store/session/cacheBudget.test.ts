@@ -1,4 +1,4 @@
-import { MIB, sessionBufferLimits } from '@src/models/bufferLimits';
+import { MIB } from '@src/models/bufferLimits';
 import type { SessionConfig } from '@src/models/session';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -13,54 +13,96 @@ const samples = (id: string, count: number) => Array.from({ length: count }, (_,
 beforeEach(() => useSessionStore.setState(useSessionStore.getInitialState(), true));
 
 describe('telemetry cache budgets', () => {
+  it('loads a wide HLOG preview without expanding repeated sample identities beyond its budget', () => {
+    useSessionStore.setState({ cacheBudgetBytes: 128 * MIB });
+    const sessionId = '00000000-0000-4000-8000-000000000019';
+    const store = useSessionStore.getState();
+    store.addSession({
+      id: sessionId, name: 'Wide HLOG', parser: { id: 'hlog' },
+      transport: { kind: 'file', path: '/wide.hlog', readOnly: true },
+    });
+    for (let channel = 0; channel < 120; channel++) {
+      const channelKey = `hlog.control_target.desired_angular_vel.${channel}`;
+      store.applyChannelSamples(Array.from({ length: 4000 }, (_, i) => ({ sessionId, channelKey, timestampMs: i * 10, value: i / 3 })));
+    }
+    store.applySessionStatus({ sessionId, status: 'ready' });
+    const state = useSessionStore.getState();
+    expect(state.cacheErrorsBySession[sessionId]).toBeUndefined();
+    expect(state.sessionStatusById[sessionId]).toBe('ready');
+    expect(state.cacheUsageBySession[sessionId].samples).toBe(480000);
+    expect(state.cacheEstimatedBytes).toBeLessThan(16 * MIB);
+    expect(state.cacheUsageBySession[sessionId].evictedSamples).toBe(0);
+  });
   it('uses normalized session limits for every history and persists changes in the configuration', () => {
     const store = useSessionStore.getState();
     store.addSession({
       ...config('s'),
-      limits: { numericSamplesPerChannel: 100, rawFrames: 100, logs: 2, decodedMessages: 2 },
+      limits: { rawFrames: 100, logs: 2, decodedMessages: 2 },
     });
     store.applyChannelSamples(samples('s', 300));
     store.applyLogs(Array.from({ length: 10 }, (_, i) => ({ sessionId: 's', timestampMs: i, level: 'info', message: String(i) })));
     store.applyDecodedMessages(Array.from({ length: 10 }, (_, i) => ({ sessionId: 's', messageKey: String(i), messageName: String(i), timestampMs: i, fields: [] })));
     let state = useSessionStore.getState();
-    expect(state.channelSamplesBySession.s.v.length).toBe(100);
+    expect(state.channelSamplesBySession.s.v.length).toBe(300);
     expect(state.logsBySession.s.map(log => log.message)).toEqual(['8', '9']);
     expect(Object.keys(state.decodedGroupsBySession.s)).toHaveLength(2);
     state.setRawFrameLimit('s', NaN);
     state = useSessionStore.getState();
     expect(state.sessionsById.s.limits?.rawFrames).toBe(10000);
-    state.setChannelSampleLimit('s', 200);
-    expect(sessionBufferLimits(useSessionStore.getState().sessionsById.s).numericSamplesPerChannel).toBe(200);
   });
 
   it('bounds live data by estimated bytes across multiple sessions and retains recent samples', () => {
-    useSessionStore.setState({ cacheBudgetBytes: 2 * MIB });
+    useSessionStore.setState({ cacheBudgetBytes: 384 * 1024 });
     const store = useSessionStore.getState();
     store.addSession(config('a')); store.addSession(config('b'));
     store.applyChannelSamples(samples('a', 10000));
     store.applyChannelSamples(samples('b', 20000));
     const state = useSessionStore.getState();
-    expect(state.cacheEstimatedBytes).toBeLessThanOrEqual(2 * MIB);
+    expect(state.cacheEstimatedBytes).toBeLessThanOrEqual(384 * 1024);
     expect(state.channelSamplesBySession.b.v.at(-1)?.value).toBe(19999);
     expect(Object.values(state.cacheUsageBySession).reduce((sum, usage) => sum + usage.evictedSamples, 0)).toBeGreaterThan(0);
   });
 
-  it('enforces a smaller session budget and applies lower configured counts immediately', () => {
+  it('reclaims live history when available memory falls and retains the newest samples', () => {
+    useSessionStore.setState({ cacheBudgetBytes: 32 * MIB });
     const store = useSessionStore.getState();
-    store.addSession({ ...config('s'), limits: { memoryBytes: 16 * MIB } });
-    store.applyChannelSamples(samples('s', 100000));
+    store.addSession(config('s'));
+    for (let start = 0; start < 1200000; start += 20000) {
+      store.applyChannelSamples(samples('s', 20000).map(sample => ({ ...sample, timestampMs: sample.timestampMs + start, value: sample.value + start })));
+    }
     let state = useSessionStore.getState();
+    expect(state.channelSamplesBySession.s.v.length).toBe(1200000);
+    expect(state.cacheUsageBySession.s.evictedSamples).toBe(0);
+    useSessionStore.setState({ cacheBudgetBytes: 16 * MIB });
+    state = useSessionStore.getState();
     expect(state.cacheEstimatedBytes).toBeLessThanOrEqual(16 * MIB);
     expect(state.cacheUsageBySession.s.evictedSamples).toBeGreaterThan(0);
-    state.replaceSession({ ...config('s'), limits: { numericSamplesPerChannel: 100 } });
-    state = useSessionStore.getState();
-    expect(state.channelSamplesBySession.s.v.length).toBe(100);
-    expect(state.channelSamplesBySession.s.v.at(-1)?.value).toBe(99999);
-    expect(state.sessionsById.s.limits?.memoryBytes).toBe(16 * MIB);
+    expect(state.channelSamplesBySession.s.v.at(-1)?.value).toBe(1199999);
+  });
+
+  it('preserves completed files under memory pressure but rejects a new file that cannot fit', () => {
+    useSessionStore.setState({ cacheBudgetBytes: MIB });
+    const store = useSessionStore.getState();
+    const file = (id: string): SessionConfig => ({
+      ...config(id),
+      transport: { kind: 'file', path: `/${id}.ulg`, readOnly: true },
+      parser: { id: 'ulg' },
+    });
+    store.addSession(file('opened'));
+    store.applyChannelSamples(samples('opened', 10000));
+    store.applySessionStatus({ sessionId: 'opened', status: 'ready' });
+    const original = useSessionStore.getState().channelSamplesBySession.opened;
+    useSessionStore.setState({ cacheBudgetBytes: 128 * 1024 });
+    expect(useSessionStore.getState().channelSamplesBySession.opened).toBe(original);
+    expect(useSessionStore.getState().sessionStatusById.opened).toBe('ready');
+    store.addSession(file('new'));
+    store.applyChannelSamples(samples('new', 1000));
+    expect(useSessionStore.getState().sessionStatusById.new).toBe('error');
+    expect(useSessionStore.getState().channelSamplesBySession.opened).toBe(original);
   });
 
   it('stops a file that cannot fit without silently truncating it or allowing ready to overwrite the error', () => {
-    useSessionStore.setState({ cacheBudgetBytes: MIB });
+    useSessionStore.setState({ cacheBudgetBytes: 128 * 1024 });
     const store = useSessionStore.getState();
     store.addSession({
       ...config('f'),

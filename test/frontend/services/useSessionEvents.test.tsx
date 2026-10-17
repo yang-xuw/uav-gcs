@@ -24,6 +24,19 @@ beforeEach(() => {
 });
 
 describe('session event ordering', () => {
+  it('rejects shell output from a previous connection and clears it on reconnect', async () => {
+    renderHook(() => useSessionEvents());
+    await act(async () => { });
+    const send = (generation: number, name: string, payload: unknown) => events.get('session-event')!({ payload: { sessionId: 's', generation, name, payload } });
+    const chunk = (shellId: string) => [{ sessionId: 's', shellId, sequence: 1, data: [65] }];
+    act(() => {
+      send(1, 'session-mavlink-shell-output', chunk('old'));
+      send(2, 'session-status', { sessionId: 's', status: 'connecting' });
+      send(1, 'session-mavlink-shell-output', chunk('old'));
+      send(2, 'session-mavlink-shell-output', chunk('current'));
+    });
+    expect(useSessionStore.getState().mavlinkShellOutputBySession.s.map(item => item.shellId)).toEqual(['current']);
+  });
   it('applies pending sample batches before marking a file ready', async () => {
     renderHook(() => useSessionEvents());
     await act(async () => { });
@@ -144,6 +157,7 @@ it('accepts the Rust-generated event contracts through the real frontend event b
   expect(state.channelSamplesBySession.s.v.at(0)?.value).toBe(1.25);
   expect(state.decodedGroupsBySession.s.m.lastMessage.fields).toHaveLength(4);
   expect(Object.values(state.mavlinkParamsBySession.s)[0].name).toBe('GAIN');
+  expect(state.mavlinkShellOutputBySession.s[0].data).toEqual([110, 115, 104, 62, 32]);
   expect(state.remoteLogDownloadsBySession.s.p.state).toBe('error');
 });
 
@@ -172,12 +186,15 @@ it('acknowledges telemetry only after the store has applied its batch', async ()
     });
   });
   expect(useSessionStore.getState().channelSamplesBySession.s.v.at(0)?.value).toBe(5);
-  expect(invoke).toHaveBeenCalledWith('acknowledge_session_events', { acknowledgements: [{ deliveryId: 7, error: undefined }] });
+  expect(invoke).toHaveBeenCalledWith('acknowledge_session_events', {
+    acknowledgements: [{ deliveryId: 7, error: undefined }],
+    frontendCacheBytes: useSessionStore.getState().cacheEstimatedBytes,
+  });
 });
 
 it('rejects a file over budget through its acknowledgement and discards later batches', async () => {
   const { invoke } = await import('@tauri-apps/api/core');
-  useSessionStore.setState({ cacheBudgetBytes: 1024 * 1024 });
+  useSessionStore.setState({ cacheBudgetBytes: 128 * 1024 });
   renderHook(() => useSessionEvents());
   await act(async () => { });
   vi.mocked(invoke).mockClear();
@@ -198,7 +215,10 @@ it('rejects a file over budget through its acknowledgement and discards later ba
     });
   });
   expect(useSessionStore.getState().sessionStatusById.s).toBe('error');
-  expect(invoke).toHaveBeenCalledWith('acknowledge_session_events', { acknowledgements: [{ deliveryId: 8, error: expect.stringContaining('cache') }] });
+  expect(invoke).toHaveBeenCalledWith('acknowledge_session_events', {
+    acknowledgements: [{ deliveryId: 8, error: expect.stringContaining('cache') }],
+    frontendCacheBytes: 0,
+  });
   await act(async () => {
     events.get('session-event')!({
       payload: {
@@ -208,5 +228,8 @@ it('rejects a file over budget through its acknowledgement and discards later ba
     });
   });
   expect(useSessionStore.getState().channelSamplesBySession.s).toBeUndefined();
-  expect(invoke).toHaveBeenCalledWith('acknowledge_session_events', { acknowledgements: [{ deliveryId: 9, error: expect.stringContaining('cache') }] });
+  expect(invoke).toHaveBeenCalledWith('acknowledge_session_events', {
+    acknowledgements: [{ deliveryId: 9, error: expect.stringContaining('cache') }],
+    frontendCacheBytes: 0,
+  });
 });

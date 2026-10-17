@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
-import { useSessionStore } from '../../store/useSessionStore';
 import {
   sendSessionBytes,
   startSessionRepeatSend,
   stopSessionRepeatSend,
 } from '../../services/SessionBridge';
+import { useSessionStore } from '../../store/useSessionStore';
 
 const textEncoder = new TextEncoder();
 
@@ -185,8 +185,8 @@ export default function SendComposer({ sessionId }: Props) {
     : oneShotSending
       ? 'Sending...'
       : repeatCount === 0 ? 'Send ∞'
-      : repeatCount > 1 ? `Send x${repeatCount}`
-      : 'Send';
+        : repeatCount > 1 ? `Send x${repeatCount}`
+          : 'Send';
 
   return (
     <div className="flex flex-col bg-slate-950">
@@ -197,9 +197,8 @@ export default function SendComposer({ sessionId }: Props) {
             type="button"
             onClick={() => { setMode('text'); setError(null); }}
             aria-pressed={mode === 'text'}
-            className={`w-9 h-full text-[10px] transition-colors ${
-              mode === 'text' ? 'bg-emerald-900/40 text-emerald-300' : 'text-slate-500 hover:text-slate-300'
-            }`}
+            className={`w-9 h-full text-xs transition-colors ${mode === 'text' ? 'bg-emerald-900/40 text-emerald-300' : 'text-slate-500 hover:text-slate-300'
+              }`}
           >
             Text
           </button>
@@ -207,9 +206,8 @@ export default function SendComposer({ sessionId }: Props) {
             type="button"
             onClick={() => { setMode('hex'); setError(null); }}
             aria-pressed={mode === 'hex'}
-            className={`w-9 h-full text-[10px] border-l border-slate-700 transition-colors ${
-              mode === 'hex' ? 'bg-emerald-900/40 text-emerald-300' : 'text-slate-500 hover:text-slate-300'
-            }`}
+            className={`w-9 h-full text-xs border-l border-slate-700 transition-colors ${mode === 'hex' ? 'bg-emerald-900/40 text-emerald-300' : 'text-slate-500 hover:text-slate-300'
+              }`}
           >
             Hex
           </button>
@@ -217,7 +215,7 @@ export default function SendComposer({ sessionId }: Props) {
 
         <div className="flex-1" />
 
-        <span className="w-32 text-right text-[10px]">
+        <span className="w-32 text-right text-xs">
           {isFile ? (
             <span className="text-amber-500">Read-only (file)</span>
           ) : repeatSend ? (
@@ -253,7 +251,7 @@ export default function SendComposer({ sessionId }: Props) {
         />
 
         {/* Validation hints */}
-        <div className="h-4 text-[10px]">
+        <div className="h-4 text-xs">
           {mode === 'text' ? (
             !textValid && <span className="text-slate-600">Payload is empty (line ending only is valid)</span>
           ) : (
@@ -266,12 +264,12 @@ export default function SendComposer({ sessionId }: Props) {
 
         {/* Bottom row */}
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[10px] text-slate-500">Ending:</span>
+          <span className="text-xs text-slate-500">Ending:</span>
           <select
             value={lineEnding}
             onChange={(e) => setLineEnding(e.target.value as 'none' | 'lf' | 'crlf')}
             disabled={sending}
-            className="h-6 rounded border border-slate-700 bg-slate-800 px-1 text-[10px] text-slate-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+            className="h-6 rounded border border-slate-700 bg-slate-800 px-1 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
           >
             <option value="none">NONE</option>
             <option value="lf">LF</option>
@@ -281,7 +279,7 @@ export default function SendComposer({ sessionId }: Props) {
           <div className="flex-1" />
 
           {/* Repeat count */}
-          <span className="text-[10px] text-slate-500">Count:</span>
+          <span className="text-xs text-slate-500">Count:</span>
           <input
             type="number"
             value={repeatCount}
@@ -296,11 +294,11 @@ export default function SendComposer({ sessionId }: Props) {
             disabled={sending}
             min={0}
             max={100000}
-            className="w-10 h-6 bg-slate-800 border border-slate-700 rounded px-1 text-[11px] text-slate-200 font-mono text-center focus:outline-none focus:border-emerald-500 disabled:opacity-50 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            className="w-10 h-6 bg-slate-800 border border-slate-700 rounded px-1 text-xs text-slate-200 font-mono text-center focus:outline-none focus:border-emerald-500 disabled:opacity-50 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
           />
 
           {/* Interval */}
-          <span className="text-[10px] text-slate-500">Interval:</span>
+          <span className="text-xs text-slate-500">Interval:</span>
           <input
             type="number"
             value={intervalMs}
@@ -314,9 +312,9 @@ export default function SendComposer({ sessionId }: Props) {
             disabled={sending}
             min={1}
             max={100000}
-            className="w-11 h-6 bg-slate-800 border border-slate-700 rounded px-1 text-[11px] text-slate-200 font-mono text-center focus:outline-none focus:border-emerald-500 disabled:opacity-50 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            className="w-11 h-6 bg-slate-800 border border-slate-700 rounded px-1 text-xs text-slate-200 font-mono text-center focus:outline-none focus:border-emerald-500 disabled:opacity-50 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
           />
-          <span className="text-[10px] text-slate-600">ms</span>
+          <span className="text-xs text-slate-600">ms</span>
 
           {/* Send / Stop — fixed width prevents layout shift */}
           <button
@@ -325,11 +323,10 @@ export default function SendComposer({ sessionId }: Props) {
               else void startSend();
             }}
             disabled={oneShotSending || (!repeatSending && (!canSend || !canSubmit))}
-            className={`w-36 py-1 text-xs rounded transition-colors ${
-              repeatSending
-                ? 'bg-red-800 hover:bg-red-700 text-red-200'
-                : 'bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-100'
-            }`}
+            className={`w-36 py-1 text-xs rounded transition-colors ${repeatSending
+              ? 'bg-red-800 hover:bg-red-700 text-red-200'
+              : 'bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-700 disabled:text-slate-500 text-emerald-100'
+              }`}
           >
             {btnLabel}
           </button>

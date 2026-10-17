@@ -103,7 +103,7 @@ function ConnectionHealth({ sessionId }: { sessionId: string; }) {
 
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded border px-2 text-[10px] tabular-nums max-[760px]:hidden ${tone}`}
+      className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded border px-2 text-xs tabular-nums max-[760px]:hidden ${tone}`}
       title={`${label}; ${Math.round(health.bytesPerSecond)} bytes/s${lossLabel}`}
     >
       <Activity size={12} />
@@ -158,7 +158,7 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
         title={buttonTitle}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="inline-flex h-7 max-w-56 items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-300 transition-colors hover:border-slate-600 hover:text-slate-100 max-[1000px]:max-w-36"
+        className="inline-flex h-7 max-w-56 items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 text-xs text-slate-300 transition-colors hover:border-slate-600 hover:text-slate-100 max-[1000px]:max-w-36"
       >
         <Users size={12} className="shrink-0 text-slate-500" />
         <span className="truncate">{buttonLabel}</span>
@@ -166,9 +166,9 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
       </button>
 
       <span
-        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[10px] tabular-nums max-[950px]:hidden ${connectedCount > 0
-            ? 'border-emerald-800/70 text-emerald-300'
-            : 'border-slate-800 text-slate-500'
+        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-xs tabular-nums max-[950px]:hidden ${connectedCount > 0
+          ? 'border-emerald-800/70 text-emerald-300'
+          : 'border-slate-800 text-slate-500'
           }`}
         title={`${connectedCount} connected / ${totalCount} known ${peerNoun}`}
       >
@@ -189,18 +189,18 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
             role="option"
             aria-selected={selectedPeerId === null}
             onClick={() => choosePeer(null)}
-            className={`flex w-full items-center justify-between px-2.5 py-2 text-left text-[11px] transition-colors ${selectedPeerId === null
-                ? 'bg-slate-800 text-slate-100'
-                : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+            className={`flex w-full items-center justify-between px-2.5 py-2 text-left text-xs transition-colors ${selectedPeerId === null
+              ? 'bg-slate-800 text-slate-100'
+              : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
               }`}
           >
             <span>{allLabel}</span>
-            <span className="text-[10px] text-slate-500">{totalCount} known</span>
+            <span className="text-xs text-slate-500">{totalCount} known</span>
           </button>
 
           <div className="max-h-64 overflow-y-auto border-t border-slate-800">
             {sortedPeers.length === 0 ? (
-              <div className="px-2.5 py-3 text-[11px] text-slate-600">
+              <div className="px-2.5 py-3 text-xs text-slate-600">
                 No {peerNoun} observed yet.
               </div>
             ) : (
@@ -214,8 +214,8 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
                     aria-selected={selected}
                     onClick={() => choosePeer(peer.peerId)}
                     className={`flex w-full items-start gap-2 px-2.5 py-2 text-left transition-colors ${selected
-                        ? 'bg-slate-800 text-slate-100'
-                        : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                       }`}
                   >
                     <span
@@ -224,16 +224,16 @@ function PeerSelector({ sessionId, transport }: { sessionId: string; transport: 
                     />
                     <span className="min-w-0 flex-1">
                       <span className="flex min-w-0 items-center gap-2">
-                        <span className="truncate font-mono text-[11px]">{peer.peerId}</span>
-                        <span className="shrink-0 text-[10px] text-slate-600">
+                        <span className="truncate font-mono text-xs">{peer.peerId}</span>
+                        <span className="shrink-0 text-xs text-slate-600">
                           {peer.connected ? 'connected' : 'offline'}
                         </span>
                       </span>
-                      <span className="block truncate text-[10px] text-slate-500">
+                      <span className="block truncate text-xs text-slate-500">
                         {peer.peerAddr}
                       </span>
                     </span>
-                    <span className="shrink-0 text-[10px] text-slate-600">
+                    <span className="shrink-0 text-xs text-slate-600">
                       RX {formatPeerTime(peer.lastRxMs)}
                     </span>
                   </button>
@@ -375,7 +375,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         </span>
         <span className="min-w-0">
           <span className="block truncate text-sm font-semibold text-slate-100">{config.name}</span>
-          <span className="mt-0.5 block text-[11px] text-slate-500">
+          <span className="mt-0.5 block text-xs text-slate-500">
             {config.transport.kind.replace('-', ' ')} · {config.parser.id.toUpperCase()}
           </span>
         </span>
@@ -387,7 +387,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
 
         {repeatSend && (
           <span
-            className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-md border border-amber-800/70 bg-amber-950/50 px-2 text-[10px] font-medium leading-none text-amber-300"
+            className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-md border border-amber-800/70 bg-amber-950/50 px-2 text-xs font-medium leading-none text-amber-300"
             title={`Repeat transmission is running: ${formatRepeatSendProgress(repeatSend)}`}
           >
             <SendHorizontal size={11} />
@@ -396,22 +396,22 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         )}
 
         {isArchive && (
-          <span className="rounded-md bg-cyan-950/60 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-cyan-300 max-[1050px]:hidden">
+          <span className="rounded-md bg-cyan-950/60 px-2 py-1 text-xs font-medium uppercase tracking-wide text-cyan-300 max-[1050px]:hidden">
             Archive
           </span>
         )}
 
         {isFile && !isArchive && (
-          <span className="rounded-md bg-amber-950/50 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-amber-400 max-[1050px]:hidden">
+          <span className="rounded-md bg-amber-950/50 px-2 py-1 text-xs font-medium uppercase tracking-wide text-amber-400 max-[1050px]:hidden">
             Read-only
           </span>
         )}
 
         {isFile && !isArchive && completenessLabel && (
           <span
-            className={`rounded-md px-2 py-1 text-[10px] font-medium uppercase tracking-wide max-[1120px]:hidden ${completenessLabel === 'COMPLETE'
-                ? 'bg-emerald-950/50 text-emerald-400'
-                : 'bg-amber-950/50 text-amber-400'
+            className={`rounded-md px-2 py-1 text-xs font-medium uppercase tracking-wide max-[1120px]:hidden ${completenessLabel === 'COMPLETE'
+              ? 'bg-emerald-950/50 text-emerald-400'
+              : 'bg-amber-950/50 text-amber-400'
               }`}
           >
             {completenessLabel}

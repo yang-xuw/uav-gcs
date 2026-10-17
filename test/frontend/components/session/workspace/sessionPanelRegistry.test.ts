@@ -1,5 +1,3 @@
-import { describe, expect, it } from 'vitest';
-import type { ParserCapabilities, SessionConfig } from '@src/models/session';
 import {
   BASE_SESSION_PANEL_DESCRIPTORS,
   getAvailableBaseSessionPanels,
@@ -7,6 +5,8 @@ import {
   SESSION_PANEL_REGISTRY,
 } from '@src/components/session/workspace/sessionPanelRegistry';
 import { resolveActiveSessionPanel } from '@src/components/session/workspace/useSessionPanelNavigation';
+import type { ParserCapabilities, SessionConfig } from '@src/models/session';
+import { describe, expect, it } from 'vitest';
 
 const noCapabilities: ParserCapabilities = {
   decodedView: false,
@@ -42,6 +42,7 @@ describe('session panel registry', () => {
       'logs',
       'mavlink-params',
       'mavlink-sdlogs',
+      'mavlink-shell',
       'plot',
       'protocol',
       'terminal',
@@ -111,6 +112,17 @@ describe('session panel registry', () => {
     expect(descriptor.isAvailable({
       config: sessionConfig(),
       capabilities: noCapabilities,
+    })).toBe(false);
+  });
+
+  it('offers Shell only for live MAVLink connections', () => {
+    const shell = getSessionPanelDescriptor('mavlink-shell');
+    expect(shell.kind).toBe('dynamic');
+    expect(shell.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' } }), capabilities: fullCapabilities })).toBe(true);
+    expect(shell.isAvailable({ config: sessionConfig(), capabilities: noCapabilities })).toBe(false);
+    expect(shell.isAvailable({
+      config: sessionConfig({ parser: { id: 'mavlink' }, transport: { kind: 'file', path: '/log.ugs', readOnly: true } }),
+      capabilities: fullCapabilities,
     })).toBe(false);
   });
 });

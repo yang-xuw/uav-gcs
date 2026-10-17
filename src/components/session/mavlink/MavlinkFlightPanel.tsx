@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MavlinkToolPanelTabId } from '../../../models/sessionWorkspace';
+import { useSessionStore } from '../../../store/useSessionStore';
 import FlightHud from './flight/FlightHud';
 import FlightMap from './flight/FlightMap';
 import FlightStatusBar, { type FlightDetailId } from './flight/FlightStatusBar';
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
+  const showShell = useSessionStore(state => state.sessionsById[sessionId]?.transport.kind !== 'file');
   const { flight, position, isLive } = useMavlinkFlightPanel(sessionId);
   const [selectedDetail, setSelectedDetail] = useState<FlightDetailId | null>(null);
   const statusAreaRef = useRef<HTMLElement | null>(null);
@@ -61,7 +63,7 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
           />
           <div className="h-6 w-px shrink-0 bg-slate-800" aria-hidden="true" />
           <div className="shrink-0">
-            <OverviewToolActions onOpenPanel={onOpenPanel} />
+            <OverviewToolActions onOpenPanel={onOpenPanel} showShell={showShell} />
           </div>
           {selectedDetail && (
             <FlightStatusDetails

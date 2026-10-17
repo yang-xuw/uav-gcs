@@ -4,6 +4,7 @@ import type {
   DecodedMessage,
   MavlinkAutopilotVersion,
   MavlinkParameterValue,
+  MavlinkShellOutput,
   RawFrameEvent,
   RemoteLogCatalogSnapshot,
   RemoteLogDeleteProgress,
@@ -23,6 +24,7 @@ interface SessionEventPayloads {
   'session-channel-samples': ChannelSample[];
   'session-logs': SessionLogEntry | SessionLogEntry[];
   'session-mavlink-params': MavlinkParameterValue[];
+  'session-mavlink-shell-output': MavlinkShellOutput[];
   'session-mavlink-autopilot-versions': MavlinkAutopilotVersion[];
   'session-peers': SessionPeerSnapshotEvent;
   'session-remote-log-catalog': RemoteLogCatalogSnapshot;

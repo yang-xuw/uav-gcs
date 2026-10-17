@@ -2,6 +2,7 @@
 import type { SessionConfig } from '../models/session';
 import { isSessionArchiveConfig } from '../models/sessionSource';
 import { useSessionStore } from '../store/useSessionStore';
+import { refreshMemoryBudget } from './memoryBudget';
 import * as bridge from './SessionBridge';
 
 const operations = new Map<string, symbol>();
@@ -45,6 +46,8 @@ export async function connectSession(sessionId: string): Promise<void> {
   store.setSessionWorkspaceError(sessionId, null);
   store.setSessionStatusLocally(sessionId, config.transport.kind === 'file' ? 'loading' : 'connecting');
   try {
+    await refreshMemoryBudget(true);
+    if (!current()) return;
     await bridge.connectSession(sessionId);
   } catch (error) {
     if (current()) reportFailure(sessionId, error);

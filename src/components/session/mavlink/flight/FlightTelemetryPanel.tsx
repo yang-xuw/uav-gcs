@@ -41,12 +41,11 @@ export default function FlightTelemetryPanel({
       <div className="divide-y divide-slate-800">
         {values.map(({ label, value, detail }) => {
           const selected = detail !== null && selectedDetail === detail;
-          const className = `flex min-h-12 w-full min-w-0 items-center justify-between gap-4 px-4 py-2 text-left transition-colors ${
-            selected ? 'bg-emerald-950/20' : detail ? 'hover:bg-slate-800/55' : ''
-          }`;
+          const className = `flex min-h-12 w-full min-w-0 items-center justify-between gap-4 px-4 py-2 text-left transition-colors ${selected ? 'bg-emerald-950/20' : detail ? 'hover:bg-slate-800/55' : ''
+            }`;
           const content = (
             <>
-              <div className="min-w-0 truncate text-[11px] font-medium text-slate-400">
+              <div className="min-w-0 truncate text-xs font-medium text-slate-400">
                 {label}
               </div>
               <div className="shrink-0 font-mono text-[16px] font-semibold tabular-nums text-slate-100">

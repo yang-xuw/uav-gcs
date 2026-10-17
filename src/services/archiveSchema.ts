@@ -1,10 +1,7 @@
 import {
   DEFAULT_MAX_RAW_FRAMES,
-  DEFAULT_MAX_SAMPLES_PER_CHANNEL,
   MAX_RAW_FRAMES,
-  MAX_SAMPLES_PER_CHANNEL,
   MIN_RAW_FRAMES,
-  MIN_SAMPLES_PER_CHANNEL,
 } from '../models/bufferLimits';
 import type { DecodedField, JsonValue, TransportConfig } from '../models/session';
 import { ARCHIVE_FORMAT, ARCHIVE_VERSION, type SessionArchiveV1 } from './archiveFormat';
@@ -55,8 +52,6 @@ const config = object({
     rawFrames: optional(count),
     decodedMessages: optional(count),
     logs: optional(count),
-    numericSamplesPerChannel: optional(count),
-    memoryBytes: optional(count),
   })),
 });
 const primitive = (value: unknown, path: string): string | number | boolean => {
@@ -139,9 +134,8 @@ export const readSessionArchive: Reader<SessionArchiveV1> = object({
   }),
   limits: fallback(object({
     rawFrames: boundedCount(MIN_RAW_FRAMES, MAX_RAW_FRAMES),
-    numericSamplesPerChannel: boundedCount(MIN_SAMPLES_PER_CHANNEL, MAX_SAMPLES_PER_CHANNEL)
   }),
-    () => ({ rawFrames: DEFAULT_MAX_RAW_FRAMES, numericSamplesPerChannel: DEFAULT_MAX_SAMPLES_PER_CHANNEL })),
+    () => ({ rawFrames: DEFAULT_MAX_RAW_FRAMES })),
   data: object({
     rawFrames: emptyArray(object({
       ...source, frameId: text, timestampMs: number, direction: oneOf('rx', 'tx'), sizeBytes: count,

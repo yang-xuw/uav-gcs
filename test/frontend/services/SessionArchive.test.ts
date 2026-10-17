@@ -63,7 +63,7 @@ describe('session archive round trip', () => {
     const store = useSessionStore.getState();
     store.replaceSession({
       ...store.sessionsById.s, limits: {
-        rawFrames: 300, numericSamplesPerChannel: 20000, logs: 25, decodedMessages: 40, memoryBytes: 32 * MIB,
+        rawFrames: 300, logs: 25, decodedMessages: 40,
       }
     });
     store.applyChannelSamples(Array.from({ length: 10000 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i })));
@@ -78,6 +78,30 @@ describe('session archive round trip', () => {
     await expect(openSessionArchivePath('/limits.ugs')).rejects.toThrow('cache');
     expect(useSessionStore.getState()).toBe(before);
   });
+});
+
+it('opens older archives without applying their obsolete sample count setting', async () => {
+  const store = useSessionStore.getState();
+  store.applyChannelSamples(Array.from({ length: 2500 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i })));
+  const archive = captureSessionArchive('s');
+  const legacy = {
+    ...archive,
+    limits: { ...archive.limits, numericSamplesPerChannel: 100 },
+    session: {
+      ...archive.session,
+      config: {
+        ...archive.session.config,
+        limits: { ...archive.session.config.limits, numericSamplesPerChannel: 100, memoryBytes: 128 * MIB },
+      },
+    },
+  };
+  bridge.loadSessionArchive.mockResolvedValue({ path: '/legacy.ugs', archiveJson: await serialize(legacy) });
+  const opened = await openSessionArchivePath('/legacy.ugs');
+  expect(useSessionStore.getState().channelSamplesBySession[opened.sessionId].v.length).toBe(2500);
+  const saved = captureSessionArchive(opened.sessionId);
+  expect(saved.limits).not.toHaveProperty('numericSamplesPerChannel');
+  expect(saved.session.config.limits).not.toHaveProperty('numericSamplesPerChannel');
+  expect(saved.session.config.limits).not.toHaveProperty('memoryBytes');
 });
 
 it.each([

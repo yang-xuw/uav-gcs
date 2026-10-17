@@ -23,7 +23,7 @@ export default function MavlinkMessageList({
 }: Props) {
   return (
     <div className="flex w-[30rem] shrink-0 flex-col border-r border-slate-800">
-      <div className="grid grid-cols-[minmax(0,1fr)_3.5rem_4.5rem_4rem_5.5rem] gap-2 border-b border-slate-800 bg-slate-900/80 px-3 py-1.5 text-[10px] uppercase text-slate-500">
+      <div className="grid grid-cols-[minmax(0,1fr)_3.5rem_4.5rem_4rem_5.5rem] gap-2 border-b border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs uppercase text-slate-500">
         <span>Message</span>
         <span>ID</span>
         <span>Source</span>
@@ -40,28 +40,28 @@ export default function MavlinkMessageList({
               type="button"
               onClick={() => onSelect(group.messageKey)}
               className={`grid w-full grid-cols-[minmax(0,1fr)_3.5rem_4.5rem_4rem_5.5rem] gap-2 border-b border-l-2 border-slate-800/60 px-3 py-2 text-left tabular-nums transition-colors ${selected
-                  ? 'border-l-emerald-400 bg-slate-800'
-                  : 'border-l-transparent hover:bg-slate-900'
+                ? 'border-l-emerald-400 bg-slate-800'
+                : 'border-l-transparent hover:bg-slate-900'
                 }`}
             >
               <span className="min-w-0">
-                <span className="block truncate font-mono text-[11px] text-slate-200">
+                <span className="block truncate font-mono text-xs text-slate-200">
                   {group.messageName}
                 </span>
-                <span className="block truncate text-[10px] text-slate-600">
+                <span className="block truncate text-xs text-slate-600">
                   {group.count.toLocaleString()} packets
                 </span>
               </span>
-              <span className="self-center font-mono text-[11px] text-slate-400">
+              <span className="self-center font-mono text-xs text-slate-400">
                 {mavlinkMessageIdLabel(group)}
               </span>
-              <span className="self-center font-mono text-[11px] text-cyan-400">
+              <span className="self-center font-mono text-xs text-cyan-400">
                 {mavlinkSourceLabel(group)}
               </span>
-              <span className="self-center font-mono text-[11px] text-slate-400">
+              <span className="self-center font-mono text-xs text-slate-400">
                 {rate.toFixed(1)}
               </span>
-              <span className="self-center font-mono text-[10px] text-slate-500">
+              <span className="self-center font-mono text-xs text-slate-500">
                 {formatMessageTimestamp(group.lastSeenMs)}
               </span>
             </button>
@@ -71,4 +71,3 @@ export default function MavlinkMessageList({
     </div>
   );
 }
-

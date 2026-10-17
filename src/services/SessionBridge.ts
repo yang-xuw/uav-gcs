@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { SessionDeliveryStats } from '../models/resources';
 import type { SessionEvent } from '../models/sessionEvents';
 
 import type {
@@ -139,20 +140,13 @@ export function onSessionEvent(callback: (event: SessionEvent) => void): Promise
   return listen<SessionEvent>('session-event', event => callback(event.payload));
 }
 
-export function acknowledgeSessionEvents(acknowledgements: { deliveryId: number; error?: string; }[]): Promise<void> {
-  return invoke('acknowledge_session_events', { acknowledgements });
+export function acknowledgeSessionEvents(acknowledgements: { deliveryId: number; error?: string; }[], frontendCacheBytes?: number): Promise<void> {
+  return invoke('acknowledge_session_events', { acknowledgements, frontendCacheBytes });
 }
 
-export interface SessionDeliveryStats {
-  inFlightEvents: number;
-  inFlightBytes: number;
-  maxInFlightBytes: number;
-  parserBytes: number;
-  maxParserBytes: number;
-  waits: number;
+export function sessionDeliveryStats(frontendCacheBytes: number): Promise<SessionDeliveryStats> {
+  return invoke('session_delivery_stats', { frontendCacheBytes });
 }
-
-export function sessionDeliveryStats(): Promise<SessionDeliveryStats> { return invoke('session_delivery_stats'); }
 
 // ---------------------------------------------------------------------------
 // Remote log convenience wrappers

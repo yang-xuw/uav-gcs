@@ -168,14 +168,14 @@ export default function AppLogPanel() {
       </div>
 
       {paused && (
-        <div className="shrink-0 border-b border-amber-900/40 bg-amber-950/20 px-6 py-1.5 text-[11px] text-amber-300">
+        <div className="shrink-0 border-b border-amber-900/40 bg-amber-950/20 px-6 py-1.5 text-xs text-amber-300">
           View paused at {pausedEntries.length} entries. Collection continues in the background.
         </div>
       )}
 
       <div ref={listRef} className="plot-scrollbar min-h-0 flex-1 overflow-auto">
         <div className="flex min-h-full min-w-[680px] flex-col">
-          <div className="sticky top-0 z-10 grid shrink-0 grid-cols-[96px_64px_120px_minmax(0,1fr)] gap-3 border-b border-slate-800 bg-slate-900/95 px-6 py-2 text-[10px] font-medium uppercase tracking-wide text-slate-600 backdrop-blur">
+          <div className="sticky top-0 z-10 grid shrink-0 grid-cols-[96px_64px_120px_minmax(0,1fr)] gap-3 border-b border-slate-800 bg-slate-900/95 px-6 py-2 text-xs font-medium uppercase tracking-wide text-slate-600 backdrop-blur">
             <span>Time</span>
             <span>Level</span>
             <span>Scope</span>
@@ -190,10 +190,10 @@ export default function AppLogPanel() {
               {filteredEntries.map((entry) => (
                 <div
                   key={entry.id}
-                  className="grid grid-cols-[96px_64px_120px_minmax(0,1fr)] items-start gap-3 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 font-mono text-[11px]"
+                  className="grid grid-cols-[96px_64px_120px_minmax(0,1fr)] items-start gap-3 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 font-mono text-xs"
                 >
                   <span className="text-slate-500">{formatTimestamp(entry.timestampMs)}</span>
-                  <span className={`rounded px-1.5 py-0.5 text-center text-[10px] uppercase ${levelClass(entry.level)}`}>
+                  <span className={`rounded px-1.5 py-0.5 text-center text-xs uppercase ${levelClass(entry.level)}`}>
                     {entry.level}
                   </span>
                   <span className="truncate text-slate-500" title={entry.scope}>{entry.scope}</span>

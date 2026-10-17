@@ -408,12 +408,12 @@ function MavlinkParameterPanelContent({
         <h3 className="shrink-0 text-xs font-semibold tracking-wider text-slate-400">
           PARAMETERS
         </h3>
-        <span className="font-mono text-[10px] tabular-nums text-slate-500">
+        <span className="font-mono text-xs tabular-nums text-slate-500">
           {progress.received.toLocaleString()}
           {progress.expected > 0 ? ` / ${progress.expected.toLocaleString()}` : ''}
         </span>
         {progress.expected > 0 && (
-          <span className={isComplete ? 'text-[10px] text-emerald-400' : 'text-[10px] text-amber-400'}>
+          <span className={isComplete ? 'text-xs text-emerald-400' : 'text-xs text-amber-400'}>
             {progress.percent.toFixed(0)}%
           </span>
         )}
@@ -421,7 +421,7 @@ function MavlinkParameterPanelContent({
           value={metadataPackId}
           onChange={(event) => setMetadataPackId(event.target.value)}
           title={firmwareStatusTitle}
-          className="h-6 rounded border border-slate-700 bg-slate-900 px-1 text-[10px] text-slate-300 outline-none focus:border-emerald-600"
+          className="h-6 rounded border border-slate-700 bg-slate-900 px-1 text-xs text-slate-300 outline-none focus:border-emerald-600"
         >
           <option value="auto">Auto: {metadataSelection.autoPack.label}</option>
           {metadataPacks.map((pack) => (
@@ -431,7 +431,7 @@ function MavlinkParameterPanelContent({
           ))}
         </select>
         <span
-          className={`font-mono text-[10px] tabular-nums ${metadataPackId !== 'auto'
+          className={`font-mono text-xs tabular-nums ${metadataPackId !== 'auto'
             ? 'text-cyan-400'
             : isMetadataVersionFallback
               ? 'text-amber-400'
@@ -451,7 +451,7 @@ function MavlinkParameterPanelContent({
             : 'FW unknown'}
         </span>
         <span
-          className="font-mono text-[10px] tabular-nums text-slate-500"
+          className="font-mono text-xs tabular-nums text-slate-500"
           title={`${metadataSelection.matched} parameters matched in ${metadataSelection.pack.label}`}
         >
           Meta {metadataCoverage}%
@@ -462,7 +462,7 @@ function MavlinkParameterPanelContent({
           onClick={handleRefresh}
           disabled={!isLive || refreshing}
           title={!isLive ? 'Session not connected' : 'Request all parameters'}
-          className="inline-flex h-6 items-center gap-1 rounded border border-emerald-700 bg-emerald-900/40 px-2 text-[10px] text-emerald-300 transition-colors hover:bg-emerald-800/40 disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex h-6 items-center gap-1 rounded border border-emerald-700 bg-emerald-900/40 px-2 text-xs text-emerald-300 transition-colors hover:bg-emerald-800/40 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
           <span>{refreshing ? 'Requesting' : 'Refresh'}</span>
@@ -481,23 +481,23 @@ function MavlinkParameterPanelContent({
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         placeholder="Search parameter..."
-        className="mb-2 w-full shrink-0 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
+        className="mb-2 w-full shrink-0 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
       />
 
       {!isLive && params.length === 0 && (
-        <div className="py-4 text-center text-[10px] text-slate-500">
+        <div className="py-4 text-center text-xs text-slate-500">
           Connect a live MAVLink session to read parameters.
         </div>
       )}
 
       {isLive && params.length === 0 && (
-        <div className="py-4 text-center text-[10px] text-slate-500">
+        <div className="py-4 text-center text-xs text-slate-500">
           Click Refresh to request the parameter list.
         </div>
       )}
 
       {params.length > 0 && filtered.length === 0 && (
-        <div className="py-4 text-center text-[10px] text-slate-500">
+        <div className="py-4 text-center text-xs text-slate-500">
           No matching parameters.
         </div>
       )}
@@ -517,7 +517,7 @@ function MavlinkParameterPanelContent({
             return (
               <div
                 key={key}
-                className="h-full grid grid-cols-[minmax(11rem,1.3fr)_8.5rem_4rem_7rem_4.5rem_5rem_4.5rem] gap-2 border-b border-slate-800 px-2 py-1.5 text-[10px] last:border-b-0"
+                className="h-full grid grid-cols-[minmax(11rem,1.3fr)_8.5rem_4rem_7rem_4.5rem_5rem_4.5rem] gap-2 border-b border-slate-800 px-2 py-1.5 text-xs last:border-b-0"
               >
                 <span
                   className="min-w-0"
@@ -527,7 +527,7 @@ function MavlinkParameterPanelContent({
                     {param.name}
                   </span>
                   {metadata?.summary && (
-                    <span className="block truncate text-[9px] text-slate-500">
+                    <span className="block truncate text-2xs text-slate-500">
                       {metadata.summary}
                     </span>
                   )}

@@ -82,21 +82,21 @@ export default function GenericDecodedMessagesPanel({ sessionId }: Props) {
           value={inspector.query}
           onChange={(event) => inspector.setQuery(event.target.value)}
           placeholder="Search..."
-          className="w-40 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
+          className="w-40 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
         />
         <PanelToolbarSpacer />
         <button
           onClick={inspector.togglePause}
-          className={`rounded px-2 py-0.5 text-[10px] ${inspector.paused
-              ? 'bg-amber-900/40 text-amber-300'
-              : 'text-slate-500 hover:text-slate-300'
+          className={`rounded px-2 py-0.5 text-xs ${inspector.paused
+            ? 'bg-amber-900/40 text-amber-300'
+            : 'text-slate-500 hover:text-slate-300'
             }`}
         >
           {inspector.paused ? 'Paused' : 'Pause'}
         </button>
         <button
           onClick={clear}
-          className="px-2 py-0.5 text-[10px] text-slate-500 transition-colors hover:text-red-400"
+          className="px-2 py-0.5 text-xs text-slate-500 transition-colors hover:text-red-400"
         >
           Clear
         </button>

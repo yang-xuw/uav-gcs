@@ -28,17 +28,17 @@ export default function GenericMessageList({
               key={group.messageKey}
               onClick={() => onSelect(group.messageKey)}
               className={`cursor-pointer border-b border-l-2 border-slate-800/50 px-2 py-1.5 transition-colors ${selected
-                  ? 'border-l-emerald-400 bg-slate-800'
-                  : 'border-l-transparent hover:bg-slate-900'
+                ? 'border-l-emerald-400 bg-slate-800'
+                : 'border-l-transparent hover:bg-slate-900'
                 }`}
             >
-              <div className="truncate font-mono text-[11px] text-slate-200">
+              <div className="truncate font-mono text-xs text-slate-200">
                 {group.messageName}
               </div>
-              <div className="truncate text-[10px] text-slate-600">
+              <div className="truncate text-xs text-slate-600">
                 {group.messageKey}
               </div>
-              <div className="mt-0.5 flex gap-3 text-[10px] tabular-nums">
+              <div className="mt-0.5 flex gap-3 text-xs tabular-nums">
                 <span className="text-slate-500">{group.count.toLocaleString()}</span>
                 <span className="text-cyan-500">{rate.toFixed(1)} Hz</span>
                 <span className="text-slate-600">
@@ -52,4 +52,3 @@ export default function GenericMessageList({
     </div>
   );
 }
-

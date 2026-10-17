@@ -424,6 +424,12 @@ impl SessionManager {
             .get(&session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
         ensure_worker_ready(handle, &session_id)?;
+        if request
+            .generation
+            .is_some_and(|generation| generation != handle.worker_id)
+        {
+            return Err("Protocol command belongs to a previous connection".into());
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
         handle
             .tx

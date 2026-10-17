@@ -1,5 +1,5 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 interface Props {
   children: ReactNode;
@@ -35,7 +35,7 @@ export default class AppErrorBoundary extends Component<Props, State> {
           <p className="mt-2 text-sm leading-6 text-slate-400">
             Session workers remain isolated in the backend. Try rendering the interface again.
           </p>
-          <pre className="plot-scrollbar mt-4 max-h-36 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 text-[11px] leading-5 text-red-300">
+          <pre className="plot-scrollbar mt-4 max-h-36 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs leading-5 text-red-300">
             {this.state.error.message}
           </pre>
           <button

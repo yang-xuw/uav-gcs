@@ -1,4 +1,3 @@
-import { normalizeChannelSampleLimit } from '../../models/bufferLimits';
 import { X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import 'uplot/dist/uPlot.min.css';
@@ -17,13 +16,11 @@ interface Props {
   config: PlotChartConfig;
   messageOptions: PlotMessageOption[];
   sampleMap: ChannelSampleMap;
-  maxDataPoints: number;
   sessionStartedAtMs: number;
   timelineMode: TimelineMode;
   indexedSource: boolean;
   onConfigChange: (next: PlotChartConfig) => void;
   onRemove: () => void;
-  onMaxDataPointsChange: (maxSamples: number) => void;
   clearEpoch: number;
 }
 
@@ -32,20 +29,17 @@ export default function PlotChartPanel({
   config,
   messageOptions,
   sampleMap,
-  maxDataPoints: configuredMaxDataPoints,
   sessionStartedAtMs,
   timelineMode,
   indexedSource,
   onConfigChange,
   onRemove,
-  onMaxDataPointsChange,
   clearEpoch,
 }: Props) {
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const xAxisChannelKey = config.xAxisChannelKey ?? '';
   const indexedTimeMode = indexedSource && !xAxisChannelKey;
   const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
-  const maxDataPoints = normalizeChannelSampleLimit(configuredMaxDataPoints);
   const fieldByKey = useMemo(() => {
     const map = new Map<string, PlotFieldOption>();
     for (const message of messageOptions) {
@@ -82,7 +76,7 @@ export default function PlotChartPanel({
   const runtimeConfig = useMemo(() => ({ ...config, decimalPlaces, hiddenChannelKeys }), [config, decimalPlaces, hiddenChannelKeys]);
   const { wrapperRef, plotHostRef, controllerRef, cursorInfo, indexed, plotTheme } = usePlotController({
     sessionId, config: runtimeConfig, fields: selectedFieldOptions,
-    sampleMap, maxDataPoints, sessionStartedAtMs, timelineMode, indexedSource, clearEpoch,
+    sampleMap, sessionStartedAtMs, timelineMode, indexedSource, clearEpoch,
   }, onConfigChange);
   const { response: indexedQueryResponse, loading: indexedQueryLoading, error: indexedQueryError } = indexed;
   const indexedSeriesByKey = useMemo(
@@ -97,7 +91,7 @@ export default function PlotChartPanel({
       (field) => (sampleMap[field.channelKey]?.length ?? 0) > 0,
     );
   const retainedSampleCounts = selectedFieldOptions.map((field) =>
-    Math.min(sampleMap[field.channelKey]?.length ?? 0, maxDataPoints),
+    sampleMap[field.channelKey]?.length ?? 0,
   );
   const minimumSampleCount = retainedSampleCounts.length > 0
     ? Math.min(...retainedSampleCounts)
@@ -160,14 +154,6 @@ export default function PlotChartPanel({
       ...config,
       decimalPlaces: normalizeDecimalPlaces(Number(value)),
     });
-  };
-
-  const commitMaxDataPoints = (input: HTMLInputElement) => {
-    const nextMaxDataPoints = normalizeChannelSampleLimit(Number(input.value));
-    input.value = String(nextMaxDataPoints);
-    if (nextMaxDataPoints === maxDataPoints) return;
-
-    onMaxDataPointsChange(nextMaxDataPoints);
   };
 
   const handleXAxisChange = (channelKey: string) => {
@@ -260,13 +246,11 @@ export default function PlotChartPanel({
           indexedQueryLoading,
           sampleCountTitle,
           sampleCountLabel,
-          maxDataPoints,
           decimalPlaces,
           indexedSource,
           handleFieldStripWheel,
           toggleField,
           handleXAxisChange,
-          commitMaxDataPoints,
           handleDecimalPlacesChange,
           handleResetZoom,
           toggleDragMode,
@@ -294,7 +278,7 @@ export default function PlotChartPanel({
             {selectedFieldOptions.map((field, index) => {
               const hidden = hiddenKeySet.has(field.channelKey);
               return (
-                <div key={field.channelKey} className="inline-flex items-center gap-1 text-[10px] font-mono">
+                <div key={field.channelKey} className="inline-flex items-center gap-1 text-xs font-mono">
                   <button
                     type="button"
                     onClick={() => toggleSeriesHidden(field.channelKey)}

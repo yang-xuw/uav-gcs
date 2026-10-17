@@ -1,21 +1,19 @@
 import type uPlot from 'uplot';
 import type { DragMode, PlotAxisRange, YMode } from '../../../models/plot';
 import { MIN_VALUE_X_SPAN, MIN_X_SPAN_S, MIN_Y_SPAN } from './constants';
-import { getPrimaryXs } from './data';
-import { clamp, computeFollowWindow, zoomRange } from './view';
+import { clamp, zoomRange } from './view';
 
 interface InteractionState {
   customX: string;
   paused: boolean;
   yMode: YMode;
   dragMode: DragMode;
-  indexedTimeMode: boolean;
-  data: uPlot.AlignedData | null;
 }
 
 interface Options {
   state: () => InteractionState;
-  trackCustomXRangeInteraction: (range: PlotAxisRange) => void;
+  trackXRangeInteraction: (range: PlotAxisRange) => void;
+  followXWindow: (span: number) => PlotAxisRange;
   onPointerInside: (inside: boolean) => void;
   applyScaleRanges: (plot: uPlot, x: PlotAxisRange | null, y?: PlotAxisRange | null) => void;
   updateCursorOverlay: (plot: uPlot) => void;
@@ -23,7 +21,7 @@ interface Options {
 
 /** Install chart gestures and return the complete teardown for the plot lifetime. */
 export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
-  state, trackCustomXRangeInteraction, onPointerInside, applyScaleRanges, updateCursorOverlay,
+  state, trackXRangeInteraction, followXWindow, onPointerInside, applyScaleRanges, updateCursorOverlay,
 }: Options): () => void {
   const over = plot.over;
   let panning = false;
@@ -86,15 +84,11 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
     }
 
     if (nextX && !state().paused) {
-      const facetedX =
-        Boolean(state().customX) || state().indexedTimeMode;
-      const data = state().data;
-      const xs = data ? getPrimaryXs(data, facetedX) : [];
-      nextX = computeFollowWindow(xs ?? [], nextX.max - nextX.min, minXSpan);
+      nextX = followXWindow(nextX.max - nextX.min);
     }
 
     if (inXAxisRegion && nextX) {
-      trackCustomXRangeInteraction(nextX);
+      trackXRangeInteraction(nextX);
       applyScaleRanges(plot, nextX);
       updateCursorOverlay(plot);
       return;
@@ -106,7 +100,7 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
       return;
     }
 
-    if (nextX) trackCustomXRangeInteraction(nextX);
+    if (nextX) trackXRangeInteraction(nextX);
     applyScaleRanges(plot, nextX, nextY);
 
     updateCursorOverlay(plot);
@@ -145,7 +139,7 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
       const xSpan = xScale.max - xScale.min;
       const dxValue = (dxPx / width) * xSpan;
       nextX = { min: xScale.min - dxValue, max: xScale.max - dxValue };
-      trackCustomXRangeInteraction(nextX);
+      trackXRangeInteraction(nextX);
     }
 
     if (

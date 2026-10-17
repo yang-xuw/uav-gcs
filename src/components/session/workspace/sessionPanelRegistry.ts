@@ -12,6 +12,7 @@ import {
   preloadMavlinkFlightPanel,
   preloadMavlinkLogBrowserPanel,
   preloadMavlinkParameterPanel,
+  preloadMavlinkShellPanel,
   preloadPlotPanel,
   preloadProtocolPanelHost,
   preloadSessionLogPanel,
@@ -24,6 +25,7 @@ import {
   MavlinkFlightProtocolPanel,
   MavlinkLogBrowserSessionPanel,
   MavlinkParameterSessionPanel,
+  MavlinkShellSessionPanel,
   PlotSessionPanel,
   ProtocolSessionPanel,
   TerminalSessionPanel,
@@ -160,6 +162,14 @@ const DYNAMIC_SESSION_PANELS: Array<
       isAvailable: ({ config }) => config.parser.id === 'mavlink',
       preload: preloadMavlinkLogBrowserPanel,
       Component: MavlinkLogBrowserSessionPanel,
+    },
+    {
+      id: 'mavlink-shell',
+      label: 'Shell',
+      kind: 'dynamic',
+      isAvailable: ({ config }) => config.parser.id === 'mavlink' && config.transport.kind !== 'file',
+      preload: preloadMavlinkShellPanel,
+      Component: MavlinkShellSessionPanel,
     },
   ];
 

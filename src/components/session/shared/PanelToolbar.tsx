@@ -12,9 +12,8 @@ export function PanelToolbar({
 }: Props) {
   return (
     <div
-      className={`flex h-9 shrink-0 items-center border-b border-slate-800 bg-slate-900 text-xs ${
-        flush ? '' : 'gap-3 px-3'
-      } ${className}`}
+      className={`flex h-10 shrink-0 items-center border-b border-slate-800 bg-slate-900 text-xs ${flush ? '' : 'gap-3 px-3'
+        } ${className}`}
       {...props}
     >
       {children}

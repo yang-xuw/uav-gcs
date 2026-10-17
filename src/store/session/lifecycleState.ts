@@ -30,6 +30,7 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     channelDescriptorsBySession: { ...state.channelDescriptorsBySession, [id]: [] },
     mavlinkProtocolStatsBySession: { ...state.mavlinkProtocolStatsBySession, [id]: EMPTY_MAVLINK_PROTOCOL_STATS },
     mavlinkParamsBySession: { ...state.mavlinkParamsBySession, [id]: {} },
+    mavlinkShellOutputBySession: { ...state.mavlinkShellOutputBySession, [id]: [] },
     mavlinkAutopilotVersionsBySession: { ...state.mavlinkAutopilotVersionsBySession, [id]: {} },
     peersBySession: { ...state.peersBySession, [id]: [] },
     selectedPeerBySession: { ...state.selectedPeerBySession, [id]: null },

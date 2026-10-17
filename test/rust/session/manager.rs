@@ -374,3 +374,49 @@ fn a_full_command_queue_rejects_work_but_disconnect_still_cancels() {
             .disconnect_requested
     );
 }
+
+#[test]
+fn protocol_command_from_an_old_connection_cannot_reach_a_new_worker() {
+    let manager = SessionManager::new();
+    manager
+        .create_session(SessionConfig {
+            id: "shell".into(),
+            name: "shell".into(),
+            transport: TransportConfig::TcpClient {
+                host: "127.0.0.1".into(),
+                port: 1,
+            },
+            parser: ParserConfig::Mavlink { options: None },
+        })
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(4);
+    manager.active_tx.lock().unwrap().insert(
+        "shell".into(),
+        ActiveWorkerHandle {
+            worker_id: 9,
+            tx,
+            flow: manager.delivery.open(9),
+            ready: true,
+            disconnect_requested: false,
+            stop_waiters: Vec::new(),
+        },
+    );
+    let mut request = ProtocolCommandRequest {
+        session_id: "shell".into(),
+        generation: Some(8),
+        peer_id: None,
+        command_id: "mavlink.shell.open".into(),
+        payload: None,
+    };
+    assert!(manager
+        .start_session_protocol_command(request.clone())
+        .unwrap_err()
+        .contains("previous connection"));
+    assert!(rx.try_recv().is_err());
+    request.generation = Some(9);
+    let _reply = manager.start_session_protocol_command(request).unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(WorkerCommand::SendProtocolCommand { .. })
+    ));
+}

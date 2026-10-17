@@ -99,9 +99,14 @@ See [README.md](README.md) for development commands and code entry points,
 - `src/models/` holds IPC and plot contracts without React/Tauri dependencies.
 - `src/store/session/` contains runtime, telemetry, parameter, remote-log and
   workspace reducers. `useSessionStore.ts` composes them and enforces cache budgets
-  at the write boundary. `models/bufferLimits.ts` owns defaults and normalization;
-  `SessionConfig.limits` is the single frontend cache configuration.
-- `src/data/ChannelSampleBuffer.ts` shares immutable chunks when samples arrive.
+  at the write boundary. `models/bufferLimits.ts` owns count limits and normalization.
+  Rust `session/memory.rs` reads available physical memory and grants shared growth
+  headroom to frontend caches and parsers. `useMemoryBudget` polls at app level;
+  connections and archive loads refresh it first. Memory budgets are machine-local,
+  never persisted in session definitions or archives.
+- `src/data/ChannelSampleBuffer.ts` stores timestamp/value pairs in immutable Float64
+  chunks, shares source identity within each chunk, and materializes objects only
+  when read. Appends share completed chunks with paused/archive snapshots.
 - `PlotChartPanel` renders controls; `plot/PlotController` owns uPlot, frame scheduling and teardown.
   `PlotViewport` owns axis state, `IndexedPlotSource` invalidates stale queries, and
   `sampleWindow` locates retained time windows without a full history scan.
@@ -239,9 +244,12 @@ Important behavior:
   messages.
 - Read-only sessions start paused and show the complete source range.
 - Running plots follow the latest X value, including after wheel zoom.
+- Live wheel and box zoom use the full retained source bounds, not the rendered window.
+- Reset fits all currently retained data; running time plots then follow new data at that span.
+  Custom-X plots reset to automatic full-range fitting.
 - X panning is available while paused.
 - Auto Y follows visible non-hidden data; Fix Y supports manual pan/zoom.
-- ULG data is not thinned. The default per-channel limit is 5,000,000.
+- ULG data is not thinned. Numeric history is governed by the shared adaptive memory budget.
 - ULG emits complete sample batches during parsing instead of retaining and
   replaying a second full numeric history at EOF. Frontend memory budgets still apply.
 - Active HLOG file sessions use indexed, disk-backed time plots. The parser
@@ -347,7 +355,16 @@ and reboot.
 - Title-bar controls use Tauri window APIs for minimize, maximize/restore, and
   close. Keep their matching `core:window` permissions in the default
   capability.
-- Base panel toolbars are 36px high.
+- Keep the current Live / Logs / Tools rail and resource sidebar structure.
+  The resource sidebar resizes from its right edge, persists its width, supports
+  arrow-key resizing and double-click reset, and constrains itself on narrow windows.
+- `useWorkspaceNavigation` remembers the last live session, document and tool
+  during workspace switches. Session panel selection remains in the session store.
+- Use a stable 16px root size, 14px body text, 12px data/control text, and 11px
+  auxiliary text (`text-2xs`). Base panel toolbars are 40px high.
+- Plot message and field selection share one toolbar row with Pan/Zoom, pause and reset.
+  Selected-series legends remain visible. Axis settings, precision and chart removal
+  live in the compact chart settings popover.
 - Use Lucide icons for familiar actions.
 - Use custom dropdowns when a native control cannot provide themed scrollbars.
 - Preserve horizontal wheel behavior for toolbar and field strips.
