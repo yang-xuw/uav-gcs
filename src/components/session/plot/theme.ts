@@ -1,6 +1,7 @@
 import uPlot from 'uplot';
 import type { PlotFieldOption } from '../../../models/plot';
 import { FALLBACK_SERIES_COLORS, PLOT_SERIES_COLOR_VARIABLES } from './constants';
+import { timePath } from './timePath';
 
 export const unorderedXYPathBuilder: uPlot.Series.PathBuilder = (
   plot,
@@ -85,7 +86,7 @@ export function createPlotSeriesOptions(
     spanGaps: true,
     ...(faceted
       ? {
-        ...(indexedTimeMode ? {} : { paths: unorderedXYPathBuilder }),
+        paths: indexedTimeMode ? timePath : unorderedXYPathBuilder,
         facets: [
           { scale: 'x', auto: false, sorted: indexedTimeMode ? 1 as const : 0 as const },
           { scale: 'y', auto: false, sorted: 0 as const },

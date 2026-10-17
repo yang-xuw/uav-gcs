@@ -61,7 +61,7 @@ export default function PlotChartSettings({
       <div className="border-t border-slate-800 pt-2">
         {indexedTimeMode ? (
           <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-slate-400" title={indexedSampleCountTitle}>
-            <dt>Rendered points</dt><dd className="font-mono text-slate-200">{indexedCountLabel('returnedSampleCount')}</dd>
+            <dt>Loaded points</dt><dd className="font-mono text-slate-200">{indexedCountLabel('returnedSampleCount')}</dd>
             <dt>Visible samples</dt><dd className="font-mono text-slate-200">{indexedCountLabel('visibleSampleCount')}</dd>
             <dt>Total source samples</dt><dd className="font-mono text-slate-200">{indexedCountLabel('totalSampleCount')}</dd>
           </dl>

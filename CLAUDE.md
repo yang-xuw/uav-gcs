@@ -55,6 +55,10 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Automatic PX4 Flight Overview charts for newly opened ULG files.
 - PX4 bootloader firmware flashing.
 - Lazy panel loading with idle-time preload.
+- Settings, connection dialogs and tool modules load on first use. Keep map code
+  and Leaflet CSS behind the Overview import; manual vendor chunks must not pull
+  their shared React dependencies into the startup path. Initial document directory
+  preparation runs in a blocking worker, outside the native setup callback.
 - Live, Logs, and Tools resource workspaces with parser-capability-aware views.
 - Session-scoped view tabs and error reporting.
 - Session-scoped dynamic tabs and MAVLink parameter write acknowledgements.
@@ -298,6 +302,8 @@ Important behavior:
 - Reset fits all currently retained data; running time plots then follow new data at that span.
   Custom-X plots reset to automatic full-range fitting.
 - X panning is available while paused.
+- Coalesce wheel and pan gestures per animation frame, accumulating input against
+  pending ranges. Cancel pending gestures on reset, source/mode changes and teardown.
 - Auto Y follows visible non-hidden data; Fix Y supports manual pan/zoom.
 - ULG data is not thinned. Numeric history is governed by the shared adaptive memory budget.
 - ULG emits complete sample batches during parsing instead of retaining and
@@ -311,6 +317,10 @@ Important behavior:
   bounded Min/Max summaries that preserve spikes and automatically reveal the
   complete raw detail as the user zooms in.
 - The original HLOG path must remain readable while its session is open.
+  Reuse an exact loaded window when it covers the requested viewport and channels;
+  Min/Max summaries must still query finer data on zoom. Preserve the raw points
+  and converted arrays, update visible counts, and clip mode-2 time paths with
+  boundary neighbours. A cache hit invalidates outstanding reads for older views.
   Custom-X HLOG plots continue to use retained preview samples because an
   arbitrary non-monotonic X field cannot use the time-offset index.
 - The custom message menu uses themed scrollbars; native `<select>` is avoided
@@ -458,5 +468,5 @@ sandbox.
 - Native decorations are disabled; `AppTitleBar.tsx` owns the custom title bar.
 - Dev URL: `http://localhost:5173`.
 - Capabilities live in `src-tauri/capabilities/default.json`.
-- App startup creates document storage directories. React schedules idle panel
+- App startup prepares document storage directories in a background task. React schedules idle panel
   preloading after a session becomes active.

@@ -28,3 +28,4 @@ tokio = { version = "1", features = ["full"] }
 serialport = "4.9"
 tauri-plugin-dialog = "2"
 sysinfo = { version = "0.30", default-features = false }
+tauri-plugin-opener = "2"

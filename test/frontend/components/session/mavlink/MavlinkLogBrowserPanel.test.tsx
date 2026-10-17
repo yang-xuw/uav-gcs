@@ -1,4 +1,5 @@
 import MavlinkLogBrowserPanel from '@src/components/session/mavlink/MavlinkLogBrowserPanel';
+import ContextMenuHost from '@src/components/ui/ContextMenuHost';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,7 @@ const bridgeMocks = vi.hoisted(() => ({
   downloadMavlinkRemoteLog: vi.fn(),
   cancelMavlinkRemoteLogDownload: vi.fn(),
   deleteMavlinkRemoteLogs: vi.fn(),
+  revealDocumentLocation: vi.fn(),
 }));
 
 const documentMocks = vi.hoisted(() => ({
@@ -45,6 +47,7 @@ describe('MavlinkLogBrowserPanel', () => {
     bridgeMocks.downloadMavlinkRemoteLog.mockResolvedValue(undefined);
     bridgeMocks.cancelMavlinkRemoteLogDownload.mockResolvedValue(undefined);
     bridgeMocks.deleteMavlinkRemoteLogs.mockResolvedValue(undefined);
+    bridgeMocks.revealDocumentLocation.mockResolvedValue(undefined);
     confirmMocks.requestConfirmation.mockResolvedValue(true);
     documentMocks.openDocumentPath.mockResolvedValue({
       sessionId: 'opened-log',
@@ -162,9 +165,14 @@ describe('MavlinkLogBrowserPanel', () => {
         }],
       },
     });
-    render(<MavlinkLogBrowserPanel sessionId={sessionId} />);
+    render(<><ContextMenuHost /><MavlinkLogBrowserPanel sessionId={sessionId} /></>);
 
     expect(screen.getByText('LOG00007')).toBeTruthy();
+    fireEvent.contextMenu(screen.getByText('LOG00007'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open file location' }));
+    await waitFor(() => expect(bridgeMocks.revealDocumentLocation).toHaveBeenCalledWith(downloadedPath));
+    expect(documentMocks.openDocumentPath).not.toHaveBeenCalled();
+    expect((screen.getByLabelText('Select log 7') as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Open' }));
 
     await waitFor(() =>

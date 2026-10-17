@@ -387,8 +387,10 @@ describe('PlotChartPanel lifetime and data windows', () => {
     });
     const wrapper = plot.over.parentElement!.parentElement!;
     fireEvent.wheel(wrapper, { deltaY: -100, clientX: 50, clientY: 50 });
+    flushFrames();
     expect(plot.scales.x.max! - plot.scales.x.min!).toBeLessThan(5);
     for (let i = 0; i < 30; i++) fireEvent.wheel(wrapper, { deltaY: 100, clientX: 50, clientY: 50 });
+    flushFrames();
     expect(plot.scales.x.min).toBe(0);
     expect(plot.data[0]).toHaveLength(100);
     expect(plot.data[0][0]).toBe(0);
@@ -502,6 +504,8 @@ describe('PlotChartPanel lifetime and data windows', () => {
   });
 
   it('refreshes an indexed chart during movement without restoring an older viewport', async () => {
+    const summary = { ...indexedResponse, series: indexedResponse.series.map(series => ({ ...series, exact: false })) };
+    bridgeMocks.querySessionPlotData.mockResolvedValue(summary);
     render(<Harness />);
     await act(async () => { flushFrames(); });
     const plot = plotMocks.instances[0] as PlotMockInstance;
@@ -513,10 +517,12 @@ describe('PlotChartPanel lifetime and data windows', () => {
     const wrapper = plot.over.parentElement!.parentElement!;
     fireEvent.wheel(wrapper, { deltaY: -100, clientX: 1.5, clientY: 50 });
     await act(async () => { flushFrames(); });
+    await act(async () => { flushFrames(); });
     const calls = plot.setData.mock.calls.length;
     fireEvent.wheel(wrapper, { deltaY: -100, clientX: 1.5, clientY: 50 });
+    flushFrames();
     const latestRange = { ...plot.scales.x };
-    await act(async () => finish(indexedResponse));
+    await act(async () => finish(structuredClone(summary)));
     expect(plot.setData.mock.calls.length).toBeGreaterThan(calls);
     expect(plot.scales.x).toEqual(latestRange);
     await act(async () => { flushFrames(); });

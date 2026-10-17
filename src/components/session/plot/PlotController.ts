@@ -7,7 +7,7 @@ import { readCursor } from './cursor';
 import { buildAlignedData, emptyPlotData, getPrimaryXs, remapPlotData } from './data';
 import { computeTooltipWidths } from './format';
 import { IndexedPlotSource, type IndexedQueryState } from './IndexedPlotSource';
-import { installPlotInteractions } from './interactions';
+import { installPlotInteractions, type PlotInteractions } from './interactions';
 import { createPlotOptions } from './options';
 import { PlotViewport } from './PlotViewport';
 import { fieldKeys, isFaceted, isIndexed, type PlotInput, type PlotRuntime } from './runtime';
@@ -35,7 +35,7 @@ export class PlotController {
   private pointerInside = false;
   private frame: number | null = null;
   private lastFrame = 0;
-  private detachInteractions: (() => void) | undefined;
+  private interactions: PlotInteractions | undefined;
   private observer: ResizeObserver;
 
   constructor(wrapper: HTMLDivElement, host: HTMLDivElement, input: PlotInput, callbacks: Callbacks) {
@@ -113,7 +113,7 @@ export class PlotController {
     this.runtime.plot = plot;
     this.runtime.data = data;
     configurePlotDrag(plot, input.config.dragMode);
-    this.detachInteractions = installPlotInteractions(plot, wrapper, {
+    this.interactions = installPlotInteractions(plot, wrapper, {
       state: () => ({
         customX: this.runtime.input.config.xAxisChannelKey,
         paused: this.runtime.input.config.paused,
@@ -148,8 +148,13 @@ export class PlotController {
     this.indexed.query(input.sessionId, fieldKeys(input), plot.width, requested, (response, latest) => {
       // Query invalidation also runs on source changes and teardown.
       const current = this.runtime.input;
-      this.setData(buildIndexedTimeData(response, fieldKeys(current)));
+      const data = buildIndexedTimeData(response, fieldKeys(current));
+      const previousData = this.runtime.data;
+      const unchanged = previousData?.length === data.length && data.every((series, index) => series === previousData[index]);
+      if (!unchanged) this.setData(data);
       this.fullIndexedRange = computeFullWindow([response.fullStartTimeUs / 1e6, response.fullEndTimeUs / 1e6]);
+      // A cache hit during a gesture already has the data; apply() commits its axes.
+      if (unchanged && !reset && !resetFixedY) return;
       // A completed read may trail an ongoing drag. Display its data without
       // pulling the axes back to the viewport that originally requested it.
       const x = reset && latest ? this.fullIndexedRange : this.viewport.x ?? range ?? this.fullIndexedRange;
@@ -248,6 +253,8 @@ export class PlotController {
     this.runtime.input = input;
     const config = input.config;
     const viewChanged = !viewStatesEqual(previous.config.viewState, config.viewState);
+    if (viewChanged || previous.config.paused !== config.paused || previous.config.dragMode !== config.dragMode
+      || previous.config.yMode !== config.yMode) this.interactions?.cancelPending();
     if (viewChanged) {
       this.viewport.x = config.viewState.x;
       this.viewport.y = config.viewState.y;
@@ -283,6 +290,7 @@ export class PlotController {
     if (!plot) return;
     const keys = fieldKeys(input);
     const keysChanged = keys.join('\0') !== fieldKeys(previous).join('\0');
+    if (keysChanged) this.interactions?.cancelPending();
     if (keysChanged) this.syncSeries(previous);
     if (previous.config.paused !== config.paused) {
       this.cancelFrame();
@@ -322,6 +330,7 @@ export class PlotController {
   };
 
   resetZoom = (): void => {
+    this.interactions?.cancelPending();
     this.cancelFrame();
     this.viewport.reset();
     if (isIndexed(this.runtime.input)) {
@@ -367,8 +376,8 @@ export class PlotController {
   private destroyPlot(): void {
     this.cancelFrame();
     this.indexed.cancel();
-    this.detachInteractions?.();
-    this.detachInteractions = undefined;
+    this.interactions?.dispose();
+    this.interactions = undefined;
     this.runtime.plot?.destroy();
     this.runtime.plot = null;
     this.runtime.data = null;

@@ -474,9 +474,6 @@ pub fn run() {
         .manage(archive::ArchiveWrites::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            if let Err(error) = documents::ensure_app_document_directories(app.handle()) {
-                log::warn!("Failed to initialize document directories: {}", error);
-            }
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -484,6 +481,12 @@ pub fn run() {
                         .build(),
                 )?;
             }
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = documents::ensure_app_document_directories(&app_handle) {
+                    log::warn!("Failed to initialize document directories: {}", error);
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -510,6 +513,7 @@ pub fn run() {
             archive::abort_session_archive_write,
             documents::load_session_archive,
             documents::inspect_document_path,
+            documents::reveal_document_location,
             documents::list_session_recoveries,
             documents::delete_session_recovery,
             documents::clear_session_recoveries,

@@ -5,6 +5,7 @@ import type {
   RemoteLogDownloadProgress,
   RemoteLogEntry,
 } from '../../../models/session';
+import { openDocumentContextMenu } from '../../../services/documentContextMenu';
 import { openDocumentPath } from '../../../services/openDocument';
 import {
   cancelMavlinkRemoteLogDownload,
@@ -388,7 +389,8 @@ function DownloadProgressBar({
   };
 
   return (
-    <div className="mb-3 bg-slate-900 rounded p-2 border border-slate-700">
+    <div className="mb-3 bg-slate-900 rounded p-2 border border-slate-700"
+      onContextMenu={progress.localPath ? event => openDocumentContextMenu(event, progress.localPath!) : undefined}>
       <div className="flex items-center justify-between mb-1">
         <span className={`text-xs font-medium uppercase ${stateColor(progress.state)}`}>
           {progress.state}
@@ -516,7 +518,10 @@ function LogRow({
     ?? (isThisDone ? downloadProgress?.localPath : undefined);
 
   return (
-    <tr className="border-b border-slate-800/50 hover:bg-slate-750">
+    <tr
+      onContextMenu={downloadedPath ? event => openDocumentContextMenu(event, downloadedPath) : undefined}
+      className="border-b border-slate-800/50 hover:bg-slate-750"
+    >
       <td className="py-1 pr-2">
         <input
           type="checkbox"

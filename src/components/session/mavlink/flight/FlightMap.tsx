@@ -1,3 +1,4 @@
+import 'leaflet/dist/leaflet.css';
 import { Crosshair, Map, MapPin, MapPinOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {

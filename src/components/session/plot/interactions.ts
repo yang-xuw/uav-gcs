@@ -19,16 +19,51 @@ interface Options {
   updateCursorOverlay: (plot: uPlot) => void;
 }
 
+export interface PlotInteractions {
+  cancelPending: () => void;
+  dispose: () => void;
+}
+
 /** Install chart gestures and return the complete teardown for the plot lifetime. */
 export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
   state, trackXRangeInteraction, followXWindow, onPointerInside, applyScaleRanges, updateCursorOverlay,
-}: Options): () => void {
+}: Options): PlotInteractions {
   const over = plot.over;
   let panning = false;
   let panX = false;
   let panY = false;
   let lastClientX = 0;
   let lastClientY = 0;
+  let frame: number | null = null;
+  let pendingX: PlotAxisRange | null = null;
+  let pendingY: PlotAxisRange | null = null;
+
+  const cancelPending = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    pendingX = pendingY = null;
+    panning = panX = panY = false;
+  };
+  const scheduleRanges = (x: PlotAxisRange | null, y: PlotAxisRange | null = null) => {
+    if (x) pendingX = x;
+    if (y) pendingY = y;
+    if ((!pendingX && !pendingY) || frame !== null) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      const x = pendingX;
+      const y = pendingY;
+      pendingX = pendingY = null;
+      if (x) trackXRangeInteraction(x);
+      applyScaleRanges(plot, x, y);
+      updateCursorOverlay(plot);
+    });
+  };
+  const anchorValue = (position: number, axis: 'x' | 'y', pending: PlotAxisRange | null) => {
+    const value = plot.posToVal(position, axis);
+    const shown = plot.scales[axis];
+    if (!pending || shown.min == null || shown.max == null || shown.min === shown.max) return value;
+    return pending.min + (value - shown.min) / (shown.max - shown.min) * (pending.max - pending.min);
+  };
 
   const handleWheel = (event: WheelEvent) => {
     if (event.shiftKey) {
@@ -60,8 +95,8 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
       event.clientY <= overRect.bottom &&
       event.clientX < overRect.left;
 
-    const xScale = plot.scales.x;
-    const yScale = plot.scales.y;
+    const xScale = pendingX ?? plot.scales.x;
+    const yScale = pendingY ?? plot.scales.y;
     const factor = event.deltaY < 0 ? 0.85 : 1.15;
     const minXSpan = state().customX ? MIN_VALUE_X_SPAN : MIN_X_SPAN_S;
 
@@ -69,7 +104,7 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
     let nextY: { min: number; max: number; } | null = null;
 
     if ((inPlotRegion || inXAxisRegion) && xScale.min != null && xScale.max != null) {
-      const anchorX = plot.posToVal(plotX, 'x');
+      const anchorX = anchorValue(plotX, 'x', pendingX);
       nextX = zoomRange(xScale.min, xScale.max, anchorX, factor, minXSpan);
     }
 
@@ -79,7 +114,7 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
       yScale.min != null &&
       yScale.max != null
     ) {
-      const anchorY = plot.posToVal(plotY, 'y');
+      const anchorY = anchorValue(plotY, 'y', pendingY);
       nextY = zoomRange(yScale.min, yScale.max, anchorY, factor, MIN_Y_SPAN);
     }
 
@@ -88,22 +123,16 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
     }
 
     if (inXAxisRegion && nextX) {
-      trackXRangeInteraction(nextX);
-      applyScaleRanges(plot, nextX);
-      updateCursorOverlay(plot);
+      scheduleRanges(nextX);
       return;
     }
 
     if (inYAxisRegion && nextY) {
-      applyScaleRanges(plot, null, nextY);
-      updateCursorOverlay(plot);
+      scheduleRanges(null, nextY);
       return;
     }
 
-    if (nextX) trackXRangeInteraction(nextX);
-    applyScaleRanges(plot, nextX, nextY);
-
-    updateCursorOverlay(plot);
+    scheduleRanges(nextX, nextY);
   };
 
   const handleMouseDown = (event: MouseEvent) => {
@@ -121,8 +150,8 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
   const handleMouseMove = (event: MouseEvent) => {
     if (!panning) return;
 
-    const xScale = plot.scales.x;
-    const yScale = plot.scales.y;
+    const xScale = pendingX ?? plot.scales.x;
+    const yScale = pendingY ?? plot.scales.y;
     if (xScale.min == null || xScale.max == null) return;
 
     const width = over.clientWidth || 1;
@@ -139,7 +168,6 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
       const xSpan = xScale.max - xScale.min;
       const dxValue = (dxPx / width) * xSpan;
       nextX = { min: xScale.min - dxValue, max: xScale.max - dxValue };
-      trackXRangeInteraction(nextX);
     }
 
     if (
@@ -152,8 +180,7 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
       nextY = { min: yScale.min - dyValue, max: yScale.max - dyValue };
     }
 
-    applyScaleRanges(plot, nextX, nextY);
-    updateCursorOverlay(plot);
+    scheduleRanges(nextX, nextY);
   };
 
   const stopPanning = () => {
@@ -177,7 +204,8 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
   window.addEventListener('mousemove', handleMouseMove);
   window.addEventListener('mouseup', stopPanning);
 
-  return () => {
+  const dispose = () => {
+    cancelPending();
     wrapper.removeEventListener('wheel', handleWheel);
     over.removeEventListener('mousedown', handleMouseDown);
     over.removeEventListener('mouseenter', handleMouseEnter);
@@ -185,4 +213,5 @@ export function installPlotInteractions(plot: uPlot, wrapper: HTMLElement, {
     window.removeEventListener('mousemove', handleMouseMove);
     window.removeEventListener('mouseup', stopPanning);
   };
+  return { cancelPending, dispose };
 }

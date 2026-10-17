@@ -1,13 +1,12 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import AppTitleBar from './components/AppTitleBar';
-import SettingsDialog from './components/SettingsDialog';
 import ToolsWorkspace, { type ToolView } from './components/ToolsWorkspace';
 import WorkspaceSidebar, { type WorkspaceSection } from './components/WorkspaceSidebar';
-import SessionCreateDialog from './components/session/SessionCreateDialog';
 import SessionWorkspace from './components/session/SessionWorkspace';
 import AppErrorBoundary from './components/ui/AppErrorBoundary';
 import ConfirmDialogHost from './components/ui/ConfirmDialogHost';
 import ContextMenuHost from './components/ui/ContextMenuHost';
+import Modal from './components/ui/Modal';
 import ToastHost from './components/ui/ToastHost';
 import { applyVisualPreferences } from './services/appPreferences';
 import { initializeConnectionProfiles } from './services/connectionProfiles';
@@ -16,8 +15,15 @@ import { useMemoryBudget } from './services/useMemoryBudget';
 import { useSessionEvents } from './services/useSessionEvents';
 import { useSessionRecovery } from './services/useSessionRecovery';
 import { useWorkspaceNavigation } from './services/useWorkspaceNavigation';
-import { useAppLogStore } from './store/useAppLogStore';
+import { appendAppLog, useAppLogStore } from './store/useAppLogStore';
 import { useAppPreferencesStore } from './store/useAppPreferencesStore';
+
+const SettingsDialog = lazy(() => import('./components/SettingsDialog'));
+const SessionCreateDialog = lazy(() => import('./components/session/SessionCreateDialog'));
+
+function LoadingDialog({ title, onClose }: { title: string; onClose: () => void; }) {
+  return <Modal open title={title} onClose={onClose}><p className="p-5 text-sm text-slate-400">Loading…</p></Modal>;
+}
 
 export default function App() {
   return (
@@ -41,6 +47,15 @@ function GroundStationApp() {
   useSessionEvents();
   useAppLogCapture();
   useSessionRecovery();
+
+  useEffect(() => {
+    const mountedAt = performance.now();
+    const timer = window.setTimeout(() => appendAppLog({
+      level: 'info', scope: 'startup',
+      message: `Interface mounted ${mountedAt.toFixed(0)} ms after page navigation.`,
+    }), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     void initializeConnectionProfiles();
@@ -148,18 +163,22 @@ function GroundStationApp() {
       </main>
 
       {showCreateDialog ? (
-        <SessionCreateDialog
-          key={editSessionId ?? 'new'}
-          open={showCreateDialog}
-          onClose={() => {
-            setShowCreateDialog(false);
-            setEditSessionId(undefined);
-          }}
-          editSessionId={editSessionId}
-        />
+        <Suspense fallback={<LoadingDialog title={editSessionId ? 'Edit Connection' : 'New Connection'} onClose={() => setShowCreateDialog(false)} />}>
+          <SessionCreateDialog
+            key={editSessionId ?? 'new'}
+            open={showCreateDialog}
+            onClose={() => {
+              setShowCreateDialog(false);
+              setEditSessionId(undefined);
+            }}
+            editSessionId={editSessionId}
+          />
+        </Suspense>
       ) : null}
 
-      <SettingsDialog open={showSettings} onClose={() => setShowSettings(false)} />
+      {showSettings && <Suspense fallback={<LoadingDialog title="Settings" onClose={() => setShowSettings(false)} />}>
+        <SettingsDialog open onClose={() => setShowSettings(false)} />
+      </Suspense>}
       <ConfirmDialogHost />
       <ContextMenuHost />
       <ToastHost />

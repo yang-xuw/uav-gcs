@@ -2,7 +2,7 @@ import type { PlotAxisRange } from '../../../models/plot';
 import type { SessionPlotQueryResponse } from '../../../models/session';
 import { LatestRequestQueue } from '../../../services/LatestRequestQueue';
 import { querySessionPlotData } from '../../../services/SessionBridge';
-import { indexedPlotTargetPoints } from '../indexedPlotData';
+import { indexedPlotTargetPoints, reuseIndexedResponse } from '../indexedPlotData';
 
 export interface IndexedQueryState {
   response: SessionPlotQueryResponse | null;
@@ -40,6 +40,14 @@ export class IndexedPlotSource {
     if (source !== this.source) {
       this.cancel(true);
       this.source = source;
+    }
+    const cached = reuseIndexedResponse(this.response, keys, range);
+    if (cached) {
+      this.queue.cancel();
+      this.loading = false;
+      receive(cached, true);
+      this.publish({ response: cached, loading: false, error: null });
+      return;
     }
     if (!this.loading) {
       this.loading = true;

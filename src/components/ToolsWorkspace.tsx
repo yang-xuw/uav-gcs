@@ -1,6 +1,9 @@
 import { Wrench } from 'lucide-react';
-import AppLogPanel from './AppLogPanel';
-import BootloaderPanel from './BootloaderDialog';
+import { lazy, Suspense } from 'react';
+import PanelEmptyState from './session/shared/PanelEmptyState';
+
+const AppLogPanel = lazy(() => import('./AppLogPanel'));
+const BootloaderPanel = lazy(() => import('./BootloaderDialog'));
 
 export type ToolView = 'overview' | 'firmware' | 'diagnostics';
 
@@ -39,14 +42,18 @@ export default function ToolsWorkspace({
 
       {firmwareOpened && (
         <div className={activeTool === 'firmware' ? 'h-full' : 'hidden'}>
-          <BootloaderPanel
-            active={firmwareActive}
-            onFlashingChange={onFirmwareFlashingChange}
-          />
+          <Suspense fallback={<PanelEmptyState>Loading firmware tool…</PanelEmptyState>}>
+            <BootloaderPanel
+              active={firmwareActive}
+              onFlashingChange={onFirmwareFlashingChange}
+            />
+          </Suspense>
         </div>
       )}
 
-      {activeTool === 'diagnostics' && <AppLogPanel />}
+      {activeTool === 'diagnostics' && <Suspense fallback={<PanelEmptyState>Loading diagnostics…</PanelEmptyState>}>
+        <AppLogPanel />
+      </Suspense>}
     </div>
   );
 }

@@ -122,6 +122,10 @@ export function inspectDocumentPath(path: string): Promise<DocumentPathInfo> {
   return invoke('inspect_document_path', { path });
 }
 
+export function revealDocumentLocation(path: string): Promise<void> {
+  return invoke('reveal_document_location', { path });
+}
+
 export function listSessionRecoveries(): Promise<SessionRecoveryInfo[]> {
   return invoke('list_session_recoveries');
 }

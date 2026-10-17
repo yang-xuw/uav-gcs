@@ -124,7 +124,7 @@ export default function PlotChartPanel({
         const series = indexedSeriesByKey.get(field.channelKey);
         if (!series) return `${field.displayName}: waiting`;
         const mode = series.exact ? 'exact' : 'Min/Max';
-        return `${field.displayName}: ${series.returnedSampleCount.toLocaleString()} rendered / ${series.visibleSampleCount.toLocaleString()} visible / ${series.totalSampleCount.toLocaleString()} total (${mode})`;
+        return `${field.displayName}: ${series.returnedSampleCount.toLocaleString()} loaded / ${series.visibleSampleCount.toLocaleString()} visible / ${series.totalSampleCount.toLocaleString()} total (${mode})`;
       })
       .join('\n')
     : 'No fields selected';

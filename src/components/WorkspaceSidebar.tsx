@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { SessionConfig } from '../models/session';
 import { isSessionArchiveConfig } from '../models/sessionSource';
+import { openDocumentContextMenu } from '../services/documentContextMenu';
 import { openSessionArchivePath } from '../services/SessionArchive';
 import { deleteSessionRecovery } from '../services/SessionBridge';
 import { openDocumentPath } from '../services/openDocument';
@@ -388,12 +389,14 @@ export default function WorkspaceSidebar({
               resources.map((session) => {
                 const selected = activeSessionId === session.id;
                 const status = sessionStatusById[session.id];
-                const isFile = session.transport.kind === 'file';
+                const filePath = session.transport.kind === 'file' ? session.transport.path : null;
+                const isFile = filePath !== null;
                 const isArchive = isSessionArchiveConfig(session);
                 const repeatSend = repeatSendBySession[session.id] ?? null;
                 return (
                   <div
                     key={session.id}
+                    onContextMenu={filePath ? event => openDocumentContextMenu(event, filePath) : undefined}
                     className={`group relative border-b border-slate-800/70 transition-colors ${selected ? 'bg-slate-800/90' : 'hover:bg-slate-900'
                       }`}
                   >
@@ -464,7 +467,8 @@ export default function WorkspaceSidebar({
                   Crash recovery
                 </div>
                 {recoveryEntries.map((entry) => (
-                  <div key={entry.sessionId} className="group relative px-2 py-0.5">
+                  <div key={entry.sessionId} className="group relative px-2 py-0.5"
+                    onContextMenu={event => openDocumentContextMenu(event, entry.path)}>
                     <button
                       type="button"
                       onClick={() => void recoverSession(entry.sessionId, entry.path)}
@@ -499,7 +503,8 @@ export default function WorkspaceSidebar({
                   Recent
                 </div>
                 {recentDocuments.map((document) => (
-                  <div key={document.path} className="group relative px-2 py-0.5">
+                  <div key={document.path} className="group relative px-2 py-0.5"
+                    onContextMenu={event => openDocumentContextMenu(event, document.path)}>
                     <button
                       type="button"
                       onClick={() => void openRecentDocument(document.path)}

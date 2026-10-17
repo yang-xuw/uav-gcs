@@ -1,4 +1,4 @@
-//! Document paths, archive reads, recovery discovery, and diagnostic exports.
+//! Document paths and file locations, archive reads, recovery discovery, and diagnostic exports.
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
@@ -129,6 +129,24 @@ pub(crate) async fn inspect_document_path(path: String) -> Result<DocumentPathIn
     })
     .await
     .map_err(|error| format!("Document inspection task failed: {}", error))?
+}
+
+#[tauri::command]
+pub(crate) async fn reveal_document_location(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.trim().is_empty() {
+            return Err("Document path is empty".into());
+        }
+        let metadata = std::fs::metadata(&path)
+            .map_err(|error| format!("Could not locate document {}: {}", path, error))?;
+        if !metadata.is_file() {
+            return Err(format!("Document path is not a file: {}", path));
+        }
+        tauri_plugin_opener::reveal_item_in_dir(&path)
+            .map_err(|error| format!("Could not open file location for {}: {}", path, error))
+    })
+    .await
+    .map_err(|error| format!("Open file location task failed: {}", error))?
 }
 
 #[tauri::command]

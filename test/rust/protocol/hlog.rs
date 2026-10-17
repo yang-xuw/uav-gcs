@@ -37,27 +37,71 @@ fn inspect_local_hlog() {
             .map(|series| series.total_sample_count)
             .sum::<u64>()
     );
-    let first = &output.new_channels[0].channel_key;
-    let query = parser
-        .query_plot_data(&plot_query(first, None, None, 1000))
+    let keys = std::env::var("UAV_GCS_PLOT_CHANNELS")
+        .map(|value| value.split(',').map(str::to_string).collect::<Vec<_>>())
+        .unwrap_or_else(|_| vec![output.new_channels[0].channel_key.clone()]);
+    let mut request = plot_query(&keys[0], None, None, 4000);
+    request.channel_keys = keys;
+    let clock = std::time::Instant::now();
+    let query = parser.query_plot_data(&request).unwrap();
+    let query_ms = clock.elapsed().as_secs_f64() * 1000.0;
+    let clock = std::time::Instant::now();
+    let json = serde_json::to_vec(&query).unwrap();
+    println!(
+        "plot_query_ms={query_ms:.3} serialize_ms={:.3} json_bytes={} series={:?}",
+        clock.elapsed().as_secs_f64() * 1000.0,
+        json.len(),
+        query
+            .series
+            .iter()
+            .map(|series| (
+                &series.channel_key,
+                series.total_sample_count,
+                series.returned_sample_count,
+                series.exact
+            ))
+            .collect::<Vec<_>>()
+    );
+    if let Some(path) = std::env::var_os("UAV_GCS_PLOT_PREVIEW") {
+        let raw = parser
+            .query_plot_data(&crate::session::types::SessionPlotQueryRequest {
+                target_points_per_series: 100_000,
+                ..request.clone()
+            })
+            .unwrap();
+        serde_json::to_writer(
+            std::fs::File::create(path).unwrap(),
+            &serde_json::json!({ "overview": query, "raw": raw }),
+        )
         .unwrap();
+    }
     assert!(!query.series[0].points.is_empty());
     let span = (query.full_end_time_us - query.full_start_time_us) / 5;
     let mut query_times_ms = Vec::new();
+    let mut serialization_times_ms = Vec::new();
+    let mut response_bytes = 0;
     for step in 0..20 {
         let start = query.full_start_time_us + span * step / 5;
         let clock = std::time::Instant::now();
-        let response = parser
-            .query_plot_data(&plot_query(first, Some(start), Some(start + span), 1600))
-            .unwrap();
+        request.start_time_us = Some(start);
+        request.end_time_us = Some(start + span);
+        let response = parser.query_plot_data(&request).unwrap();
         assert!(!response.series[0].points.is_empty());
         query_times_ms.push(clock.elapsed().as_secs_f64() * 1000.0);
+        let clock = std::time::Instant::now();
+        response_bytes += serde_json::to_vec(&response).unwrap().len();
+        serialization_times_ms.push(clock.elapsed().as_secs_f64() * 1000.0);
     }
     println!(
         "pan_queries={} mean_ms={:.3} max_ms={:.3}",
         query_times_ms.len(),
         query_times_ms.iter().sum::<f64>() / query_times_ms.len() as f64,
         query_times_ms.iter().copied().fold(0.0_f64, f64::max)
+    );
+    println!(
+        "pan_serialize_mean_ms={:.3} mean_bytes={}",
+        serialization_times_ms.iter().sum::<f64>() / serialization_times_ms.len() as f64,
+        response_bytes / query_times_ms.len()
     );
     let mut history_examples = Vec::new();
     let history_clock = std::time::Instant::now();
