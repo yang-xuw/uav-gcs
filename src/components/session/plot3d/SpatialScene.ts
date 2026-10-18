@@ -1,4 +1,4 @@
-import { AmbientLight, AxesHelper, Box3, Color, DirectionalLight, DynamicDrawUsage, GridHelper, Group, InstancedInterleavedBuffer,
+import { AmbientLight, AxesHelper, Box3, Color, DirectionalLight, DynamicDrawUsage, Group, InstancedInterleavedBuffer,
   InterleavedBufferAttribute, Mesh, MeshLambertMaterial, PerspectiveCamera, Scene, SphereGeometry, Vector3 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
@@ -9,10 +9,15 @@ import { THEME_CHANGE_EVENT } from '../../../services/theme';
 import type { SpatialData } from './data';
 import type { FrameTrack } from './frames';
 import { positionScale, sampleAttitude, samplePosition, worldPosition } from './pose';
-import { axisLabel, createAirframe, disposeSceneObject } from './sceneObjects';
+import { AIRFRAME_SIDE_METERS, axisLabel, createAirframe, createMeterGrid, disposeSceneObject } from './sceneObjects';
 import { SceneSurface } from './SceneSurface';
 
-interface Callbacks { camera: (state: SpatialCameraState | null) => void; error: (message: string | null) => void; }
+interface Callbacks {
+  camera: (state: SpatialCameraState | null) => void;
+  error: (message: string | null) => void;
+}
+
+const POSITION_MARKER_DIAMETER_PX = 10;
 
 /** Owns only the view. Raw frames, playback time and persisted bindings live outside Three.js. */
 export class SpatialScene {
@@ -25,7 +30,8 @@ export class SpatialScene {
   private observer: ResizeObserver;
   private callbacks: Callbacks;
   private airframe = new Group();
-  private marker = new Mesh(new SphereGeometry(0.2, 16, 12), new MeshLambertMaterial());
+  private marker = new Mesh(new SphereGeometry(0.5, 16, 12), new MeshLambertMaterial());
+  private markerCameraPosition = new Vector3();
   private helpers = new Group();
   private fullPath = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ transparent: true, opacity: 0.25, depthWrite: false }));
   private pastPath = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ transparent: true, depthWrite: false }));
@@ -47,7 +53,7 @@ export class SpatialScene {
   private live = false;
   private frame: number | null = null;
   private disposed = false;
-  private radius = 2;
+  private radius = AIRFRAME_SIDE_METERS;
   private lastHelperSize = 0;
   private dataError: string | null = null;
   private surfaceError: string | null = null;
@@ -119,7 +125,7 @@ export class SpatialScene {
         const shift = previousOrigin.sub(this.origin);
         this.camera.position.add(shift); this.controls.target.add(shift);
       }
-      this.radius = 2;
+      this.radius = AIRFRAME_SIDE_METERS;
       this.fullPath.geometry.dispose(); this.pastPath.geometry.dispose();
       this.fullPath.geometry = new LineSegmentsGeometry(); this.pastPath.geometry = new LineSegmentsGeometry();
       this.vertices = new Float32Array(0); this.attribute = null;
@@ -147,7 +153,7 @@ export class SpatialScene {
         this.attribute.addUpdateRange(previousCount * 6, (this.segmentEnds.length - previousCount) * 6);
         this.attribute.needsUpdate = true;
       }
-      this.radius = Math.max(1, this.bounds.getSize(new Vector3()).length() / 2);
+      this.radius = this.bounds.getSize(new Vector3()).length() / 2 + AIRFRAME_SIDE_METERS;
       this.updateHelpers();
       if (!this.manualCamera && !config.camera) this.fit();
     }
@@ -201,12 +207,12 @@ export class SpatialScene {
   }
 
   private updateHelpers(force = false): void {
-    const size = Math.max(4, 10 ** Math.ceil(Math.log10(this.radius * 2)));
+    const size = Math.max(1, 10 ** Math.ceil(Math.log10(this.radius * 2)));
     if (!force && size === this.lastHelperSize) return;
     this.lastHelperSize = size;
     this.scene.remove(this.helpers); disposeSceneObject(this.helpers); this.helpers = new Group();
     const colors = this.colors();
-    const grid = new GridHelper(size, 10, colors.grid, colors.grid); grid.rotation.x = Math.PI / 2;
+    const grid = createMeterGrid(Math.max(10, size), colors.grid);
     this.helpers.add(grid, new AxesHelper(size / 4));
     const axisSize = size / 4;
     for (const [label, position] of [['X / E', [axisSize, 0, 0]], ['Y / N', [0, axisSize, 0]], ['Z / Up', [0, 0, axisSize]]] as [string, Vector3Tuple][]) {
@@ -222,7 +228,7 @@ export class SpatialScene {
   }
   private fit(): void {
     const center = this.bounds.isEmpty() ? new Vector3() : this.bounds.getCenter(new Vector3());
-    const radius = Math.max(this.radius, this.config?.position ? 1 : 2) / Math.min(1, this.camera.aspect);
+    const radius = Math.max(this.radius, AIRFRAME_SIDE_METERS) / Math.min(1, this.camera.aspect);
     this.controls.target.copy(center); this.camera.position.copy(center).add(new Vector3(1.5, -2, 1.5).multiplyScalar(radius));
     this.configureCamera(); this.controls.update(); this.schedule();
   }
@@ -249,8 +255,12 @@ export class SpatialScene {
     if (this.disposed || this.frame !== null) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = null;
-      const scale = this.config?.position ? Math.max(0.001, this.camera.position.distanceTo(this.airframe.position) * 0.035) : 1;
-      this.airframe.scale.setScalar(scale); this.marker.scale.setScalar(scale);
+      if (this.marker.visible) {
+        this.camera.updateMatrixWorld();
+        const depth = -this.markerCameraPosition.copy(this.marker.position).applyMatrix4(this.camera.matrixWorldInverse).z;
+        const viewHeight = 2 * Math.max(0, depth) * Math.tan(this.camera.fov * Math.PI / 360);
+        this.marker.scale.setScalar(POSITION_MARKER_DIAMETER_PX * (window.devicePixelRatio || 1) * viewHeight / this.canvas.height);
+      }
       try { this.surface.surface.draw(this.scene, this.camera, this.context, this.canvas.width, this.canvas.height); }
       catch (error) { this.callbacks.error(String(error)); }
     });

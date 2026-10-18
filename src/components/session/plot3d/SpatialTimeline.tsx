@@ -45,7 +45,9 @@ export default function SpatialTimeline({ playback, data, config, live, disabled
     </div>}
     <div className="flex min-h-4 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-2xs text-slate-500">
       <span className="font-mono tabular-nums">{linked ? 'Linked' : range ? `${(time - range.min).toFixed(2)} / ${(range.max - range.min).toFixed(2)} s` : 'No timeline'}
-        {(range || linked) && <span className="ml-3">t = {time.toFixed(3)} s</span>}</span>
+        {(range || linked) && <span className="ml-3">t = {time.toFixed(3)} s</span>}
+        <span aria-label="Grid spacing" className="ml-3">Grid: 1 m</span>
+      </span>
       {available && missing.length > 0 ? <span role="status" className="text-amber-500">{missing.join(' + ')} unavailable at this time</span>
         : <span>{config.position ? `${data?.position?.length.toLocaleString() ?? 0} position frames` : ''}
           {config.position && config.attitude ? ' · ' : ''}{config.attitude ? `${data?.attitude?.length.toLocaleString() ?? 0} attitude frames` : ''}</span>}

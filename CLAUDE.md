@@ -55,6 +55,9 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Automatic PX4 Flight Overview charts for newly opened ULG files.
 - Per-chart 3D position/attitude mode: local XYZ, Euler or Hamilton quaternions,
   independent references, log playback/scrubbing, live follow and persisted camera.
+  The airframe footprint stays 0.2 × 0.2 metres including rotors in either attitude mode;
+  the position-only marker stays a fixed screen size. Grid cells are always 1 × 1 metre,
+  drawn procedurally so large trajectory spans do not allocate additional grid geometry.
 - PX4 bootloader firmware flashing.
 - Lazy panel loading with idle-time preload.
 - Settings, connection dialogs and tool modules load on first use. Keep map code

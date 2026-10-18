@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
+import { Color, PerspectiveCamera, Scene, Vector3 } from 'three';
 import '../../../../src/index.css';
 import PlotChartPanel from '../../../../src/components/session/PlotChartPanel';
 import { defaultConfig } from '../../../../src/components/session/plot/flightOverviewPreset';
 import { defaultSpatialConfig, inferAttitude, inferPosition } from '../../../../src/components/session/plot3d/config';
+import { createMeterGrid, disposeSceneObject } from '../../../../src/components/session/plot3d/sceneObjects';
+import { SceneSurface } from '../../../../src/components/session/plot3d/SceneSurface';
 import { ChannelSampleBuffer, type ChannelSampleMap } from '../../../../src/data/ChannelSampleBuffer';
 import type { PlotChartConfig, PlotMessageOption } from '../../../../src/models/plot';
+import type { SpatialCameraState } from '../../../../src/models/spatialPlot';
 import { applyTheme } from '../../../../src/services/theme';
 
 const contexts = new Set<WebGL2RenderingContext>();
@@ -39,10 +43,17 @@ let configs: PlotChartConfig[] = [
     spatial: { ...defaultSpatialConfig(false), attitude: inferAttitude(messages[2]), timeSeconds: 47 } },
 ];
 let showCharts: (value: boolean) => void = () => {};
+let setCamera: (id: string, camera: SpatialCameraState | null) => void = () => {};
 export function Preview() {
   const [charts, setCharts] = useState(configs);
   const [visible, setVisible] = useState(true);
-  useEffect(() => { showCharts = setVisible; }, []);
+  useEffect(() => {
+    showCharts = setVisible;
+    setCamera = (id, camera) => setCharts(current => {
+      configs = current.map(chart => chart.id === id ? { ...chart, spatial: { ...chart.spatial!, camera } } : chart);
+      return configs;
+    });
+  }, []);
   return <main className="min-h-screen bg-slate-950 p-5 text-slate-200">
     <header className="mb-4 flex items-center justify-between gap-4"><div><h1 className="text-xl font-semibold">3D Plot</h1>
       <p className="mt-1 text-xs text-slate-400">Synthetic local XYZ + Euler / quaternion data · Actual React and WebGL rendering</p></div>
@@ -72,6 +83,53 @@ function digest(id: string) {
   }
   return { sum, colors };
 }
+function nosePixels(id: string) {
+  const c = canvas(id), pixels = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+  let count = 0;
+  for (let index = 0; index < pixels.length; index += 4) {
+    const r = pixels[index], g = pixels[index + 1], b = pixels[index + 2];
+    if (r > 130 && g > 60 && r > g * 1.1 && g > b * 1.5) count++;
+  }
+  return count;
+}
+function markerDiameter(id: string) {
+  const c = canvas(id), pixels = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+  const x = Math.floor(c.width / 2), y = Math.floor(c.height / 2), radius = Math.ceil(14 * devicePixelRatio);
+  let count = 0;
+  for (let row = y - radius; row <= y + radius; row++) {
+    const index = (row * c.width + x) * 4;
+    if (pixels[index + 1] > 100 && pixels[index + 1] > pixels[index] * 1.3) count++;
+  }
+  return count / devicePixelRatio;
+}
+function verifyMeterGrid() {
+  const shared = SceneSurface.acquire(() => {}), scene = new Scene();
+  const probe = document.createElement('canvas'); probe.width = probe.height = 256;
+  const context = probe.getContext('2d')!, camera = new PerspectiveCamera(45, 1, 0.01, 100);
+  scene.background = new Color('#000000');
+  try {
+    for (const [size, distance] of [[10, 5], [10000, 5], [10000, 10]]) {
+      const grid = createMeterGrid(size, '#ffffff'); scene.add(grid);
+      camera.position.set(0, 0, distance); camera.lookAt(0, 0, 0);
+      shared.surface.draw(scene, camera, context, probe.width, probe.height);
+      const pixels = context.getImageData(0, 0, probe.width, probe.height).data;
+      const brightness = (x: number, y: number) => {
+        const point = new Vector3(x, y, 0).project(camera);
+        const col = Math.round((point.x + 1) * probe.width / 2), row = Math.round((1 - point.y) * probe.height / 2);
+        let value = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          value = Math.max(value, pixels[((row + dy) * probe.width + col + dx) * 4]);
+        }
+        return value;
+      };
+      for (const coordinate of [-1, 0, 1]) {
+        if (brightness(0.37, coordinate) < 100 || brightness(coordinate, 0.37) < 100) throw new Error(`Missing 1 m grid line at ${coordinate}, extent ${size}, view ${distance}`);
+      }
+      if (brightness(0.37, 0.5) > 5 || brightness(0.5, 0.37) > 5) throw new Error('Grid contains lines between metre marks');
+      scene.remove(grid); disposeSceneObject(grid);
+    }
+  } finally { disposeSceneObject(scene); shared.release(); }
+}
 function change(element: HTMLInputElement | HTMLSelectElement, value: string) {
   const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLSelectElement.prototype;
   Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, value);
@@ -88,6 +146,9 @@ async function run() {
     assert(!document.querySelector('[role="alert"]'), document.querySelector('[role="alert"]')?.textContent ?? 'Renderer failed');
     const initialContexts = [...contexts].filter(context => !context.isContextLost());
     assert(initialContexts.length === 1, '3D charts did not share one WebGL context');
+    assert(chart('combined').querySelector('[aria-label="Grid spacing"]')?.textContent === 'Grid: 1 m', 'Trajectory grid spacing is not reported');
+    assert(chart('attitude').querySelector('[aria-label="Grid spacing"]')?.textContent === 'Grid: 1 m', 'Attitude grid spacing is not reported');
+    verifyMeterGrid(); result.meterGrid = true;
     const gl = initialContexts[0];
     result.device = gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
     const before = digest('combined');
@@ -117,9 +178,20 @@ async function run() {
     assert(dialog.getBoundingClientRect().right <= innerWidth, 'Settings overflow the window');
     change(dialog.querySelector<HTMLSelectElement>('[aria-label="Position"]')!, ''); await settle();
     assert(configs[0].spatial?.position === null && digest('combined').colors > 200, 'Attitude-only mode did not render');
+    const attitudeView = digest('combined').sum;
     change(dialog.querySelector<HTMLSelectElement>('[aria-label="Position"]')!, 'local_position');
     change(dialog.querySelector<HTMLSelectElement>('[aria-label="Attitude"]')!, ''); await settle();
-    assert(configs[0].spatial?.attitude === null && digest('combined').colors > 200, 'Position-only mode did not render');
+    assert(configs[0].spatial?.attitude === null && chart('combined').textContent?.includes('12,001 position frames')
+      && digest('combined').sum !== attitudeView, 'Position-only mode did not render');
+    const positionSlider = chart('combined').querySelector<HTMLInputElement>('[type="range"]')!;
+    change(positionSlider, '42'); positionSlider.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await settle();
+    flushSync(() => setCamera('combined', { position: [0.45, 17.4, 0.45], target: [0, 18, 0] })); await settle();
+    const nearDiameter = markerDiameter('combined');
+    canvas('combined').dispatchEvent(new WheelEvent('wheel', { deltaY: 800, bubbles: true, cancelable: true })); await settle();
+    const farDiameter = markerDiameter('combined');
+    assert(nearDiameter >= 7 && nearDiameter <= 12 && Math.abs(nearDiameter - farDiameter) <= 1, `Position dot changed screen size: ${nearDiameter} → ${farDiameter}`);
+    result.positionMarker = { nearDiameter, farDiameter };
+    chart('combined').querySelector<HTMLButtonElement>('[aria-label="Reset 3D view"]')!.click(); await settle();
     change(dialog.querySelector<HTMLSelectElement>('[aria-label="Attitude"]')!, 'attitude'); await settle();
     change(dialog.querySelector<HTMLSelectElement>('[aria-label="Chart type"]')!, '2d');
     await until(() => Boolean(chart('combined')?.querySelector('.uplot'))); await settle();
@@ -146,6 +218,22 @@ async function run() {
     loss!.restoreContext(); await restored; await settle();
     assert(!document.querySelector('[role="alert"]') && digest('combined').colors > 200, 'Context restoration lost the scene');
     result.graphicsRecovery = true;
+    const physicalZoom: Record<string, { nearPixels: number; farPixels: number }> = {};
+    for (const id of ['combined', 'attitude']) {
+      const cursor = chart(id).querySelector<HTMLInputElement>('[type="range"]')!;
+      change(cursor, '42'); cursor.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await settle();
+      const north = id === 'combined' ? 18 : 0;
+      flushSync(() => setCamera(id, { position: [0.45, north - 0.6, 0.45], target: [0, north, 0] })); await settle();
+      const nearPixels = nosePixels(id);
+      const rect = canvas(id).getBoundingClientRect();
+      canvas(id).dispatchEvent(new WheelEvent('wheel', { deltaY: 800, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, bubbles: true, cancelable: true }));
+      await settle();
+      const farPixels = nosePixels(id);
+      assert(nearPixels > 10 && farPixels > 0 && nearPixels > farPixels * 1.2, `${id} model did not shrink when zooming out: ${nearPixels} → ${farPixels}`);
+      physicalZoom[id] = { nearPixels, farPixels };
+      chart(id).querySelector<HTMLButtonElement>('[aria-label="Reset 3D view"]')!.click(); await settle();
+    }
+    result.physicalZoom = physicalZoom;
     // Leave the combined view partway through the trajectory for visual inspection.
     const finalSlider = chart('combined').querySelector<HTMLInputElement>('[type="range"]')!;
     change(finalSlider, '77'); finalSlider.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await settle();

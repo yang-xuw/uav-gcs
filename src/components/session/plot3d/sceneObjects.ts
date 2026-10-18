@@ -1,5 +1,38 @@
-import { BoxGeometry, CanvasTexture, ConeGeometry, CylinderGeometry, Group, Mesh, MeshLambertMaterial, Sprite, SpriteMaterial, SRGBColorSpace,
+import { BoxGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DoubleSide, Group, Mesh, MeshLambertMaterial, PlaneGeometry, ShaderMaterial, Sprite, SpriteMaterial, SRGBColorSpace,
   type BufferGeometry, type Material, type Object3D } from 'three';
+
+export const AIRFRAME_SIDE_METERS = 0.2;
+
+export function createMeterGrid(size: number, color: string): Mesh<PlaneGeometry, ShaderMaterial> {
+  // A procedural grid keeps 1 m cells without allocating a line for every metre of a large trajectory.
+  const grid = new Mesh(new PlaneGeometry(size, size), new ShaderMaterial({
+    uniforms: { color: { value: new Color(color) } },
+    side: DoubleSide, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    vertexShader: `
+      varying vec2 meters;
+      void main() {
+        meters = position.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 color;
+      varying vec2 meters;
+      void main() {
+        vec2 footprint = max(fwidth(meters), vec2(0.000001));
+        vec2 distanceToLine = abs(fract(meters + 0.5) - 0.5);
+        vec2 lines = 1.0 - smoothstep(vec2(0.0), footprint, distanceToLine);
+        lines *= 1.0 - smoothstep(vec2(0.5), vec2(1.5), footprint);
+        gl_FragColor = vec4(color, max(lines.x, lines.y));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  }));
+  grid.renderOrder = -1;
+  return grid;
+}
 
 /** Local axes: X forward, Y right, Z down. A coloured nose makes yaw readable. */
 export function createAirframe(bodyColor: string, noseColor: string): Group {
@@ -14,7 +47,14 @@ export function createAirframe(bodyColor: string, noseColor: string): Group {
     rotor.rotation.x = Math.PI / 2; rotor.position.set(x, y, -0.07); group.add(rotor);
   }
   const pointer = new Mesh(new ConeGeometry(0.16, 0.45, 3), nose);
-  pointer.rotation.z = -Math.PI / 2; pointer.position.set(0.8, 0, -0.15); group.add(pointer);
+  pointer.rotation.z = -Math.PI / 2; pointer.position.set(0.75, 0, -0.15); group.add(pointer);
+  const scale = AIRFRAME_SIDE_METERS / 2;
+  group.traverse(object => {
+    if (object instanceof Mesh) {
+      object.geometry.scale(scale, scale, scale);
+      object.position.multiplyScalar(scale);
+    }
+  });
   return group;
 }
 
