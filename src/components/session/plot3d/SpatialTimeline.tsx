@@ -7,8 +7,9 @@ import type { SpatialPlayback } from './SpatialPlayback';
 
 const buttonClass = 'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-slate-300 hover:bg-slate-800 disabled:opacity-35 disabled:hover:bg-transparent';
 
-export default function SpatialTimeline({ playback, data, config, live, disabled }: {
+export default function SpatialTimeline({ playback, data, config, live, disabled, linked = false }: {
   playback: SpatialPlayback; data: SpatialData | null; config: SpatialPlotConfig; live: boolean; disabled: boolean;
+  linked?: boolean;
 }) {
   const state = useSyncExternalStore(playback.subscribe, playback.getSnapshot);
   const range = data?.range;
@@ -20,7 +21,7 @@ export default function SpatialTimeline({ playback, data, config, live, disabled
   const missing = [config.position && !position ? 'Position' : null, config.attitude && !attitude ? 'Attitude' : null].filter(Boolean);
   const active = state.playing || state.followLive;
   return <div className="space-y-1.5 border-t border-slate-800 bg-slate-900 px-2 py-2">
-    <div className="flex items-center gap-2">
+    {!linked && <div className="flex items-center gap-2">
       <button type="button" className={buttonClass} disabled={!available || (!canPlay && !active)}
         aria-label={active ? 'Pause 3D playback' : 'Play 3D playback'} title={active ? 'Pause' : 'Play'}
         onClick={() => active ? playback.pause() : playback.play()}>
@@ -41,10 +42,10 @@ export default function SpatialTimeline({ playback, data, config, live, disabled
         className={`inline-flex h-7 items-center gap-1 rounded px-2 text-xs disabled:opacity-35 ${state.followLive ? 'bg-emerald-500/15 text-emerald-400' : 'text-slate-400 hover:bg-slate-800'}`}>
         <Radio size={13} />Live
       </button>}
-    </div>
+    </div>}
     <div className="flex min-h-4 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-2xs text-slate-500">
-      <span className="font-mono tabular-nums">{range ? `${(time - range.min).toFixed(2)} / ${(range.max - range.min).toFixed(2)} s` : 'No timeline'}
-        {range && <span className="ml-3">t = {time.toFixed(3)} s</span>}</span>
+      <span className="font-mono tabular-nums">{linked ? 'Linked' : range ? `${(time - range.min).toFixed(2)} / ${(range.max - range.min).toFixed(2)} s` : 'No timeline'}
+        {(range || linked) && <span className="ml-3">t = {time.toFixed(3)} s</span>}</span>
       {available && missing.length > 0 ? <span role="status" className="text-amber-500">{missing.join(' + ')} unavailable at this time</span>
         : <span>{config.position ? `${data?.position?.length.toLocaleString() ?? 0} position frames` : ''}
           {config.position && config.attitude ? ' · ' : ''}{config.attitude ? `${data?.attitude?.length.toLocaleString() ?? 0} attitude frames` : ''}</span>}

@@ -33,7 +33,7 @@ export const unorderedXYPathBuilder: uPlot.Series.PathBuilder = (
         const xValue = xValues[index];
         const yValue = yValues[index];
         if (!Number.isFinite(xValue) || yValue == null || !Number.isFinite(yValue)) {
-          if (!series.spanGaps) pathStarted = false;
+          if (!series.spanGaps || Number.isNaN(yValue)) pathStarted = false;
           continue;
         }
 
@@ -82,6 +82,7 @@ export function createPlotSeriesOptions(
     width: 1.6,
     points: { show: false },
     spanGaps: true,
+    ...(field.channelKey.startsWith('$derived/') ? { paths: unorderedXYPathBuilder } : {}),
     ...(faceted
       ? {
         paths: unorderedXYPathBuilder,

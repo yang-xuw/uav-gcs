@@ -6,6 +6,7 @@ import {
   Play,
   RotateCcw,
   Settings2,
+  Trash2,
   ZoomIn,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -14,6 +15,7 @@ import AnchoredPopover from '../../ui/AnchoredPopover';
 import PlotChartSettings, { type PlotChartSettingsProps } from './PlotChartSettings';
 
 interface Props extends PlotChartSettingsProps {
+  onRemove: () => void;
   messageOptions: PlotMessageOption[];
   selectedMessage: PlotMessageOption | null;
   isFile: boolean;
@@ -116,6 +118,7 @@ export default function PlotChartToolbar(props: Props) {
           aria-label="Chart settings" title="Chart settings" aria-haspopup="dialog" aria-expanded={menu === 'settings'}
           aria-controls={menu === 'settings' ? settingsId : undefined}
           className={`${actionClass} ${menu === 'settings' ? 'bg-slate-800 text-slate-100' : ''}`}><Settings2 size={16} /></button>
+        <button type="button" onClick={onRemove} className={`${actionClass} hover:text-red-400`} title="Remove chart" aria-label="Remove chart"><Trash2 size={15} /></button>
       </div>
 
       {selectionError && <div role="status" className="mt-1 text-xs text-amber-400">
@@ -140,7 +143,9 @@ export default function PlotChartToolbar(props: Props) {
       <AnchoredPopover open={menu === 'settings'} ref={menu === 'settings' ? popover : undefined}
         anchorRef={settingsButton} width={280} maxHeight={360} className={popoverClass}>
         <div role="dialog" aria-label="Chart settings" id={settingsId}>
-          <PlotChartSettings {...props} onRemove={() => { setMenu(null); onRemove(); }} />
+          <PlotChartSettings {...props}
+            onMeasure={props.onMeasure && (() => { setMenu(null); props.onMeasure!(); })}
+            onDerived={props.onDerived && (() => { setMenu(null); props.onDerived!(); })} />
         </div>
       </AnchoredPopover>
     </div>

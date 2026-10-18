@@ -1,4 +1,3 @@
-import { Trash2 } from 'lucide-react';
 import type { PlotChartConfig, PlotDimension, PlotFieldOption } from '../../../models/plot';
 import { MAX_DECIMAL_PLACES } from './constants';
 import PlotDimensionControl from './PlotDimensionControl';
@@ -14,7 +13,8 @@ export interface PlotChartSettingsProps {
   handleXAxisChange: (key: string) => void;
   handleDecimalPlacesChange: (value: string) => void;
   toggleYMode: () => void;
-  onRemove: () => void;
+  onMeasure?: () => void;
+  onDerived?: () => void;
   onDimensionChange: (dimension: PlotDimension) => void;
 }
 
@@ -27,7 +27,7 @@ export default function PlotChartSettings({
   config, selectableFields, xAxisChannelKey, xAxisField,
   sampleCountTitle, sampleCountLabel, decimalPlaces,
   handleXAxisChange, handleDecimalPlacesChange,
-  toggleYMode, onRemove, onDimensionChange,
+  toggleYMode, onMeasure, onDerived, onDimensionChange,
 }: PlotChartSettingsProps) {
   return (
     <div className="space-y-2 p-2.5 text-xs text-slate-300">
@@ -61,9 +61,9 @@ export default function PlotChartSettings({
         <p className="text-2xs text-slate-400" title={sampleCountTitle}>Retained samples: {sampleCountLabel}</p>
       </div>
       <div className="border-t border-slate-800 pt-1.5">
-        <button type="button" onClick={onRemove} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-red-400 transition-colors hover:bg-red-950/40">
-          <Trash2 size={14} />Remove chart
-        </button>
+        {onMeasure && <button type="button" onClick={onMeasure} disabled={Boolean(xAxisChannelKey)} title={xAxisChannelKey ? 'Interval measurement requires a time axis' : undefined}
+          className="h-7 w-full rounded px-2 text-left hover:bg-slate-800 disabled:opacity-40">Measure interval…</button>}
+        {onDerived && <button type="button" onClick={onDerived} className="h-7 w-full rounded px-2 text-left hover:bg-slate-800">Add calculated curve…</button>}
       </div>
     </div>
   );

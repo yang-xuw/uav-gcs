@@ -33,7 +33,7 @@ export function packLine(xs: number[], ys: (number | null)[], spanGaps: boolean)
     const x = xs[index];
     const y = ys[index];
     if (!Number.isFinite(x) || y == null || !Number.isFinite(y)) {
-      if (!spanGaps) finishRun();
+      if (!spanGaps || Number.isNaN(y)) finishRun();
       continue;
     }
     if (!count) origin = [x, y];

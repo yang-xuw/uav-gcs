@@ -2,6 +2,7 @@ import type uPlot from 'uplot';
 import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
 import type { PlotChartConfig, PlotFieldOption, TimelineMode } from '../../../models/plot';
 import type { readPlotTheme } from './theme';
+import type { SessionAnalysis } from '../analysis/SessionAnalysis';
 
 export interface PlotInput {
   sessionId: string;
@@ -11,6 +12,8 @@ export interface PlotInput {
   sessionStartedAtMs: number;
   timelineMode: TimelineMode;
   clearEpoch: number;
+  analysis?: SessionAnalysis;
+  measuring?: boolean;
 }
 
 export interface PlotRuntime {

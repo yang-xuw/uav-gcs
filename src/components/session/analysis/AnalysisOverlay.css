@@ -1,0 +1,71 @@
+.plot-analysis-marker {
+  --marker-color: var(--color-emerald-400);
+  position: absolute;
+  inset-block: 0;
+  width: 0;
+}
+
+.plot-analysis-marker[data-marker="T"] {
+  --marker-color: var(--color-cyan-400);
+}
+
+.plot-analysis-marker > button {
+  position: absolute;
+  inset-block: 0;
+  left: -8px;
+  width: 16px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  appearance: none;
+  background: transparent;
+  color: rgb(var(--marker-color));
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.plot-analysis-marker-stroke {
+  position: absolute;
+  inset-block: 0;
+  left: calc(50% - 0.5px);
+  width: 1px;
+  background: currentColor;
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity 100ms, box-shadow 100ms;
+}
+
+.plot-analysis-marker-tag {
+  position: absolute;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  transform: translateX(-50%);
+  border: 1px solid rgb(var(--marker-color) / 0.4);
+  border-radius: 6px;
+  background: rgb(var(--color-slate-950) / 0.96);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.12);
+  font: 600 11px/1 ui-monospace, monospace;
+  pointer-events: auto;
+  transition: border-color 100ms, background-color 100ms, box-shadow 100ms;
+}
+
+.plot-analysis-marker > button:is(:hover, :focus-visible, [data-dragging="true"]) .plot-analysis-marker-stroke {
+  opacity: 1;
+  box-shadow: 0 0 0 1px rgb(var(--marker-color) / 0.12);
+}
+
+.plot-analysis-marker > button:is(:hover, :focus-visible, [data-dragging="true"]) .plot-analysis-marker-tag {
+  border-color: currentColor;
+  background: rgb(var(--color-slate-900));
+  box-shadow: 0 0 0 2px rgb(var(--marker-color) / 0.12);
+}
+
+.plot-analysis-marker > button:focus-visible .plot-analysis-marker-tag {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

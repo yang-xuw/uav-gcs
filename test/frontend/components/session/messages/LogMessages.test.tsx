@@ -1,5 +1,6 @@
 import DecodedMessagesPanel from '@src/components/session/DecodedMessagesPanel';
 import ContextMenuHost from '@src/components/ui/ContextMenuHost';
+import { getSessionAnalysis } from '@src/services/sessionAnalysis';
 import type { DecodedMessage, SessionMessageQueryRequest, SessionMessageQueryResponse } from '@src/models/session';
 import { initialSessionState } from '@src/store/session/initialState';
 import { useSessionStore } from '@src/store/useSessionStore';
@@ -49,6 +50,28 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('unified log message inspector', () => {
+  it('links incoming cursor changes, slider gestures and record stepping without a query feedback loop', async () => {
+    const key = setup('hlog');
+    useSessionStore.getState().applyChannelSamples([1000.001, 1000.002, 3000].map((timestampMs, index) => ({
+      sessionId: 'log', channelKey: `${key}.value`, timestampMs, value: index + 1,
+    })));
+    const analysis = getSessionAnalysis('log'); analysis.setLinked(true); analysis.seek(2);
+    const view = render(<DecodedMessagesPanel sessionId="log" />); await flushRead();
+    expect(screen.getByLabelText('Record position').textContent).toBe('2 / 3');
+    const before = query.mock.calls.length;
+    act(() => analysis.seek(3)); await flushRead();
+    expect(query.mock.calls.length).toBe(before + 1);
+    expect(screen.getByLabelText('Record position').textContent).toBe('3 / 3');
+    fireEvent.click(screen.getByRole('button', { name: 'Previous record' })); await flushRead();
+    expect(analysis.playback.getSnapshot().timeSeconds).toBe(1.000002);
+    expect(query.mock.calls.length).toBe(before + 2);
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '2500000' } });
+    expect(analysis.playback.getSnapshot().timeSeconds).toBe(2.5);
+    fireEvent.pointerUp(screen.getByRole('slider')); await flushRead();
+    view.unmount();
+    render(<DecodedMessagesPanel sessionId="log" />); await flushRead();
+    expect((screen.getByRole('slider') as HTMLInputElement).value).toBe('2500000');
+  });
   it('copies the timeline record and opens its retained field in Plot', async () => {
     const key = setup('hlog');
     useSessionStore.getState().applyChannelDescriptors([{

@@ -18,6 +18,7 @@ import {
 import { readArchive } from './archiveReader';
 import { archiveChunks } from './archiveStream';
 import { refreshMemoryBudget } from './memoryBudget';
+import { captureSessionAnalysis } from './sessionAnalysis';
 import {
   abortSessionArchiveWrite,
   appendSessionArchiveWrite,
@@ -138,6 +139,8 @@ export function captureSessionArchive(sessionId: string): SessionArchiveSnapshot
   if (!config) {
     throw new Error(`Session ${sessionId} does not exist`);
   }
+  const plotUi = state.plotUiBySession[sessionId] ?? EMPTY_PLOT_PANEL_UI_STATE;
+  const analysis = captureSessionAnalysis(sessionId);
 
   return {
     format: ARCHIVE_FORMAT,
@@ -167,7 +170,7 @@ export function captureSessionArchive(sessionId: string): SessionArchiveSnapshot
       channelDescriptors: state.channelDescriptorsBySession[sessionId] ?? [],
       channelSamples: state.channelSamplesBySession[sessionId] ?? {},
       logs: state.logsBySession[sessionId] ?? [],
-      plotUi: state.plotUiBySession[sessionId] ?? EMPTY_PLOT_PANEL_UI_STATE,
+      plotUi: analysis ? { ...plotUi, analysis } : plotUi,
       remoteLogs: {
         catalog: state.remoteLogCatalogBySession[sessionId] ?? [],
         download: Object.values(state.remoteLogDownloadsBySession[sessionId] ?? {}).at(-1) ?? null,

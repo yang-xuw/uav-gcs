@@ -109,7 +109,8 @@ export function alignTimeSeries(series: SampleSeries[], offset: number): (number
     for (const values of ys) values.push(null);
     do {
       const { key, sample } = pop();
-      ys[key][xs.length - 1] = Number.isFinite(sample.value) ? sample.value : null;
+      // null means another channel owns this timestamp; NaN marks an actual missing result.
+      ys[key][xs.length - 1] = Number.isFinite(sample.value) ? sample.value : NaN;
       positions[key]++;
       consumed.push(key);
     } while (heap.length && heap[0].sample.timestampMs === timestamp);

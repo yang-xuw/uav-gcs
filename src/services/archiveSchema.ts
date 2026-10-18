@@ -5,6 +5,7 @@ import {
 } from '../models/bufferLimits';
 import type { DecodedField, JsonValue, TransportConfig } from '../models/session';
 import type { AttitudeReference, Vector3Tuple } from '../models/spatialPlot';
+import { compileExpression } from '../components/session/analysis/expression';
 import { ARCHIVE_FORMAT, ARCHIVE_VERSION, type SessionArchiveV1 } from './archiveFormat';
 import {
   array,
@@ -101,16 +102,35 @@ const chart = object({
   hiddenChannelKeys: fallback(strings, () => []),
   viewState: fallback(object({ x: nullable(range), y: nullable(range), xManuallyAdjusted: boolean }),
     () => ({ x: null, y: null, xManuallyAdjusted: false })),
+  measurementRange: optional(nullable(range)),
 });
+const derivedChannel = (value: unknown, path: string) => {
+  const result = object({ id: text, name: text, unit: text, expression: text,
+    inputs: array(object({ alias: text, channelKey: text })), interpolation: oneOf('linear', 'previous') })(value, path);
+  if (!result.id || !result.name.trim() || result.inputs.some(input => !input.channelKey || input.channelKey.startsWith('$derived/'))) {
+    throw new Error(`Invalid archive ${path}: invalid calculated curve`);
+  }
+  try { compileExpression(result.expression, result.inputs.map(input => input.alias)); }
+  catch (error) { throw new Error(`Invalid archive ${path}: ${String(error)}`, { cause: error }); }
+  return result;
+};
 const plotUi = fallback(object({
   charts: array(chart), clearEpoch: fallback(count, () => 0), layoutMode: fallback(oneOf('list', 'grid'), () => 'list' as const),
   columnSplitPercent: fallback(between(0, 100), () => 50), flightOverviewApplied: optional(boolean),
+  analysis: optional(object({ linked: boolean, timeSeconds: nullable(number), speed: between(0.1, 16), followLive: boolean, interval: nullable(range) })),
+  derivedChannels: optional((value, path) => {
+    const definitions = array(derivedChannel)(value, path);
+    if (new Set(definitions.map(definition => definition.id)).size !== definitions.length) throw new Error(`Invalid archive ${path}: duplicate calculated curve IDs`);
+    return definitions;
+  }),
 }), () => ({
   charts: [],
   clearEpoch: 0,
   layoutMode: 'list' as const,
   columnSplitPercent: 50,
   flightOverviewApplied: false,
+  analysis: undefined,
+  derivedChannels: undefined,
 }));
 const catalogEntry = object({
   ...source,

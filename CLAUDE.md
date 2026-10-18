@@ -118,6 +118,17 @@ See [README.md](README.md) for development commands and code entry points,
 - `PlotChartPanel` renders controls; `plot/PlotController` owns uPlot, frame scheduling and teardown.
   `PlotViewport` owns axis state; `sampleWindow` locates retained time windows
   without a full history scan and preserves duplicate timestamps.
+- `analysis/SessionAnalysis` shares one playback clock and interval per session;
+  view subscriptions update markers/scenes without rewriting chart state each frame.
+  Source generation, peer and clear changes reset the shared cursor. `AnalysisOverlay`
+  owns click/drag markers and keeps pan/zoom gestures separate. Messages keeps actual
+  record ordinals when publishing times, including repeated timestamps.
+- `analysis.worker` computes sample-weighted interval statistics and arithmetic
+  derived channels. Worker inputs are copied in bounded batches; derived inputs and
+  outputs update affected suffixes. Formula changes invalidate old results. Terminate
+  workers when their views close. Store only definitions in UGS; never add computed
+  samples to telemetry buffers. Keep explicit NaN result gaps distinct from null
+  alignment holes in curve geometry and Canvas fallback.
   `plot/gpu/webglPlugin` replaces curve paths; `WebglLineRenderer` shares one WebGL 2
   context across charts, composites into uPlot's canvas, and releases buffers on teardown.
 - `plot3d/` loads only when a chart switches to 3D. Every source uses the same

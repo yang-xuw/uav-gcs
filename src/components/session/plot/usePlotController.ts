@@ -5,25 +5,27 @@ import { PlotController } from './PlotController';
 import type { PlotInput } from './runtime';
 import { readPlotTheme } from './theme';
 import type { CursorInfo } from './types';
+import type { PlotAxisRange } from '../../../models/plot';
 
-export function usePlotController(input: PlotInput, onConfigChange: (config: PlotChartConfig) => void) {
+export function usePlotController(input: PlotInput, onConfigChange: (config: PlotChartConfig) => void, onMeasurement?: (range: PlotAxisRange) => void) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const plotHostRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<PlotController | null>(null);
-  const latest = useRef({ input, onConfigChange });
+  const latest = useRef({ input, onConfigChange, onMeasurement });
   const [cursorInfo, setCursorInfo] = useState<CursorInfo | null>(null);
   const [plotTheme, setPlotTheme] = useState(readPlotTheme);
 
   useLayoutEffect(() => {
-    latest.current = { input, onConfigChange };
+    latest.current = { input, onConfigChange, onMeasurement };
     controllerRef.current?.update(input);
-  }, [input, onConfigChange]);
+  }, [input, onConfigChange, onMeasurement]);
 
   useEffect(() => {
     if (!wrapperRef.current || !plotHostRef.current) return;
     const controller = new PlotController(wrapperRef.current, plotHostRef.current, latest.current.input, {
       cursor: setCursorInfo,
       config: config => latest.current.onConfigChange(config),
+      measurement: range => latest.current.onMeasurement?.(range),
     });
     controllerRef.current = controller;
     const onThemeChange = () => {

@@ -12,12 +12,15 @@ import LogMessageDetail from './LogMessageDetail';
 import MessageInspectorContent from './MessageInspectorContent';
 import { openMessageCopyMenu } from './messageCopyMenu';
 import { useMessageInspector } from './useMessageInspector';
+import AnalysisMenu from '../analysis/AnalysisMenu';
+import { useSessionAnalysis } from '../analysis/useSessionAnalysis';
 
 interface Props {
   sessionId: string;
 }
 
 export default function GenericDecodedMessagesPanel({ sessionId }: Props) {
+  const { analysis } = useSessionAnalysis(sessionId);
   const source = useSessionStore(state => state.sessionsById[sessionId] ? sessionSourceKind(state.sessionsById[sessionId]) : 'live');
   const generation = useSessionStore(state => state.sessionGenerationById[sessionId] ?? 0);
   const selectedKey = useSessionStore(state => state.messageInspectorBySession[sessionId]?.selectedKey ?? null);
@@ -122,6 +125,7 @@ export default function GenericDecodedMessagesPanel({ sessionId }: Props) {
           className="w-40 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
         />
         <PanelToolbarSpacer />
+        {hasHistory && <AnalysisMenu analysis={analysis} />}
         {live && <button
           onClick={inspector.togglePause}
           className={`rounded px-2 py-0.5 text-xs ${inspector.paused

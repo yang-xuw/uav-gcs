@@ -4,6 +4,17 @@ import { describe, expect, it } from 'vitest';
 const samples = (start: number, count: number) => Array.from({ length: count }, (_, index) => ({ sessionId: 's', channelKey: 'v', timestampMs: start + index, value: start + index }));
 
 describe('channel sample history', () => {
+  it('transfers numeric ranges and replaces derived suffixes across retained chunk boundaries', () => {
+    const identity = { sessionId: 's', channelKey: 'v' };
+    const original = ChannelSampleBuffer.from(samples(0, 3500)).retainLast(2500);
+    expect([...original.copyNumericRange(20, 1040)]).toEqual(samples(1020, 1020).flatMap(sample => [sample.timestampMs, sample.value]));
+    const replacement = new Float64Array(samples(2200, 1200).flatMap(sample => [sample.timestampMs, sample.value * 2]));
+    const updated = original.takeFirst(1200).appendNumeric(identity, replacement);
+    expect(updated.toArray()).toEqual([...samples(1000, 1200), ...samples(2200, 1200).map(sample => ({ ...sample, value: sample.value * 2 }))]);
+    expect([...updated]).toEqual(updated.toArray());
+    expect(original.toArray()).toEqual(samples(1000, 2500));
+    expect(updated.timeOrdered).toBe(true);
+  });
   it('stores double precision samples compactly while preserving source and peer identities', () => {
     const input = Array.from({ length: 2500 }, (_, i) => ({
       sessionId: 's', channelKey: 'hlog.imu.acceleration.x', timestampMs: 1_700_000_000_000 + i / 8,

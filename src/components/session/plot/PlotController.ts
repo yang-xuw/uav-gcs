@@ -1,4 +1,5 @@
 import uPlot from 'uplot';
+import { AnalysisOverlay } from '../analysis/AnalysisOverlay';
 import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, PlotChartConfig } from '../../../models/plot';
 import { MIN_VALUE_X_SPAN, PLOT_FRAME_INTERVAL_MS } from './constants';
@@ -17,6 +18,7 @@ import { computeFullWindow, configurePlotDrag, viewStatesEqual } from './view';
 interface Callbacks {
   cursor: (cursor: CursorInfo | null) => void;
   config: (config: PlotChartConfig) => void;
+  measurement?: (range: PlotAxisRange) => void;
 }
 
 /** One chart lifetime. React supplies input; this class owns every browser resource. */
@@ -31,6 +33,7 @@ export class PlotController {
   private lastFrame = 0;
   private interactions: PlotInteractions | undefined;
   private observer: ResizeObserver;
+  private analysisOverlay: AnalysisOverlay | null = null;
 
   constructor(wrapper: HTMLDivElement, host: HTMLDivElement, input: PlotInput, callbacks: Callbacks) {
     this.runtime = { wrapper, host, input, plot: null, data: null, theme: readPlotTheme() };
@@ -97,7 +100,7 @@ export class PlotController {
     const { input, host, wrapper } = this.runtime;
     if (!input.fields.length) return;
     const data = emptyPlotData(input.fields.length, isFaceted(input));
-    const plot = new uPlot(createPlotOptions(this.runtime, this.viewport, this.refreshCursor), data, host);
+    const plot = new uPlot(createPlotOptions(this.runtime, this.viewport, this.refreshCursor, () => this.analysisOverlay?.refresh()), data, host);
     this.runtime.plot = plot;
     this.runtime.data = data;
     configurePlotDrag(plot, input.config.dragMode);
@@ -119,6 +122,16 @@ export class PlotController {
     });
     this.refresh(true, !input.config.paused);
     this.applyVisibility();
+    if (input.analysis) this.analysisOverlay = new AnalysisOverlay(plot, {
+      analysis: input.analysis,
+      state: () => ({ customX: Boolean(this.runtime.input.config.xAxisChannelKey), measuring: Boolean(this.runtime.input.measuring), interval: this.runtime.input.config.measurementRange ?? null }),
+      select: range => this.callbacks.measurement?.(range),
+      reveal: time => {
+        const span = this.viewport.x ? this.viewport.x.max - this.viewport.x.min : 10;
+        const range = { min: time - span / 2, max: time + span / 2 };
+        this.viewport.trackInteraction(range); this.viewport.apply(plot, range);
+      },
+    });
   }
 
   private refresh(preserveView = false, capture = true): void {
@@ -258,7 +271,7 @@ export class PlotController {
     const cleared = input.clearEpoch !== previous.clearEpoch;
     if (cleared) this.resetZoom();
     else if (viewChanged) this.refresh(true);
-    else if (!config.paused || (!this.viewport.manuallyAdjusted
+    else if (input.analysis?.getSnapshot().linked || keys.some(key => key.startsWith('$derived/')) || !config.paused || (!this.viewport.manuallyAdjusted
       && (config.xAxisChannelKey || input.timelineMode === 'source-relative'))) {
       const samplesChanged = [...keys, config.xAxisChannelKey].some(key => input.sampleMap[key] !== previous.sampleMap[key]);
       if (samplesChanged || keysChanged || previous.config.paused !== config.paused) {
@@ -267,6 +280,7 @@ export class PlotController {
       }
     }
     this.refreshCursor();
+    this.analysisOverlay?.refresh();
   }
 
   refreshCursor = (): void => {
@@ -314,6 +328,7 @@ export class PlotController {
 
   private destroyPlot(): void {
     this.cancelFrame();
+    this.analysisOverlay?.dispose(); this.analysisOverlay = null;
     this.interactions?.dispose();
     this.interactions = undefined;
     this.runtime.plot?.destroy();

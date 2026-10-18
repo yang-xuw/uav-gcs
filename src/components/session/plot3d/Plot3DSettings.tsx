@@ -1,4 +1,3 @@
-import { Trash2 } from 'lucide-react';
 import type { PlotDimension, PlotFieldOption, PlotMessageOption } from '../../../models/plot';
 import type { AttitudeReference, SpatialPlotConfig } from '../../../models/spatialPlot';
 import { useAppPreferencesStore } from '../../../store/useAppPreferencesStore';
@@ -34,9 +33,9 @@ function Fields({ fields, bindings, onChange }: {
 
 const worldFrames = [['ned', 'NED · North / East / Down'], ['enu', 'XYZ / ENU · Z up']] as const;
 
-export default function Plot3DSettings({ config, messages, onChange, onDimensionChange, onRemove }: {
+export default function Plot3DSettings({ config, messages, onChange, onDimensionChange }: {
   config: SpatialPlotConfig; messages: PlotMessageOption[]; onChange: (next: SpatialPlotConfig) => void;
-  onDimensionChange: (dimension: PlotDimension) => void; onRemove: () => void;
+  onDimensionChange: (dimension: PlotDimension) => void;
 }) {
   const defaultWorldFrame = useAppPreferencesStore(state => state.preferences.plot3DWorldFrame);
   const defaultBodyFrame = useAppPreferencesStore(state => state.preferences.plot3DBodyFrame);
@@ -98,13 +97,7 @@ export default function Plot3DSettings({ config, messages, onChange, onDimension
           onChange={bodyFrame => updateAttitude({ ...attitude, bodyFrame: bodyFrame as 'frd' | 'flu' })} />
         <Choice label="Rotation" value={attitude.direction} choices={[["body-to-world", "Body → World"], ["world-to-body", "World → Body"]]}
           onChange={direction => updateAttitude({ ...attitude, direction: direction as 'body-to-world' | 'world-to-body' })} />
-        <p className="text-2xs leading-relaxed text-slate-500">Euler order: ZYX. Quaternions: Hamilton, WXYZ. PX4 convention: NED, FRD, Body → World.</p>
       </>}
     </section>
-    <div className="border-t border-slate-800 pt-1.5">
-      <button type="button" onClick={onRemove} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-red-400 hover:bg-red-950/40">
-        <Trash2 size={14} />Remove chart
-      </button>
-    </div>
   </div>;
 }

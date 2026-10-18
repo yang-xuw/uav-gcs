@@ -278,7 +278,7 @@ describe('PlotChartPanel legend interactions', () => {
     expect(screen.getByRole('button', { name: 'accel.x', pressed: true })).toBeTruthy();
     expect(screen.getAllByTitle('Hide series')).toHaveLength(2);
     expect(screen.queryByRole('combobox', { name: 'X axis' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Remove chart' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove chart' })).toBeTruthy();
     expect(screen.getByRole('group', { name: 'Mouse drag mode' }).closest('[role="dialog"]')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Zoom' }));
     expect(screen.getByRole('button', { name: 'Zoom', pressed: true })).toBeTruthy();

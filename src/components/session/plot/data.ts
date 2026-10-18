@@ -43,18 +43,20 @@ export function interpolateSeriesValue(
   }
 
   let right = low;
-  while (right < xs.length && (ys[right] == null || !Number.isFinite(ys[right]))) {
+  while (right < xs.length && ys[right] == null) {
     right += 1;
   }
 
+  if (right < xs.length && !Number.isFinite(ys[right])) return null;
   if (right < xs.length && xs[right] === x) return ys[right];
 
   let left = Math.min(low - 1, xs.length - 1);
-  while (left >= 0 && (ys[left] == null || !Number.isFinite(ys[left]))) {
+  while (left >= 0 && ys[left] == null) {
     left -= 1;
   }
 
   if (left < 0 || right >= xs.length || x < xs[left] || x > xs[right]) return null;
+  if (!Number.isFinite(ys[left])) return null;
   if (xs[left] === xs[right]) return ys[left];
 
   const leftValue = ys[left];
@@ -210,9 +212,14 @@ export function buildFacetedSeries(
   const xs: number[] = [];
   const ys: number[] = [];
   let yIndex = 0;
+  const derivedX = xSamples.at(0)?.channelKey.startsWith('$derived/');
+  const derivedY = ySamples.at(0)?.channelKey.startsWith('$derived/');
 
   for (const xSample of xSamples) {
-    if (!Number.isFinite(xSample.value)) continue;
+    if (!Number.isFinite(xSample.value)) {
+      if (derivedX) { xs.push(NaN); ys.push(NaN); }
+      continue;
+    }
 
     while (
       yIndex < ySamples.length &&
@@ -238,7 +245,10 @@ export function buildFacetedSeries(
       }
     }
 
-    if (yValue == null || !Number.isFinite(yValue)) continue;
+    if (yValue == null || !Number.isFinite(yValue)) {
+      if (derivedY) { xs.push(xSample.value); ys.push(NaN); }
+      continue;
+    }
     xs.push(xSample.value);
     ys.push(yValue);
   }

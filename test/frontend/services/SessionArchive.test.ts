@@ -1,6 +1,7 @@
 import { ChannelSampleBuffer } from '@src/data/ChannelSampleBuffer';
 import { defaultConfig } from '@src/components/session/plot/flightOverviewPreset';
 import { defaultSpatialConfig } from '@src/components/session/plot3d/config';
+import { getSessionAnalysis } from '@src/services/sessionAnalysis';
 import { MIB } from '@src/models/bufferLimits';
 import { isSessionArchiveConfig } from '@src/models/sessionSource';
 import { archiveChunks } from '@src/services/archiveStream';
@@ -38,6 +39,30 @@ beforeEach(() => {
 });
 
 describe('session archive round trip', () => {
+  it('captures the current linked cursor without a store write for every playback frame', () => {
+    useSessionStore.getState().applyChannelSamples([0, 10000].map(timestampMs => ({ sessionId: 's', channelKey: 'x', timestampMs, value: 1 })));
+    const analysis = getSessionAnalysis('s'); analysis.setLinked(true);
+    const before = useSessionStore.getState();
+    analysis.seek(5.125, false);
+    const archive = captureSessionArchive('s');
+    expect(archive.data.plotUi.analysis?.timeSeconds).toBe(5.125);
+    expect(useSessionStore.getState()).toBe(before);
+  });
+  it('restores shared time, measured intervals and formulas without persisting computed sample copies', async () => {
+    const analysis = { linked: true, timeSeconds: 5.25, speed: 2, followLive: true, interval: { min: 4, max: 6 } };
+    const definition = { id: 'error', name: 'Error', unit: 'm', expression: 'A - B', interpolation: 'linear' as const,
+      inputs: [{ alias: 'A', channelKey: 'position' }, { alias: 'B', channelKey: 'target' }] };
+    useSessionStore.getState().updatePlotUi('s', ui => ({ ...ui, analysis, derivedChannels: [definition],
+      charts: [{ ...defaultConfig(true), selectedChannelKeys: ['$derived/error'], measurementRange: { min: 4, max: 6 } }] }));
+    const archive = captureSessionArchive('s');
+    expect(archive.data.channelSamples['$derived/error']).toBeUndefined();
+    bridge.loadSessionArchive.mockResolvedValue({ path: '/analysis.ugs', archiveJson: await serialize(archive) });
+    const opened = await openSessionArchivePath('/analysis.ugs');
+    const ui = useSessionStore.getState().plotUiBySession[opened.sessionId];
+    expect(ui.analysis).toEqual({ ...analysis, followLive: false });
+    expect(ui.derivedChannels).toEqual([definition]);
+    expect(ui.charts[0].measurementRange).toEqual({ min: 4, max: 6 });
+  });
   it('restores 3D references, cursor and camera, with live following disabled for the file snapshot', async () => {
     const chart = { ...defaultConfig(false), dimension: '3d' as const, spatial: { ...defaultSpatialConfig(true),
       position: { messageName: 'position', x: 'x', y: 'y', z: 'z', frame: 'ned' as const, unit: 'm' as const },

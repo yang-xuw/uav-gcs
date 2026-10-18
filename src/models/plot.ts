@@ -10,6 +10,23 @@ export interface PlotAxisRange {
   max: number;
 }
 
+export interface DerivedChannel {
+  id: string;
+  name: string;
+  unit: string;
+  expression: string;
+  inputs: { alias: string; channelKey: string }[];
+  interpolation: 'linear' | 'previous';
+}
+
+export interface PlotAnalysisState {
+  linked: boolean;
+  timeSeconds: number | null;
+  speed: number;
+  followLive: boolean;
+  interval: PlotAxisRange | null;
+}
+
 export interface PlotViewState {
   x: PlotAxisRange | null;
   y: PlotAxisRange | null;
@@ -46,6 +63,7 @@ export interface PlotChartConfig {
   decimalPlaces: number;
   hiddenChannelKeys: string[];
   viewState: PlotViewState;
+  measurementRange?: PlotAxisRange | null;
 }
 
 
@@ -57,6 +75,8 @@ export interface PlotPanelUiState {
   layoutMode: PlotLayoutMode;
   columnSplitPercent: number;
   flightOverviewApplied?: boolean;
+  analysis?: PlotAnalysisState;
+  derivedChannels?: DerivedChannel[];
 }
 
 export type PlotPanelUiUpdater = (

@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, LoaderCircle, RotateCcw } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SessionMessageQueryResponse } from '../../../models/session';
 import type { DecodedMessageGroup } from '../../../store/session/types';
 import { useSessionStore } from '../../../store/useSessionStore';
@@ -8,6 +8,7 @@ import MessageDetailStats from './MessageDetailStats';
 import { MessageHistoryReader } from './MessageHistoryReader';
 import { averageMessageRate, displayMessageName, formatLogTime } from './messageInspectorUtils';
 import { useMessageContextMenu } from './useMessageContextMenu';
+import { useSessionAnalysis } from '../analysis/useSessionAnalysis';
 
 type Position =
   | { recordIndex: number; timestampUs?: never; }
@@ -28,9 +29,14 @@ interface ReadResult {
 }
 
 export default function LogMessageDetail({ sessionId, generation, group, ready, onRecordChange }: Props) {
+  const { analysis, linked } = useSessionAnalysis(sessionId);
+  const publishingTime = useRef(false);
+  const stepping = useRef(false);
   const savedView = useSessionStore(state => state.messageInspectorBySession[sessionId]);
   const updateView = useSessionStore(state => state.updateMessageInspector);
   const [position, setPosition] = useState<Position>(() => {
+    const time = analysis.playback.getSnapshot().timeSeconds;
+    if (linked && time !== null && time * 1e6 !== savedView?.timestampUs) return { timestampUs: time * 1e6 };
     if (savedView?.recordMessageKey === group.messageKey && savedView.recordIndex !== undefined) {
       return { recordIndex: savedView.recordIndex };
     }
@@ -50,6 +56,22 @@ export default function LogMessageDetail({ sessionId, generation, group, ready, 
   useEffect(() => () => reader.cancel(), [reader]);
 
   useEffect(() => {
+    if (!linked) return;
+    const follow = () => {
+      if (publishingTime.current) return;
+      const time = analysis.playback.getSnapshot().timeSeconds;
+      if (time === null) return;
+      stepping.current = false;
+      setPosition(previous => previous.timestampUs === time * 1e6 ? previous : { timestampUs: time * 1e6 });
+    };
+    const unsubscribe = analysis.playback.subscribe(follow);
+    const time = analysis.playback.getSnapshot().timeSeconds;
+    const saved = useSessionStore.getState().messageInspectorBySession[sessionId];
+    const frame = time !== null && time * 1e6 !== saved?.timestampUs ? requestAnimationFrame(follow) : null;
+    return () => { unsubscribe(); if (frame !== null) cancelAnimationFrame(frame); };
+  }, [analysis, linked, sessionId]);
+
+  useEffect(() => {
     if (!ready) {
       reader.cancel();
       return;
@@ -57,14 +79,24 @@ export default function LogMessageDetail({ sessionId, generation, group, ready, 
     reader.request(request, (outcome, latest) => {
       setResult({ key: requestKey, ...outcome });
       if (outcome.data && latest) {
+        publishingTime.current = true;
+        analysis.includeRange({ min: outcome.data.firstTimestampUs / 1e6, max: outcome.data.lastTimestampUs / 1e6 });
+        publishingTime.current = false;
+        const sharedTime = linked && !stepping.current ? analysis.playback.getSnapshot().timeSeconds : null;
         updateView(sessionId, {
-          timestampUs: request.timestampUs ?? outcome.data.timestampUs,
+          timestampUs: request.timestampUs ?? (sharedTime === null ? outcome.data.timestampUs : sharedTime * 1e6),
           recordIndex: outcome.data.recordIndex,
           recordMessageKey: request.messageKey,
         });
+        if (linked && stepping.current && request.recordIndex !== undefined) {
+          stepping.current = false;
+          publishingTime.current = true;
+          analysis.seek(outcome.data.timestampUs / 1e6);
+          publishingTime.current = false;
+        }
       }
     });
-  }, [ready, reader, request, requestKey, sessionId, updateView]);
+  }, [ready, reader, request, requestKey, sessionId, updateView, analysis, linked]);
 
   const loading = ready && result?.key !== requestKey;
   const data = result?.data;
@@ -76,10 +108,12 @@ export default function LogMessageDetail({ sessionId, generation, group, ready, 
   const { onContextMenu, plotDialog } = useMessageContextMenu(ready && !error ? data?.message ?? null : null, data?.timestampUs);
   const selectIndex = (index: number) => {
     if (!data) return;
+    stepping.current = true;
     setPosition({ recordIndex: Math.max(0, Math.min(data.recordCount - 1, index)) });
   };
+  const sharedTime = linked ? analysis.playback.getSnapshot().timeSeconds : null;
   const cursorTime = data
-    ? Math.min(data.lastTimestampUs, Math.max(data.firstTimestampUs, position.timestampUs ?? data.timestampUs))
+    ? Math.min(data.lastTimestampUs, Math.max(data.firstTimestampUs, sharedTime === null ? position.timestampUs ?? data.timestampUs : sharedTime * 1e6))
     : 0;
 
   let content;
@@ -160,7 +194,17 @@ export default function LogMessageDetail({ sessionId, generation, group, ready, 
             step={1}
             value={cursorTime}
             disabled={data.firstTimestampUs === data.lastTimestampUs}
-            onChange={event => setPosition({ timestampUs: Number(event.target.value) })}
+            onChange={event => {
+              const timestampUs = Number(event.target.value);
+              stepping.current = false;
+              setPosition({ timestampUs });
+              if (linked) {
+                publishingTime.current = true; analysis.seek(timestampUs / 1e6, false); publishingTime.current = false;
+              }
+            }}
+            onPointerUp={() => { if (linked) analysis.commit(); }}
+            onKeyUp={() => { if (linked) analysis.commit(); }}
+            onBlur={() => { if (linked) analysis.commit(); }}
             onKeyDown={event => {
               const directions: Record<string, number> = {
                 ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10,

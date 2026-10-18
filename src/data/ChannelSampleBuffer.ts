@@ -158,6 +158,68 @@ export class ChannelSampleBuffer implements Iterable<ChannelSample> {
   }
 
   toArray(): ChannelSample[] { return this.slice(); }
+
+  /** Numeric transfers for analysis workers, without allocating one object per sample. */
+  copyNumericRange(start = 0, end = this.length): Float64Array {
+    const first = Math.max(0, Math.min(this.length, Math.trunc(start)));
+    const last = Math.max(first, Math.min(this.length, Math.trunc(end)));
+    const numbers = new Float64Array((last - first) * 2);
+    let source = this.offset + first, written = 0;
+    while (written < numbers.length) {
+      const chunk = this.chunks[Math.floor(source / CHUNK_SIZE)];
+      const from = source % CHUNK_SIZE * 2;
+      const count = Math.min(numbers.length - written, chunk.numbers.length - from);
+      numbers.set(chunk.numbers.subarray(from, from + count), written);
+      written += count; source += count / 2;
+    }
+    return numbers;
+  }
+
+  takeFirst(length: number): ChannelSampleBuffer {
+    const retained = Math.max(0, Math.min(this.length, Math.trunc(length)));
+    if (retained === this.length) return this;
+    if (!retained) return ChannelSampleBuffer.empty;
+    const end = this.offset + retained;
+    const chunks = this.chunks.slice(0, Math.ceil(end / CHUNK_SIZE));
+    const remainder = end % CHUNK_SIZE;
+    if (remainder) {
+      const last = chunks[chunks.length - 1];
+      chunks[chunks.length - 1] = { ...last, numbers: last.numbers.slice(0, remainder * 2),
+        identityIndices: last.identityIndices?.slice(0, remainder) ?? null };
+    }
+    return new ChannelSampleBuffer(chunks, this.offset, retained, this.timeOrdered);
+  }
+
+  appendNumeric(identity: SampleIdentity, numbers: Float64Array): ChannelSampleBuffer {
+    if (numbers.length % 2) throw new Error('Expected timestamp/value pairs');
+    if (!numbers.length) return this;
+    const chunks = [...this.chunks];
+    const last = chunks.at(-1);
+    const prefix = last && last.numbers.length < CHUNK_SIZE * 2 ? last : null;
+    if (prefix && (prefix.identities.length !== 1 || !sameIdentity(prefix.identities[0], identity))) {
+      throw new Error('Numeric appends require a single channel identity');
+    }
+    const prefixLength = prefix?.numbers.length ?? 0;
+    let consumed = 0;
+    if (prefix) chunks.pop();
+    do {
+      const before = consumed === 0 ? prefixLength : 0;
+      const count = Math.min(CHUNK_SIZE * 2 - before, numbers.length - consumed);
+      const data = new Float64Array(before + count);
+      if (before) data.set(prefix!.numbers);
+      data.set(numbers.subarray(consumed, consumed + count), before);
+      chunks.push({ numbers: data, identities: [identity], identityIndices: null,
+        estimatedBytes: 512 + data.byteLength + JSON.stringify(identity).length * 2 });
+      consumed += count;
+    } while (consumed < numbers.length);
+    let ordered = this.timeOrdered, previous = this.at(-1)?.timestampMs ?? -Infinity;
+    for (let index = 0; index < numbers.length; index += 2) {
+      const time = numbers[index];
+      if (!Number.isFinite(time) || time < previous) ordered = false;
+      previous = time;
+    }
+    return new ChannelSampleBuffer(chunks, this.offset, this.length + numbers.length / 2, ordered);
+  }
 }
 
 function timestampsOrdered(samples: readonly ChannelSample[]): boolean {

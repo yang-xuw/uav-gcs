@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { PlotChartConfig, PlotLayoutMode } from '../../models/plot';
+import type { DerivedChannel, PlotChartConfig, PlotLayoutMode } from '../../models/plot';
 import { sessionSourceKind } from '../../models/sessionSource';
 import {
   EMPTY_CHANNEL_DESCRIPTORS,
@@ -22,6 +22,12 @@ import PlotChartPanel from './PlotChartPanel';
 import PanelEmptyState from './shared/PanelEmptyState';
 import { PanelToolbar, PanelToolbarSpacer } from './shared/PanelToolbar';
 import SplitPane from './shared/SplitPane';
+import AnalysisMenu from './analysis/AnalysisMenu';
+import DerivedChannelsDialog from './analysis/DerivedChannelsDialog';
+import LinkedTimeline from './analysis/LinkedTimeline';
+import { derivedKey } from './analysis/derivedEngine';
+import { EMPTY_DERIVED_CHANNELS, useDerivedData } from './analysis/useDerivedData';
+import { useSessionAnalysis } from './analysis/useSessionAnalysis';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -74,24 +80,53 @@ export default function PlotPanel({ sessionId }: Props) {
 
   const { charts, clearEpoch, layoutMode, columnSplitPercent } = plotUi;
   const [contentWidth, setContentWidth] = useState(0);
+  const [derivedTarget, setDerivedTarget] = useState<string | null | undefined>(undefined);
+  const { analysis, linked } = useSessionAnalysis(sessionId);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const filteredDescriptors = useMemo(
     () => filterChannelDescriptorsByPeer(descriptors, selectedPeerId),
     [descriptors, selectedPeerId],
   );
-  const sampleMap = useMemo(
+  const rawSampleMap = useMemo(
     () => filterChannelSamplesByPeer(unfilteredSampleMap, selectedPeerId),
     [unfilteredSampleMap, selectedPeerId],
   );
   const availableChannels = useMemo(
-    () => buildAvailableChannels(filteredDescriptors, sampleMap),
-    [filteredDescriptors, sampleMap],
+    () => buildAvailableChannels(filteredDescriptors, rawSampleMap),
+    [filteredDescriptors, rawSampleMap],
   );
-  const messageOptions = useMemo(
-    () => buildMessageOptions(filteredDescriptors, sampleMap),
-    [filteredDescriptors, sampleMap],
+  const rawMessageOptions = useMemo(
+    () => buildMessageOptions(filteredDescriptors, rawSampleMap),
+    [filteredDescriptors, rawSampleMap],
   );
+  const definitions = plotUi.derivedChannels ?? EMPTY_DERIVED_CHANNELS;
+  const derived = useDerivedData(sessionId, JSON.stringify([generation, clearEpoch, selectedPeerId]),
+    isReadOnlySession && status !== 'ready' ? EMPTY_DERIVED_CHANNELS : definitions, rawSampleMap);
+  const sampleMap = derived.sampleMap;
+  const messageOptions = useMemo(() => definitions.length ? [...rawMessageOptions, derived.message] : rawMessageOptions, [definitions.length, rawMessageOptions, derived.message]);
+  const saveDerived = (definition: DerivedChannel) => updatePlotUi(sessionId, current => {
+    const existing = current.derivedChannels ?? [];
+    const editing = existing.some(item => item.id === definition.id);
+    const derivedChannels = editing ? existing.map(item => item.id === definition.id ? definition : item) : [...existing, definition];
+    if (editing) return { ...current, derivedChannels };
+    const key = derivedKey(definition.id);
+    const target = current.charts.find(chart => chart.id === derivedTarget && chart.dimension !== '3d')
+      ?? current.charts.find(chart => chart.dimension !== '3d');
+    const chart = target ?? defaultConfig(Boolean(isReadOnlySession));
+    const next = { ...chart, selectedMessageName: '$derived', selectedChannelKeys: [...chart.selectedChannelKeys, key] };
+    return { ...current, derivedChannels, charts: target ? current.charts.map(chart => chart.id === target.id ? next : chart) : [...current.charts, next] };
+  });
+  const deleteDerived = (id: string) => updatePlotUi(sessionId, current => {
+    const key = derivedKey(id);
+    const derivedChannels = current.derivedChannels?.filter(item => item.id !== id) ?? [];
+    return { ...current, derivedChannels, charts: current.charts.map(chart => ({ ...chart,
+      selectedMessageName: chart.selectedMessageName === '$derived' && !derivedChannels.length ? '' : chart.selectedMessageName,
+      selectedChannelKeys: chart.selectedChannelKeys.filter(item => item !== key), hiddenChannelKeys: chart.hiddenChannelKeys.filter(item => item !== key),
+      seriesLabels: chart.seriesLabels && Object.fromEntries(Object.entries(chart.seriesLabels).filter(([channel]) => channel !== key)),
+      xAxisChannelKey: chart.xAxisChannelKey === key ? '' : chart.xAxisChannelKey,
+    })) };
+  });
   const unsupported = caps === null || !caps.numericChannels;
   const isLive = status === 'connected' || status === 'ready';
   const hasChartContent = charts.length > 0 && availableChannels.length > 0 && !unsupported;
@@ -256,6 +291,7 @@ export default function PlotPanel({ sessionId }: Props) {
         clearEpoch={clearEpoch}
         generation={generation}
         sourceReady={!isReadOnlySession || status === 'ready'}
+        onDerived={() => setDerivedTarget(cfg.id)}
       />
     );
 
@@ -302,10 +338,12 @@ export default function PlotPanel({ sessionId }: Props) {
         </button>
 
         <span className="text-slate-500 tabular-nums">
-          {messageOptions.length} messages / {availableChannels.length} channels / {charts.length} charts
+          {messageOptions.length} messages / {availableChannels.length + definitions.length} channels / {charts.length} charts
         </span>
+        {derived.busy && definitions.some(definition => !derived.samples[derivedKey(definition.id)]) && <span role="status" className="text-slate-500">Calculating…</span>}
 
         <PanelToolbarSpacer />
+        <AnalysisMenu analysis={analysis} onDerived={() => setDerivedTarget(null)} />
 
         <div className="flex h-6 items-center overflow-hidden rounded border border-slate-700 bg-slate-950">
           <button
@@ -347,6 +385,12 @@ export default function PlotPanel({ sessionId }: Props) {
 
       {/* Content */}
       <div className="flex-1 overflow-hidden flex flex-col">{renderContent()}</div>
+      {Object.entries(derived.errors).length > 0 && <div role="status" className="shrink-0 border-t border-slate-800 px-3 py-1 text-xs text-amber-400">
+        {Object.entries(derived.errors).map(([key, error]) => <p key={key}>{definitions.find(item => derivedKey(item.id) === key)?.name}: {error}</p>)}
+      </div>}
+      {linked && <LinkedTimeline analysis={analysis} />}
+      {derivedTarget !== undefined && <DerivedChannelsDialog definitions={definitions} messages={rawMessageOptions}
+        onSave={saveDerived} onDelete={deleteDerived} onClose={() => setDerivedTarget(undefined)} />}
     </div>
   );
 }

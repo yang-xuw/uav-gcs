@@ -6,7 +6,7 @@ import type { PlotViewport } from './PlotViewport';
 import { isFaceted, type PlotRuntime } from './runtime';
 import { createPlotSeriesOptions } from './theme';
 
-export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, onCursor: (plot: uPlot) => void): uPlot.Options {
+export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, onCursor: (plot: uPlot) => void, onView = () => {}): uPlot.Options {
   const { input, theme: plotTheme } = runtime;
   const fields = input.fields;
   const faceted = isFaceted(input);
@@ -43,7 +43,8 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
     hooks: {
       setCursor: [onCursor],
       setSelect: [viewport.onSelect],
-      setScale: [viewport.onScale],
+      setScale: [viewport.onScale, onView],
+      setSize: [onView],
     },
     axes: [
       {

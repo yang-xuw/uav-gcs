@@ -31,7 +31,7 @@ export class SpatialPlayback {
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   setCallbacks(render: typeof this.render, save: typeof this.save): void { this.render = render; this.save = save; }
 
-  sync(source: string, range: PlotAxisRange | null, config: SpatialPlotConfig, live: boolean): void {
+  sync(source: string, range: PlotAxisRange | null, config: Pick<SpatialPlotConfig, 'timeSeconds' | 'speed' | 'followLive'>, live: boolean): void {
     const changed = source !== this.source;
     if (changed) { this.stopFrame(); this.initialized = false; }
     this.source = source; this.range = range; this.live = live;

@@ -1,10 +1,7 @@
 import type { PlotPanelUiState } from '../../models/plot';
 
 export function pausePlotUiCharts(ui: PlotPanelUiState): PlotPanelUiState {
-  if (ui.charts.length === 0) {
-    return ui;
-  }
-  let changed = false;
+  let changed = Boolean(ui.analysis?.followLive);
   const charts = ui.charts.map((chart) => {
     const viewState = chart.viewState ?? {
       x: null,
@@ -31,5 +28,6 @@ export function pausePlotUiCharts(ui: PlotPanelUiState): PlotPanelUiState {
   return {
     ...ui,
     charts,
+    ...(ui.analysis ? { analysis: { ...ui.analysis, followLive: false } } : {}),
   };
 }

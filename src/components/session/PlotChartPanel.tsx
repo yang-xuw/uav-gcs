@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import 'uplot/dist/uPlot.min.css';
 import type { ChannelSampleMap } from '../../data/ChannelSampleBuffer';
 import type { PlotChartConfig, PlotFieldOption, PlotMessageOption, TimelineMode } from '../../models/plot';
@@ -10,6 +10,8 @@ import PlotChartToolbar from './plot/PlotChartToolbar';
 import PlotTooltip from './plot/PlotTooltip';
 import { useChartResize } from './plot/useChartResize';
 import { usePlotController } from './plot/usePlotController';
+import { useSessionAnalysis } from './analysis/useSessionAnalysis';
+import IntervalStatistics from './analysis/IntervalStatistics';
 
 export interface PlotChartPanelProps {
   sessionId: string;
@@ -23,6 +25,7 @@ export interface PlotChartPanelProps {
   clearEpoch: number;
   generation?: number;
   sourceReady?: boolean;
+  onDerived?: () => void;
 }
 
 const Plot3DChart = lazy(() => import('./plot3d/Plot3DChart'));
@@ -57,8 +60,18 @@ function Plot2DChart({
   onConfigChange,
   onRemove,
   clearEpoch,
+  onDerived,
 }: PlotChartPanelProps) {
   const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [measuring, setMeasuring] = useState(false);
+  const { analysis, linked } = useSessionAnalysis(sessionId);
+  const following = useSyncExternalStore(analysis.playback.subscribe, () => analysis.playback.getSnapshot().followLive);
+  useEffect(() => {
+    if (!measuring) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMeasuring(false); };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [measuring]);
   const xAxisChannelKey = config.xAxisChannelKey ?? '';
   const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
   const fieldByKey = useMemo(() => {
@@ -94,11 +107,21 @@ function Plot2DChart({
 
   const hiddenChannelKeys = config.hiddenChannelKeys ?? EMPTY_HIDDEN_CHANNEL_KEYS;
   const hiddenKeySet = useMemo(() => new Set(hiddenChannelKeys), [hiddenChannelKeys]);
-  const runtimeConfig = useMemo(() => ({ ...config, paused: config.paused || timelineMode === 'source-relative', decimalPlaces, hiddenChannelKeys }), [config, decimalPlaces, hiddenChannelKeys, timelineMode]);
+  const runtimeConfig = useMemo(() => ({ ...config, paused: timelineMode === 'source-relative' || (linked ? !following : config.paused), decimalPlaces, hiddenChannelKeys }), [config, decimalPlaces, hiddenChannelKeys, timelineMode, linked, following]);
   const { wrapperRef, plotHostRef, controllerRef, cursorInfo, plotTheme } = usePlotController({
     sessionId, config: runtimeConfig, fields: selectedFieldOptions,
-    sampleMap, sessionStartedAtMs, timelineMode, clearEpoch,
-  }, onConfigChange);
+    sampleMap, sessionStartedAtMs, timelineMode, clearEpoch, analysis, measuring,
+  }, onConfigChange, range => {
+    setMeasuring(false);
+    onConfigChange({ ...config, measurementRange: range });
+  });
+  const statisticsFields = useMemo(() => selectedFieldOptions.filter(field => !hiddenKeySet.has(field.channelKey)), [selectedFieldOptions, hiddenKeySet]);
+  const startMeasurement = () => {
+    if (timelineMode === 'runtime-relative') {
+      if (linked) analysis.playback.pause(); else onConfigChange({ ...config, paused: true });
+    }
+    setMeasuring(true);
+  };
   const hasSamples = selectedFieldOptions.some(field => (sampleMap[field.channelKey]?.length ?? 0) > 0);
   const retainedSampleCounts = selectedFieldOptions.map((field) =>
     sampleMap[field.channelKey]?.length ?? 0,
@@ -118,7 +141,9 @@ function Plot2DChart({
       .join('\n')
     : 'No fields selected';
   const togglePause = () => {
-    if (timelineMode !== 'source-relative') onConfigChange({ ...config, paused: !config.paused });
+    if (timelineMode === 'source-relative') return;
+    if (linked) { if (following) analysis.playback.pause(); else analysis.playback.follow(); }
+    else onConfigChange({ ...config, paused: !config.paused });
   };
   const toggleDragMode = () => onConfigChange({ ...config, dragMode: config.dragMode === 'pan' ? 'zoom' : 'pan' });
   const toggleYMode = () => controllerRef.current?.toggleYMode();
@@ -220,18 +245,13 @@ function Plot2DChart({
     <div data-plot-chart-id={config.id} tabIndex={-1} className="border-b border-slate-800 outline-none">
       <PlotChartToolbar
         {...{
-          config,
+          config: runtimeConfig,
           messageOptions,
           selectedMessage,
           selectableFields,
           xAxisChannelKey,
           xAxisField,
           selectionError,
-
-
-
-
-
           sampleCountTitle,
           sampleCountLabel,
           decimalPlaces,
@@ -245,11 +265,17 @@ function Plot2DChart({
           toggleYMode,
           togglePause,
           onRemove,
+          onDerived,
         }}
+        onMeasure={startMeasurement}
         isFile={timelineMode === 'source-relative'}
         onMessageChange={handleMessageChange}
         onDimensionChange={dimension => onConfigChange({ ...config, dimension })}
       />
+      {measuring && <div role="status" className="flex items-center justify-between bg-emerald-950/30 px-3 py-1 text-xs text-emerald-400">
+        Measuring interval
+        <button type="button" onClick={() => setMeasuring(false)} className="rounded px-2 py-1 hover:bg-slate-800">Cancel measurement</button>
+      </div>}
 
       <div
         ref={wrapperRef}
@@ -260,7 +286,8 @@ function Plot2DChart({
 
         {selectedFieldOptions.length > 0 && (
           <div
-            className="absolute top-2 z-10 flex max-w-[72%] flex-wrap gap-x-3 gap-y-1 rounded bg-slate-950/80 px-2 py-1 backdrop-blur-sm"
+            data-plot-legend
+            className="absolute top-2 z-20 flex max-w-[72%] flex-wrap gap-x-3 gap-y-1 rounded bg-slate-950/80 px-2 py-1 backdrop-blur-sm"
             style={{
               left: `calc(var(--plot-y-axis-size, ${Y_AXIS_SIZE}px) + ${OVERLAY_GAP}px)`,
             }}
@@ -327,6 +354,12 @@ function Plot2DChart({
         onMouseDown={handleResizeMouseDown}
         className="h-[3px] cursor-row-resize bg-slate-800 transition-colors hover:bg-emerald-600"
       />
+      {!xAxisChannelKey && config.measurementRange && <IntervalStatistics analysis={analysis} range={config.measurementRange}
+        fields={statisticsFields} samples={sampleMap} offsetMs={timelineMode === 'source-relative' ? 0 : sessionStartedAtMs}
+        decimals={decimalPlaces} onMeasure={startMeasurement} onClose={() => {
+          setMeasuring(false); onConfigChange({ ...config, measurementRange: null });
+          if (linked) analysis.setInterval(null);
+        }} />}
     </div>
   );
 }
