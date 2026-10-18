@@ -3,14 +3,13 @@ import { NUMERIC_AXIS_INCREMENTS, TIME_AXIS_INCREMENTS_S, Y_AXIS_SIZE } from './
 import { formatAxisTick } from './format';
 import { webglPlugin } from './gpu/webglPlugin';
 import type { PlotViewport } from './PlotViewport';
-import { isFaceted, isIndexed, type PlotRuntime } from './runtime';
+import { isFaceted, type PlotRuntime } from './runtime';
 import { createPlotSeriesOptions } from './theme';
 
 export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, onCursor: (plot: uPlot) => void): uPlot.Options {
   const { input, theme: plotTheme } = runtime;
   const fields = input.fields;
   const faceted = isFaceted(input);
-  const indexedTimeMode = isIndexed(input);
   const width = Math.max(360, Math.floor(runtime.wrapper.getBoundingClientRect().width - 2));
   return {
     mode: faceted ? 2 : 1,
@@ -95,7 +94,7 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
     series: [
       {},
       ...fields.map((field, index) =>
-        createPlotSeriesOptions(field, index, plotTheme, faceted, indexedTimeMode),
+        createPlotSeriesOptions(field, index, plotTheme, faceted),
       ),
     ],
   };

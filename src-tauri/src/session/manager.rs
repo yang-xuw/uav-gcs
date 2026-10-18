@@ -13,8 +13,7 @@ use super::worker::{SessionWorker, WorkerCommand};
 use crate::protocol::registry;
 use crate::session::types::{
     ParserDescriptor, ProtocolCommandRequest, SessionConfig, SessionMessageQueryRequest,
-    SessionMessageQueryResponse, SessionPlotQueryRequest, SessionPlotQueryResponse, SessionStatus,
-    SessionStatusEvent, TransportConfig,
+    SessionMessageQueryResponse, SessionStatus, SessionStatusEvent, TransportConfig,
 };
 
 const REPEAT_SEND_MAX_COUNT: u64 = 100_000;
@@ -440,29 +439,6 @@ impl SessionManager {
         Ok(reply_rx)
     }
 
-    pub fn start_session_plot_query(
-        &self,
-        request: SessionPlotQueryRequest,
-    ) -> Result<oneshot::Receiver<Result<SessionPlotQueryResponse, String>>, String> {
-        if request.channel_keys.len() > 32 {
-            return Err("Plot query exceeds 32 channels".into());
-        }
-        validate_command_size(request.channel_keys.iter().map(String::len).sum())?;
-        let session_id = request.session_id.clone();
-        let active = self.active_tx.lock().unwrap();
-        let handle = active
-            .get(&session_id)
-            .ok_or_else(|| format!("Session {} is not connected", session_id))?;
-        ensure_worker_ready(handle, &session_id)?;
-
-        let (reply_tx, reply_rx) = oneshot::channel();
-        handle
-            .tx
-            .try_send(WorkerCommand::QueryPlotData { request, reply_tx })
-            .map_err(command_queue_error)?;
-        Ok(reply_rx)
-    }
-
     pub fn start_session_message_query(
         &self,
         request: SessionMessageQueryRequest,
@@ -541,9 +517,6 @@ fn consume_startup_commands(cmd_rx: &mpsc::Receiver<WorkerCommand>) -> bool {
             WorkerCommand::Disconnect => cancelled = true,
             WorkerCommand::SendProtocolCommand { reply_tx, .. } => {
                 let _ = reply_tx.send(Err("Session is still connecting".into()));
-            }
-            WorkerCommand::QueryPlotData { reply_tx, .. } => {
-                let _ = reply_tx.send(Err("Session is still loading".into()));
             }
             WorkerCommand::QueryMessage { reply_tx, .. } => {
                 let _ = reply_tx.send(Err("Session is still loading".into()));

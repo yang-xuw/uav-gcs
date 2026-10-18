@@ -102,6 +102,7 @@ export function alignTimeSeries(series: SampleSeries[], offset: number): (number
     return root;
   };
   series.forEach((_, key) => push(key));
+  const consumed: number[] = [];
   while (heap.length) {
     const timestamp = heap[0].sample.timestampMs;
     xs.push((timestamp - offset) / 1000);
@@ -110,8 +111,12 @@ export function alignTimeSeries(series: SampleSeries[], offset: number): (number
       const { key, sample } = pop();
       ys[key][xs.length - 1] = Number.isFinite(sample.value) ? sample.value : null;
       positions[key]++;
-      push(key);
+      consumed.push(key);
     } while (heap.length && heap[0].sample.timestampMs === timestamp);
+    // Consume one sample per channel in this row. Equal timestamps in the
+    // same channel form another row, preserving every source value.
+    for (const key of consumed) push(key);
+    consumed.length = 0;
   }
   if (xs.length === 1) {
     xs.push(xs[0] + 0.001);

@@ -12,12 +12,13 @@ export function pausePlotUiCharts(ui: PlotPanelUiState): PlotPanelUiState {
       xManuallyAdjusted: false,
     };
     const shouldResetX = viewState.x !== null || viewState.xManuallyAdjusted;
-    if (chart.paused && !shouldResetX) return chart;
+    if (chart.paused && !shouldResetX && !chart.spatial?.followLive) return chart;
 
     changed = true;
     return {
       ...chart,
       paused: true,
+      ...(chart.spatial ? { spatial: { ...chart.spatial, followLive: false } } : {}),
       viewState: {
         ...viewState,
         x: null,

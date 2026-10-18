@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import 'uplot/dist/uPlot.min.css';
 import type { ChannelSampleMap } from '../../data/ChannelSampleBuffer';
 import type { PlotChartConfig, PlotFieldOption, PlotMessageOption, TimelineMode } from '../../models/plot';
@@ -11,34 +11,55 @@ import PlotTooltip from './plot/PlotTooltip';
 import { useChartResize } from './plot/useChartResize';
 import { usePlotController } from './plot/usePlotController';
 
-interface Props {
+export interface PlotChartPanelProps {
   sessionId: string;
   config: PlotChartConfig;
   messageOptions: PlotMessageOption[];
   sampleMap: ChannelSampleMap;
   sessionStartedAtMs: number;
   timelineMode: TimelineMode;
-  indexedSource: boolean;
   onConfigChange: (next: PlotChartConfig) => void;
   onRemove: () => void;
   clearEpoch: number;
+  generation?: number;
+  sourceReady?: boolean;
 }
 
-export default function PlotChartPanel({
+const Plot3DChart = lazy(() => import('./plot3d/Plot3DChart'));
+
+export default function PlotChartPanel(props: PlotChartPanelProps) {
+  const latest = useRef(props);
+  useLayoutEffect(() => { latest.current = props; });
+  const dimension = props.config.dimension ?? '2d';
+  const onConfigChange = (next: PlotChartConfig) => {
+    const current = latest.current.sessionId === props.sessionId ? latest.current : props;
+    // An unmount saves the old renderer's view, without reverting a mode switch.
+    if ((current.config.dimension ?? '2d') !== dimension) {
+      next = dimension === '2d' ? { ...current.config, viewState: next.viewState }
+        : { ...current.config, spatial: next.spatial };
+    }
+    current.onConfigChange(next);
+  };
+  return dimension === '3d'
+    ? <Suspense fallback={<div className="flex items-center justify-center text-sm text-slate-400" style={{ height: Math.max(320, props.config.height) }}>Loading 3D view…</div>}>
+      <Plot3DChart key={`${props.sessionId}:3d`} {...props} onConfigChange={onConfigChange} />
+    </Suspense>
+    : <Plot2DChart key={`${props.sessionId}:2d`} {...props} onConfigChange={onConfigChange} />;
+}
+
+function Plot2DChart({
   sessionId,
   config,
   messageOptions,
   sampleMap,
   sessionStartedAtMs,
   timelineMode,
-  indexedSource,
   onConfigChange,
   onRemove,
   clearEpoch,
-}: Props) {
+}: PlotChartPanelProps) {
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const xAxisChannelKey = config.xAxisChannelKey ?? '';
-  const indexedTimeMode = indexedSource && !xAxisChannelKey;
   const decimalPlaces = normalizeDecimalPlaces(config.decimalPlaces);
   const fieldByKey = useMemo(() => {
     const map = new Map<string, PlotFieldOption>();
@@ -73,23 +94,12 @@ export default function PlotChartPanel({
 
   const hiddenChannelKeys = config.hiddenChannelKeys ?? EMPTY_HIDDEN_CHANNEL_KEYS;
   const hiddenKeySet = useMemo(() => new Set(hiddenChannelKeys), [hiddenChannelKeys]);
-  const runtimeConfig = useMemo(() => ({ ...config, decimalPlaces, hiddenChannelKeys }), [config, decimalPlaces, hiddenChannelKeys]);
-  const { wrapperRef, plotHostRef, controllerRef, cursorInfo, indexed, plotTheme } = usePlotController({
+  const runtimeConfig = useMemo(() => ({ ...config, paused: config.paused || timelineMode === 'source-relative', decimalPlaces, hiddenChannelKeys }), [config, decimalPlaces, hiddenChannelKeys, timelineMode]);
+  const { wrapperRef, plotHostRef, controllerRef, cursorInfo, plotTheme } = usePlotController({
     sessionId, config: runtimeConfig, fields: selectedFieldOptions,
-    sampleMap, sessionStartedAtMs, timelineMode, indexedSource, clearEpoch,
+    sampleMap, sessionStartedAtMs, timelineMode, clearEpoch,
   }, onConfigChange);
-  const { response: indexedQueryResponse, loading: indexedQueryLoading, error: indexedQueryError } = indexed;
-  const indexedSeriesByKey = useMemo(
-    () => new Map(indexedQueryResponse?.series.map((series) => [series.channelKey, series]) ?? []),
-    [indexedQueryResponse],
-  );
-  const hasSamples = indexedTimeMode
-    ? selectedFieldOptions.some(
-      (field) => (indexedSeriesByKey.get(field.channelKey)?.returnedSampleCount ?? 0) > 0,
-    )
-    : selectedFieldOptions.some(
-      (field) => (sampleMap[field.channelKey]?.length ?? 0) > 0,
-    );
+  const hasSamples = selectedFieldOptions.some(field => (sampleMap[field.channelKey]?.length ?? 0) > 0);
   const retainedSampleCounts = selectedFieldOptions.map((field) =>
     sampleMap[field.channelKey]?.length ?? 0,
   );
@@ -107,30 +117,8 @@ export default function PlotChartPanel({
       .map((field, index) => `${field.displayName}: ${retainedSampleCounts[index].toLocaleString()}`)
       .join('\n')
     : 'No fields selected';
-  const indexedCountLabel = (key: 'returnedSampleCount' | 'visibleSampleCount' | 'totalSampleCount') => {
-    const counts = selectedFieldOptions.map(
-      (field) => indexedSeriesByKey.get(field.channelKey)?.[key] ?? 0,
-    );
-    if (counts.length === 0) return '0';
-    const minimum = Math.min(...counts);
-    const maximum = Math.max(...counts);
-    return minimum === maximum
-      ? maximum.toLocaleString()
-      : `${minimum.toLocaleString()}-${maximum.toLocaleString()}`;
-  };
-  const indexedSampleCountTitle = selectedFieldOptions.length > 0
-    ? selectedFieldOptions
-      .map((field) => {
-        const series = indexedSeriesByKey.get(field.channelKey);
-        if (!series) return `${field.displayName}: waiting`;
-        const mode = series.exact ? 'exact' : 'Min/Max';
-        return `${field.displayName}: ${series.returnedSampleCount.toLocaleString()} loaded / ${series.visibleSampleCount.toLocaleString()} visible / ${series.totalSampleCount.toLocaleString()} total (${mode})`;
-      })
-      .join('\n')
-    : 'No fields selected';
-
   const togglePause = () => {
-    if (!indexedSource) onConfigChange({ ...config, paused: !config.paused });
+    if (timelineMode !== 'source-relative') onConfigChange({ ...config, paused: !config.paused });
   };
   const toggleDragMode = () => onConfigChange({ ...config, dragMode: config.dragMode === 'pan' ? 'zoom' : 'pan' });
   const toggleYMode = () => controllerRef.current?.toggleYMode();
@@ -239,15 +227,15 @@ export default function PlotChartPanel({
           xAxisChannelKey,
           xAxisField,
           selectionError,
-          indexedQueryError,
-          indexedTimeMode,
-          indexedSampleCountTitle,
-          indexedCountLabel,
-          indexedQueryLoading,
+
+
+
+
+
           sampleCountTitle,
           sampleCountLabel,
           decimalPlaces,
-          indexedSource,
+
           handleFieldStripWheel,
           toggleField,
           handleXAxisChange,
@@ -258,7 +246,9 @@ export default function PlotChartPanel({
           togglePause,
           onRemove,
         }}
+        isFile={timelineMode === 'source-relative'}
         onMessageChange={handleMessageChange}
+        onDimensionChange={dimension => onConfigChange({ ...config, dimension })}
       />
 
       <div
@@ -328,11 +318,7 @@ export default function PlotChartPanel({
 
         {selectedFieldOptions.length > 0 && !hasSamples && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-600">
-            {indexedQueryError
-              ? 'Unable to read indexed source plot data.'
-              : indexedTimeMode
-                ? 'Loading indexed source samples for this view...'
-                : 'Waiting for numeric samples from the selected fields.'}
+            Waiting for numeric samples from the selected fields.
           </div>
         )}
       </div>

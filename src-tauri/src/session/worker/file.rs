@@ -47,7 +47,7 @@ impl SessionWorker {
             }
         }
 
-        // Serve indexed plot queries while the finite source remains open.
+        // Serve message history while the finite source remains open.
         while !events.flow.stopped() {
             // A late frontend rejection can stop delivery after Ready, with no
             // command queued. Periodically check it so the parser is released.
@@ -60,9 +60,6 @@ impl SessionWorker {
                 break;
             }
             match cmd {
-                WorkerCommand::QueryPlotData { request, reply_tx } => {
-                    let _ = reply_tx.send(parser.query_plot_data(&request));
-                }
                 WorkerCommand::QueryMessage { request, reply_tx } => {
                     let _ = reply_tx.send(parser.query_message(&request));
                 }
@@ -105,9 +102,6 @@ fn file_load_cancelled(commands: &mpsc::Receiver<WorkerCommand>) -> bool {
         match commands.try_recv() {
             Ok(WorkerCommand::Disconnect) | Err(mpsc::TryRecvError::Disconnected) => return true,
             Err(mpsc::TryRecvError::Empty) => return false,
-            Ok(WorkerCommand::QueryPlotData { reply_tx, .. }) => {
-                let _ = reply_tx.send(Err("File is still loading".into()));
-            }
             Ok(WorkerCommand::QueryMessage { reply_tx, .. }) => {
                 let _ = reply_tx.send(Err("File is still loading".into()));
             }

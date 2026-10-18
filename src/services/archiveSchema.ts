@@ -4,6 +4,7 @@ import {
   MIN_RAW_FRAMES,
 } from '../models/bufferLimits';
 import type { DecodedField, JsonValue, TransportConfig } from '../models/session';
+import type { AttitudeReference, Vector3Tuple } from '../models/spatialPlot';
 import { ARCHIVE_FORMAT, ARCHIVE_VERSION, type SessionArchiveV1 } from './archiveFormat';
 import {
   array,
@@ -74,8 +75,26 @@ const message = object({
   ...source, messageKey: text, messageName: text, timestampMs: number, fields: array(field),
   meta: optional(record(nullable(primitive))),
 });
+const vector3: Reader<Vector3Tuple> = (value, path) => {
+  const values = array(number)(value, path);
+  if (values.length !== 3) throw new Error(`Invalid archive ${path}: expected three coordinates`);
+  return values as Vector3Tuple;
+};
+const attitudeBase = {
+  messageName: text, frame: oneOf('ned', 'enu'), bodyFrame: oneOf('frd', 'flu'), direction: oneOf('body-to-world', 'world-to-body'),
+};
+const spatial = object({
+  position: nullable(object({ messageName: text, x: text, y: text, z: text, frame: oneOf('ned', 'enu'), unit: oneOf('m', 'cm', 'mm') })),
+  attitude: nullable(tagged<'kind', AttitudeReference>('kind', {
+    euler: object({ ...attitudeBase, kind: oneOf('euler'), roll: text, pitch: text, yaw: text, unit: oneOf('rad', 'deg') }),
+    quaternion: object({ ...attitudeBase, kind: oneOf('quaternion'), w: text, x: text, y: text, z: text }),
+  })),
+  timeSeconds: nullable(number), speed: between(0.1, 16), followLive: boolean,
+  camera: nullable(object({ position: vector3, target: vector3 })),
+});
 const chart = object({
   id: text, title: optional(text), selectedMessageName: text, selectedChannelKeys: strings,
+  dimension: optional(oneOf('2d', '3d')), spatial: optional(spatial),
   seriesLabels: optional(record(text)), xAxisChannelKey: fallback(text, () => ''),
   height: between(120, 10000), paused: boolean, dragMode: oneOf('pan', 'zoom'), yMode: oneOf('auto', 'fixed'),
   fixedYRange: nullable(range), decimalPlaces: fallback(between(0, 9), () => 3),

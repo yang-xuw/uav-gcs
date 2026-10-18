@@ -1,16 +1,14 @@
 import uPlot from 'uplot';
 import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, PlotChartConfig } from '../../../models/plot';
-import { buildIndexedTimeData } from '../indexedPlotData';
 import { MIN_VALUE_X_SPAN, PLOT_FRAME_INTERVAL_MS } from './constants';
 import { readCursor } from './cursor';
 import { buildAlignedData, emptyPlotData, getPrimaryXs, remapPlotData } from './data';
 import { computeTooltipWidths } from './format';
-import { IndexedPlotSource, type IndexedQueryState } from './IndexedPlotSource';
 import { installPlotInteractions, type PlotInteractions } from './interactions';
 import { createPlotOptions } from './options';
 import { PlotViewport } from './PlotViewport';
-import { fieldKeys, isFaceted, isIndexed, type PlotInput, type PlotRuntime } from './runtime';
+import { fieldKeys, isFaceted, type PlotInput, type PlotRuntime } from './runtime';
 import { sampleTimeRange } from './sampleWindow';
 import { createPlotSeriesOptions, readPlotTheme } from './theme';
 import type { CursorInfo, TooltipWidths } from './types';
@@ -18,7 +16,6 @@ import { computeFullWindow, configurePlotDrag, viewStatesEqual } from './view';
 
 interface Callbacks {
   cursor: (cursor: CursorInfo | null) => void;
-  indexed: (state: IndexedQueryState) => void;
   config: (config: PlotChartConfig) => void;
 }
 
@@ -27,9 +24,6 @@ export class PlotController {
   private runtime: PlotRuntime;
   private callbacks: Callbacks;
   private viewport: PlotViewport;
-  private indexed: IndexedPlotSource;
-  private indexedState: IndexedQueryState = { response: null, loading: false, error: null };
-  private fullIndexedRange: PlotAxisRange | null = null;
   private capturedSamples: ChannelSampleMap;
   private widths: TooltipWidths = { time: 3, valuesByKey: new Map() };
   private pointerInside = false;
@@ -43,12 +37,7 @@ export class PlotController {
     this.callbacks = callbacks;
     this.capturedSamples = this.selectedSamples(input);
     this.viewport = new PlotViewport(this.runtime, () => this.sourceXs(), range => {
-      if (isIndexed(this.runtime.input)) this.queryIndexed(range, false);
-      else if (!this.runtime.input.config.xAxisChannelKey) this.ensureTimeData(range);
-    });
-    this.indexed = new IndexedPlotSource(state => {
-      this.indexedState = state;
-      this.callbacks.indexed(state);
+      if (!this.runtime.input.config.xAxisChannelKey) this.ensureTimeData(range);
     });
     this.observer = new ResizeObserver(() => this.resize(this.runtime.plot?.height ?? this.runtime.input.config.height));
     this.observer.observe(wrapper);
@@ -88,7 +77,6 @@ export class PlotController {
   }
 
   private sourceXs(): number[] {
-    if (isIndexed(this.runtime.input)) return this.fullIndexedRange ? [this.fullIndexedRange.min, this.fullIndexedRange.max] : [];
     // Custom-X plots already contain the full snapshot; time plots only render a window.
     if (this.runtime.input.config.xAxisChannelKey) return this.runtime.data ? getPrimaryXs(this.runtime.data, true) : [];
     return this.timeBounds();
@@ -129,40 +117,8 @@ export class PlotController {
       applyScaleRanges: this.viewport.apply,
       updateCursorOverlay: this.refreshCursor,
     });
-    if (isIndexed(input)) this.queryIndexed(this.viewport.x, this.viewport.x === null);
-    else this.refresh(true, !input.config.paused);
+    this.refresh(true, !input.config.paused);
     this.applyVisibility();
-  }
-
-  private queryIndexed(range: PlotAxisRange | null, reset: boolean, resetFixedY = false): void {
-    const { input, plot } = this.runtime;
-    if (!plot || !isIndexed(input)) return;
-    const full = this.fullIndexedRange;
-    const requested = range && full ? { min: Math.max(range.min, full.min), max: Math.min(range.max, full.max) } : range;
-    if (requested && requested.min > requested.max) {
-      this.indexed.cancel();
-      this.setData(emptyPlotData(input.fields.length, true));
-      this.callbacks.indexed({ ...this.indexedState, loading: false });
-      return;
-    }
-    this.indexed.query(input.sessionId, fieldKeys(input), plot.width, requested, (response, latest) => {
-      // Query invalidation also runs on source changes and teardown.
-      const current = this.runtime.input;
-      const data = buildIndexedTimeData(response, fieldKeys(current));
-      const previousData = this.runtime.data;
-      const unchanged = previousData?.length === data.length && data.every((series, index) => series === previousData[index]);
-      if (!unchanged) this.setData(data);
-      this.fullIndexedRange = computeFullWindow([response.fullStartTimeUs / 1e6, response.fullEndTimeUs / 1e6]);
-      // A cache hit during a gesture already has the data; apply() commits its axes.
-      if (unchanged && !reset && !resetFixedY) return;
-      // A completed read may trail an ongoing drag. Display its data without
-      // pulling the axes back to the viewport that originally requested it.
-      const x = reset && latest ? this.fullIndexedRange : this.viewport.x ?? range ?? this.fullIndexedRange;
-      const y = current.config.yMode === 'auto' || resetFixedY ? this.viewport.autoY(x) : this.viewport.y ?? current.config.fixedYRange;
-      this.viewport.commit(x, y);
-      if (resetFixedY && current.config.yMode === 'fixed') this.callbacks.config({ ...current.config, fixedYRange: y });
-      this.refreshCursor();
-    });
   }
 
   private refresh(preserveView = false, capture = true): void {
@@ -219,7 +175,7 @@ export class PlotController {
     const keys = fieldKeys(input);
     const added = keys.some(key => !oldKeys.includes(key));
     if (added) this.capturedSamples = this.selectedSamples(input);
-    const nextData = added && !isIndexed(input)
+    const nextData = added
       ? this.retainedData(this.viewport.x ?? undefined)
       : remapPlotData(data, oldKeys, keys, isFaceted(input));
     const working = [...oldKeys];
@@ -237,14 +193,13 @@ export class PlotController {
           plot.delSeries(current + 1);
           working.splice(current, 1);
         }
-        plot.addSeries(createPlotSeriesOptions(input.fields[index], index, theme, isFaceted(input), isIndexed(input)), index + 1);
+        plot.addSeries(createPlotSeriesOptions(input.fields[index], index, theme, isFaceted(input)), index + 1);
         working.splice(index, 0, key);
       });
       this.setData(nextData);
     });
     this.applyVisibility();
     if (input.config.yMode === 'auto') this.viewport.commit(null, this.viewport.autoY());
-    if (isIndexed(input) && !this.indexed.hasKeys(keys)) this.queryIndexed(this.viewport.x, this.fullIndexedRange === null);
   }
 
   update(input: PlotInput): void {
@@ -260,16 +215,12 @@ export class PlotController {
       this.viewport.y = config.viewState.y;
       this.viewport.manuallyAdjusted = config.viewState.xManuallyAdjusted;
     }
-    const sourceChanged = previous.sessionId !== input.sessionId || isIndexed(previous) !== isIndexed(input)
+    const sourceChanged = previous.sessionId !== input.sessionId
       || previous.config.xAxisChannelKey !== config.xAxisChannelKey
       || previous.sessionStartedAtMs !== input.sessionStartedAtMs || previous.timelineMode !== input.timelineMode;
     if (sourceChanged) {
       this.destroyPlot();
       this.viewport.reset();
-      this.indexed.cancel(true);
-      this.fullIndexedRange = null;
-      this.indexedState = { response: null, loading: false, error: null };
-      this.callbacks.indexed(this.indexedState);
       this.capturedSamples = this.selectedSamples(input);
       this.create();
       return;
@@ -277,12 +228,6 @@ export class PlotController {
     if (Boolean(previous.fields.length) !== Boolean(input.fields.length)) {
       this.destroyPlot();
       this.capturedSamples = this.selectedSamples(input);
-      if (!input.fields.length) {
-        this.indexed.cancel(true);
-        this.fullIndexedRange = null;
-        this.indexedState = { response: null, loading: false, error: null };
-        this.callbacks.indexed(this.indexedState);
-      }
       this.create();
       return;
     }
@@ -312,9 +257,9 @@ export class PlotController {
     }
     const cleared = input.clearEpoch !== previous.clearEpoch;
     if (cleared) this.resetZoom();
-    else if (viewChanged && !isIndexed(input)) this.refresh(true);
-    else if (!isIndexed(input) && (!config.paused || (!this.viewport.manuallyAdjusted
-      && (config.xAxisChannelKey || input.timelineMode === 'source-relative')))) {
+    else if (viewChanged) this.refresh(true);
+    else if (!config.paused || (!this.viewport.manuallyAdjusted
+      && (config.xAxisChannelKey || input.timelineMode === 'source-relative'))) {
       const samplesChanged = [...keys, config.xAxisChannelKey].some(key => input.sampleMap[key] !== previous.sampleMap[key]);
       if (samplesChanged || keysChanged || previous.config.paused !== config.paused) {
         if (config.paused && input.timelineMode === 'source-relative' && !this.viewport.manuallyAdjusted) this.viewport.x = null;
@@ -333,19 +278,14 @@ export class PlotController {
     this.interactions?.cancelPending();
     this.cancelFrame();
     this.viewport.reset();
-    if (isIndexed(this.runtime.input)) {
-      this.indexed.cancel();
-      this.queryIndexed(null, true, true);
-    } else {
-      this.capturedSamples = this.selectedSamples(this.runtime.input);
-      const customX = this.runtime.input.config.xAxisChannelKey;
-      const xs = customX ? getPrimaryXs(this.retainedData(), true) : this.timeBounds();
-      this.viewport.x = computeFullWindow(xs, customX ? MIN_VALUE_X_SPAN : undefined);
-      this.refresh(true);
-      const y = this.viewport.autoY();
-      this.viewport.commit(null, y);
-      if (this.runtime.input.config.yMode === 'fixed') this.callbacks.config({ ...this.runtime.input.config, fixedYRange: y });
-    }
+    this.capturedSamples = this.selectedSamples(this.runtime.input);
+    const customX = this.runtime.input.config.xAxisChannelKey;
+    const xs = customX ? getPrimaryXs(this.retainedData(), true) : this.timeBounds();
+    this.viewport.x = computeFullWindow(xs, customX ? MIN_VALUE_X_SPAN : undefined);
+    this.refresh(true);
+    const y = this.viewport.autoY();
+    this.viewport.commit(null, y);
+    if (this.runtime.input.config.yMode === 'fixed') this.callbacks.config({ ...this.runtime.input.config, fixedYRange: y });
     this.refreshCursor();
   };
 
@@ -363,7 +303,6 @@ export class PlotController {
     const width = Math.max(360, Math.floor(wrapper.getBoundingClientRect().width - 2));
     const changed = width !== plot.width;
     if (changed || height !== plot.height) plot.setSize({ width, height });
-    if (changed && isIndexed(this.runtime.input) && this.viewport.x) this.queryIndexed(this.viewport.x, false);
     this.refreshCursor();
   }
 
@@ -375,7 +314,6 @@ export class PlotController {
 
   private destroyPlot(): void {
     this.cancelFrame();
-    this.indexed.cancel();
     this.interactions?.dispose();
     this.interactions = undefined;
     this.runtime.plot?.destroy();

@@ -36,7 +36,7 @@ beforeEach(() => {
   state.addSession({ id: 's', name: 'Live', transport: { kind: 'tcp-client', host: '127.0.0.1', port: 9000 }, parser: { id: 'line-csv' } });
   state.setParserDescriptors([{
     id: 'line-csv', displayName: 'CSV', sourceKind: 'live', fileExtensions: [],
-    capabilities: { decodedView: true, numericChannels: true, txTemplates: false, protocolPanel: null, indexedPlot: false, messageHistory: false }
+    capabilities: { decodedView: true, numericChannels: true, txTemplates: false, protocolPanel: null, messageHistory: false }
   }]);
   state.applyChannelDescriptors([{ sessionId: 's', channelKey: 'hlog.imu.acc.1', displayName: 'acc.1', sourceMessageName: 'hlog.imu', sourceFieldKey: 'acc.1' }]);
   state.applyChannelSamples([1000, 20000].map(timestampMs => ({ sessionId: 's', channelKey: 'hlog.imu.acc.1', timestampMs, value: 1 })));

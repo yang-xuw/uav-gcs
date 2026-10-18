@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PlotChartConfig } from '../../../models/plot';
 import { THEME_CHANGE_EVENT } from '../../../services/theme';
-import type { IndexedQueryState } from './IndexedPlotSource';
 import { PlotController } from './PlotController';
 import type { PlotInput } from './runtime';
 import { readPlotTheme } from './theme';
@@ -13,7 +12,6 @@ export function usePlotController(input: PlotInput, onConfigChange: (config: Plo
   const controllerRef = useRef<PlotController | null>(null);
   const latest = useRef({ input, onConfigChange });
   const [cursorInfo, setCursorInfo] = useState<CursorInfo | null>(null);
-  const [indexed, setIndexed] = useState<IndexedQueryState>({ response: null, loading: false, error: null });
   const [plotTheme, setPlotTheme] = useState(readPlotTheme);
 
   useLayoutEffect(() => {
@@ -25,7 +23,6 @@ export function usePlotController(input: PlotInput, onConfigChange: (config: Plo
     if (!wrapperRef.current || !plotHostRef.current) return;
     const controller = new PlotController(wrapperRef.current, plotHostRef.current, latest.current.input, {
       cursor: setCursorInfo,
-      indexed: setIndexed,
       config: config => latest.current.onConfigChange(config),
     });
     controllerRef.current = controller;
@@ -41,5 +38,5 @@ export function usePlotController(input: PlotInput, onConfigChange: (config: Plo
     };
   }, []);
 
-  return { wrapperRef, plotHostRef, controllerRef, cursorInfo, indexed, plotTheme };
+  return { wrapperRef, plotHostRef, controllerRef, cursorInfo, plotTheme };
 }

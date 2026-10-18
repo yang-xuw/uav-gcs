@@ -2,29 +2,18 @@ import PlotChartPanel from '@src/components/session/PlotChartPanel';
 import type { ChannelSampleMap } from '@src/data/ChannelSampleBuffer';
 import { ChannelSampleBuffer } from '@src/data/ChannelSampleBuffer';
 import type { PlotChartConfig, PlotFieldOption, PlotMessageOption } from '@src/models/plot';
-import type { SessionPlotQueryResponse } from '@src/models/session';
 import { THEME_CHANGE_EVENT } from '@src/services/theme';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const bridgeMocks = vi.hoisted(() => ({
-  querySessionPlotData: vi.fn(),
-}));
-
 const plotMocks = vi.hoisted(() => ({
   instances: [] as unknown[],
 }));
 
-vi.mock('@src/services/SessionBridge', async () => {
-  const actual = await vi.importActual<typeof import('@src/services/SessionBridge')>(
-    '@src/services/SessionBridge',
-  );
-  return {
-    ...actual,
-    querySessionPlotData: bridgeMocks.querySessionPlotData,
-  };
-});
+vi.mock('@src/components/session/plot3d/SpatialScene', () => ({ SpatialScene: class {
+  setData() {} setTime() {} resize() {} resetView() {} dispose() {}
+} }));
 
 vi.mock('uplot', () => {
   class MockUPlot {
@@ -182,23 +171,11 @@ const initialConfig: PlotChartConfig = {
   },
 };
 
-const indexedResponse: SessionPlotQueryResponse = {
-  fullStartTimeUs: 1_000_000,
-  fullEndTimeUs: 2_000_000,
-  requestedStartTimeUs: 1_000_000,
-  requestedEndTimeUs: 2_000_000,
-  series: fields.map((field, index) => ({
-    channelKey: field.channelKey,
-    totalSampleCount: 2,
-    visibleSampleCount: 2,
-    returnedSampleCount: 2,
-    exact: true,
-    points: [
-      { timestampUs: 1_000_000, value: index + 1 },
-      { timestampUs: 2_000_000, value: index + 2 },
-    ],
-  })),
-};
+const retainedSamples: ChannelSampleMap = Object.fromEntries(fields.map((field, series) => [field.channelKey,
+  ChannelSampleBuffer.from([1000, 2000].map((timestampMs, index) => ({
+    sessionId: 'hlog-test', channelKey: field.channelKey, timestampMs, value: series + index + 1,
+  }))),
+]));
 
 function Harness({
   initialSelectedChannelKeys = initialConfig.selectedChannelKeys,
@@ -214,10 +191,9 @@ function Harness({
       sessionId="hlog-test"
       config={config}
       messageOptions={messageOptions}
-      sampleMap={{}}
+      sampleMap={retainedSamples}
       sessionStartedAtMs={0}
       timelineMode="source-relative"
-      indexedSource
       onConfigChange={setConfig}
       onRemove={vi.fn()}
       clearEpoch={0}
@@ -228,7 +204,6 @@ function Harness({
 describe('PlotChartPanel legend interactions', () => {
   beforeEach(() => {
     plotMocks.instances.length = 0;
-    bridgeMocks.querySessionPlotData.mockResolvedValue(indexedResponse);
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -238,7 +213,20 @@ describe('PlotChartPanel legend interactions', () => {
     );
   });
 
-  it('hides one faceted series without losing the plot scales or recreating uPlot', async () => {
+  it('switches 2D / 3D without cleanup reverting the dimension or losing field selections', async () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
+    fireEvent.change(screen.getByLabelText('Chart type'), { target: { value: '3d' } });
+    await screen.findByRole('slider', { name: '3D playback time' });
+    expect(screen.queryByRole('button', { name: 'Select message' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
+    fireEvent.change(screen.getByLabelText('Chart type'), { target: { value: '2d' } });
+    await screen.findByRole('button', { name: 'Select message' });
+    expect(screen.queryByRole('slider', { name: '3D playback time' })).toBeNull();
+    await waitFor(() => expect((plotMocks.instances.at(-1) as PlotMockInstance).series.length).toBe(3));
+  });
+
+  it('hides one series without losing the plot scales or recreating uPlot', async () => {
     render(<Harness />);
     await waitFor(() => {
       const instance = plotMocks.instances[0] as PlotMockInstance;
@@ -261,9 +249,8 @@ describe('PlotChartPanel legend interactions', () => {
     expect(instance.destroy).not.toHaveBeenCalled();
   });
 
-  it('removes a series inside the existing plot without another indexed query', async () => {
+  it('removes a series inside the existing plot while retaining cached data', async () => {
     render(<Harness />);
-    await waitFor(() => expect(bridgeMocks.querySessionPlotData).toHaveBeenCalledTimes(1));
 
     const instance = plotMocks.instances[0] as PlotMockInstance;
     fireEvent.click(screen.getAllByTitle('Remove field')[0]);
@@ -272,12 +259,10 @@ describe('PlotChartPanel legend interactions', () => {
     expect(instance.delSeries).toHaveBeenCalled();
     expect(plotMocks.instances).toHaveLength(1);
     expect(instance.destroy).not.toHaveBeenCalled();
-    expect(bridgeMocks.querySessionPlotData).toHaveBeenCalledTimes(1);
   });
 
   it('adds a second field atomically without recreating or crashing the plot', async () => {
     render(<Harness initialSelectedChannelKeys={[fields[0].channelKey]} />);
-    await waitFor(() => expect(bridgeMocks.querySessionPlotData).toHaveBeenCalledTimes(1));
 
     const instance = plotMocks.instances[0] as PlotMockInstance;
     fireEvent.click(screen.getByRole('button', { name: 'accel.y' }));
@@ -290,7 +275,6 @@ describe('PlotChartPanel legend interactions', () => {
 
   it('keeps field selection and selected series visible while advanced controls are collapsed', async () => {
     render(<Harness />);
-    await waitFor(() => expect(bridgeMocks.querySessionPlotData).toHaveBeenCalled());
     expect(screen.getByRole('button', { name: 'accel.x', pressed: true })).toBeTruthy();
     expect(screen.getAllByTitle('Hide series')).toHaveLength(2);
     expect(screen.queryByRole('combobox', { name: 'X axis' })).toBeNull();
@@ -312,7 +296,6 @@ describe('PlotChartPanel legend interactions', () => {
 
   it('uses the selected decimal precision on both time and value axes', async () => {
     render(<Harness />);
-    await waitFor(() => expect(bridgeMocks.querySessionPlotData).toHaveBeenCalled());
     const plot = plotMocks.instances[0] as PlotMockInstance;
     fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Decimals' }), { target: { value: '1' } });
@@ -328,7 +311,7 @@ function MemoryChart({ sampleMap, paused = false, source = false, clearEpoch = 0
 }) {
   return <PlotChartPanel sessionId="memory" config={{ ...initialConfig, paused, dragMode, xAxisChannelKey }} messageOptions={messageOptions}
     sampleMap={sampleMap} sessionStartedAtMs={0}
-    timelineMode={source ? 'source-relative' : 'runtime-relative'} indexedSource={false}
+    timelineMode={source ? 'source-relative' : 'runtime-relative'}
     onConfigChange={vi.fn()} onRemove={vi.fn()} clearEpoch={clearEpoch} />;
 }
 const memorySamples = (count: number) => Object.fromEntries(fields.map((field, series) => [field.channelKey,
@@ -345,7 +328,6 @@ describe('PlotChartPanel lifetime and data windows', () => {
     callbacks = new Map();
     frameId = 0;
     plotMocks.instances.length = 0;
-    bridgeMocks.querySessionPlotData.mockResolvedValue(indexedResponse);
     vi.stubGlobal('ResizeObserver', class { observe() { } disconnect() { } });
     vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => { callbacks.set(++frameId, callback); return frameId; }));
     vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => callbacks.delete(id)));
@@ -490,43 +472,25 @@ describe('PlotChartPanel lifetime and data windows', () => {
     expect(plot.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores an indexed response that resolves after the chart has unmounted', async () => {
-    let finish!: (response: SessionPlotQueryResponse) => void;
-    bridgeMocks.querySessionPlotData.mockReturnValue(new Promise<SessionPlotQueryResponse>(resolve => { finish = resolve; }));
-    const { unmount } = render(<Harness />);
-    flushFrames();
+  it('keeps full-resolution data through the former 50,000-sample zoom threshold', () => {
+    render(<MemoryChart sampleMap={memorySamples(60_003)} source />);
     const plot = plotMocks.instances[0] as PlotMockInstance;
+    expect(plot.data[0]).toHaveLength(60_003);
+    expect(plot.scales.x).toEqual({ min: 0, max: 60_002 });
+    expect(screen.queryByRole('button', { name: 'Resume live plotting' })).toBeNull();
+    plot.over.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 } as DOMRect);
+    const original = plot.data;
     const calls = plot.setData.mock.calls.length;
-    unmount();
-    await act(async () => finish(indexedResponse));
-    expect(plot.setData).toHaveBeenCalledTimes(calls);
-    expect(plot.destroy).toHaveBeenCalledTimes(1);
-  });
-
-  it('refreshes an indexed chart during movement without restoring an older viewport', async () => {
-    const summary = { ...indexedResponse, series: indexedResponse.series.map(series => ({ ...series, exact: false })) };
-    bridgeMocks.querySessionPlotData.mockResolvedValue(summary);
-    render(<Harness />);
-    await act(async () => { flushFrames(); });
-    const plot = plotMocks.instances[0] as PlotMockInstance;
-    plot.over.getBoundingClientRect = () => ({
-      left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100,
-    } as DOMRect);
-    let finish!: (response: SessionPlotQueryResponse) => void;
-    bridgeMocks.querySessionPlotData.mockReturnValueOnce(new Promise<SessionPlotQueryResponse>(resolve => { finish = resolve; }));
     const wrapper = plot.over.parentElement!.parentElement!;
-    fireEvent.wheel(wrapper, { deltaY: -100, clientX: 1.5, clientY: 50 });
-    await act(async () => { flushFrames(); });
-    await act(async () => { flushFrames(); });
-    const calls = plot.setData.mock.calls.length;
-    fireEvent.wheel(wrapper, { deltaY: -100, clientX: 1.5, clientY: 50 });
-    flushFrames();
-    const latestRange = { ...plot.scales.x };
-    await act(async () => finish(structuredClone(summary)));
-    expect(plot.setData.mock.calls.length).toBeGreaterThan(calls);
-    expect(plot.scales.x).toEqual(latestRange);
-    await act(async () => { flushFrames(); });
-    expect(bridgeMocks.querySessionPlotData).toHaveBeenCalledTimes(3);
-    expect(plot.scales.x).toEqual(latestRange);
+    for (let index = 0; index < 6; index++) {
+      fireEvent.wheel(wrapper, { deltaY: -100, clientX: 50, clientY: 50 }); flushFrames();
+    }
+    expect(plot.scales.x.max! - plot.scales.x.min!).toBeLessThan(50_000);
+    for (let index = 0; index < 6; index++) {
+      fireEvent.wheel(wrapper, { deltaY: 100, clientX: 50, clientY: 50 }); flushFrames();
+    }
+    expect(plot.data).toBe(original);
+    expect(plot.data[1]).toHaveLength(60_003);
+    expect(plot.setData).toHaveBeenCalledTimes(calls);
   });
 });

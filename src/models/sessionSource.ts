@@ -1,4 +1,4 @@
-import type { ParserCapabilities, ParserDescriptor, SessionConfig, SessionStatus } from './session';
+import type { ParserDescriptor, SessionConfig } from './session';
 
 export function parserForDocument(path: string, parsers: readonly ParserDescriptor[]): ParserDescriptor | undefined {
   const lower = path.toLowerCase();
@@ -24,13 +24,4 @@ export function isSessionArchivePath(path: string): boolean {
 
 export function isSessionArchiveConfig(config: SessionConfig): boolean {
   return sessionSourceKind(config) === 'archive';
-}
-
-export function canQueryIndexedPlot(
-  config: SessionConfig | undefined,
-  status: SessionStatus,
-  capabilities: ParserCapabilities | null,
-): boolean {
-  return Boolean(config && sessionSourceKind(config) === 'log-file'
-    && status === 'ready' && capabilities?.indexedPlot);
 }

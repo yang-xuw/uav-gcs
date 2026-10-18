@@ -33,7 +33,6 @@ export interface ParserCapabilities {
   numericChannels: boolean;
   protocolPanel: string | null;
   txTemplates: boolean;
-  indexedPlot: boolean;
   messageHistory: boolean;
 }
 
@@ -143,14 +142,6 @@ export interface ChannelSample {
   value: number;
 }
 
-export interface SessionPlotQueryRequest {
-  sessionId: string;
-  channelKeys: string[];
-  startTimeUs?: number;
-  endTimeUs?: number;
-  targetPointsPerSeries: number;
-}
-
 export interface SessionMessageQueryRequest {
   sessionId: string;
   generation: number;
@@ -166,28 +157,6 @@ export interface SessionMessageQueryResponse {
   timestampUs: number;
   firstTimestampUs: number;
   lastTimestampUs: number;
-}
-
-export interface SessionPlotPoint {
-  timestampUs: number;
-  value: number;
-}
-
-export interface SessionPlotSeries {
-  channelKey: string;
-  totalSampleCount: number;
-  visibleSampleCount: number;
-  returnedSampleCount: number;
-  exact: boolean;
-  points: SessionPlotPoint[];
-}
-
-export interface SessionPlotQueryResponse {
-  fullStartTimeUs: number;
-  fullEndTimeUs: number;
-  requestedStartTimeUs: number;
-  requestedEndTimeUs: number;
-  series: SessionPlotSeries[];
 }
 
 export interface SessionLogEntry {

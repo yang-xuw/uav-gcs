@@ -1,10 +1,7 @@
-//! HLOG streaming adapter; schema, index, and disk queries have separate owners.
-mod index;
+//! HLOG streaming adapter; numeric samples stream to the shared session cache.
 mod messages;
-mod query;
 mod schema;
 use super::message_history::MessageHistoryIndex;
-use index::{HlogIndexedPoint, HlogPlotSeriesIndex};
 use schema::{decode_record, parse_schema_text, DecodedHlogRecord, HlogSchema};
 
 use crate::protocol::{
@@ -12,7 +9,6 @@ use crate::protocol::{
 };
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
-    SessionPlotQueryRequest, SessionPlotQueryResponse,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,29 +21,6 @@ const RECORD_HEADER_SIZE: usize = 16;
 const SCHEMA_RECORD_ID: u16 = 1;
 const MAX_RECORDS_PER_ON_RX: usize = 400;
 const MAX_BUFFERED_RECORD_BYTES: usize = RECORD_HEADER_SIZE + u16::MAX as usize;
-// Compact event/archive fallback only. Active HLOG time plots query the disk
-// index below and are not limited by this retained preview size.
-const MAX_HLOG_SAMPLES_PER_CHANNEL: usize = 5000;
-const HLOG_FILE_INDEX_STRIDE: u64 = 4096;
-const MIN_PLOT_QUERY_POINTS: usize = 100;
-const MAX_PLOT_QUERY_POINTS: usize = 100_000;
-// Returning a modest raw window is both more faithful and still cheap enough
-// for IPC/uPlot. Larger views stay bounded by the requested Min/Max budget.
-const MAX_EXACT_PLOT_POINTS_PER_SERIES: usize = 50_000;
-const MAX_PLOT_QUERY_CHANNELS: usize = 32;
-
-#[derive(Debug, Clone, Copy)]
-struct HlogSamplePoint {
-    timestamp_ms: u64,
-    value: f64,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct HlogFileIndexEntry {
-    timestamp_us: u64,
-    file_offset: u64,
-}
-
 enum HlogState {
     ReadingHeader,
     Records,
@@ -58,27 +31,13 @@ pub struct HlogAdapter {
     state: HlogState,
     buf: Vec<u8>,
     buf_file_offset: u64,
-    source_path: Option<PathBuf>,
     schema: Option<Arc<HlogSchema>>,
     history: MessageHistoryIndex,
     history_schemas: Vec<(u64, Arc<HlogSchema>)>,
     schema_record_seen: bool,
     warned_records_without_schema: HashSet<u16>,
     known_channels: HashSet<String>,
-    record_channel_keys: HashMap<u16, Vec<String>>,
-    // Small compatibility preview for session events and .ugs archives.
-    sample_buffers: HashMap<String, Vec<HlogSamplePoint>>,
-    record_sample_strides: HashMap<u16, u64>,
-    record_counts: HashMap<u16, u64>,
     latest_messages: HashMap<String, DecodedMessage>,
-    // Multi-resolution summaries reference raw samples that remain in the
-    // original HLOG file; expanded source points are never retained here.
-    plot_series: HashMap<String, HlogPlotSeriesIndex>,
-    plot_index_ready: bool,
-    file_index: Vec<HlogFileIndexEntry>,
-    file_data_record_count: u64,
-    last_file_timestamp_us: Option<u64>,
-    file_timestamps_monotonic: bool,
     completeness: InputCompleteness,
 }
 
@@ -88,24 +47,13 @@ impl HlogAdapter {
             state: HlogState::ReadingHeader,
             buf: Vec::with_capacity(65536),
             buf_file_offset: 0,
-            source_path: None,
             schema: None,
             history: MessageHistoryIndex::default(),
             history_schemas: Vec::new(),
             schema_record_seen: false,
             warned_records_without_schema: HashSet::new(),
             known_channels: HashSet::new(),
-            record_channel_keys: HashMap::new(),
-            sample_buffers: HashMap::new(),
-            record_sample_strides: HashMap::new(),
-            record_counts: HashMap::new(),
             latest_messages: HashMap::new(),
-            plot_series: HashMap::new(),
-            plot_index_ready: false,
-            file_index: Vec::new(),
-            file_data_record_count: 0,
-            last_file_timestamp_us: None,
-            file_timestamps_monotonic: true,
             completeness: InputCompleteness::Complete,
         }
     }
@@ -231,7 +179,6 @@ impl HlogAdapter {
             .and_then(|schema| schema.records.get(&record_id))
             .map(|definition| decode_record(definition, &self.buf[payload_start..payload_end]))
         {
-            self.note_file_record(time_us, record_file_offset);
             match decoded_result {
                 Ok(decoded) => self.record_data(record_id, time_us, record_file_offset, decoded),
                 Err(error) => {
@@ -247,7 +194,6 @@ impl HlogAdapter {
                 }
             }
         } else {
-            self.note_file_record(time_us, record_file_offset);
             let mut output = ProtocolOutput::new();
             if self.schema.is_none() && self.warned_records_without_schema.insert(record_id) {
                 output.logs.push(self.log_entry(
@@ -274,14 +220,9 @@ impl HlogAdapter {
         let timestamp_ms = time_us / 1000;
         let message_key = format!("hlog.{}", decoded.name);
         self.history.push(&message_key, time_us, file_offset);
-        let record_count = self.record_counts.entry(record_id).or_insert(0);
-        let record_index = *record_count;
-        *record_count = record_count.saturating_add(1);
-        let sample_stride = *self.record_sample_strides.entry(record_id).or_insert(1);
-        let retain_sample = record_index % sample_stride == 0;
-
         let mut fields = Vec::with_capacity(decoded.values.len());
         let mut new_channels = Vec::new();
+        let mut channel_samples = Vec::with_capacity(decoded.values.len());
         for (local_key, value) in decoded.values {
             let channel_key = format!("{message_key}.{local_key}");
             fields.push(DecodedField::Number {
@@ -291,10 +232,6 @@ impl HlogAdapter {
             });
 
             if self.known_channels.insert(channel_key.clone()) {
-                self.record_channel_keys
-                    .entry(record_id)
-                    .or_default()
-                    .push(channel_key.clone());
                 new_channels.push(ChannelDescriptor {
                     session_id: String::new(),
                     peer_id: None,
@@ -308,23 +245,14 @@ impl HlogAdapter {
                 });
             }
 
-            if retain_sample {
-                self.sample_buffers
-                    .entry(channel_key.clone())
-                    .or_default()
-                    .push(HlogSamplePoint {
-                        timestamp_ms,
-                        value,
-                    });
-            }
-
-            self.plot_series
-                .entry(channel_key)
-                .or_default()
-                .push(HlogIndexedPoint {
-                    timestamp_us: time_us,
-                    value,
-                });
+            channel_samples.push(ChannelSample {
+                session_id: String::new(),
+                peer_id: None,
+                peer_addr: None,
+                timestamp_ms: time_us as f64 / 1000.0,
+                channel_key,
+                value,
+            });
         }
 
         self.latest_messages.insert(
@@ -341,73 +269,11 @@ impl HlogAdapter {
             },
         );
 
-        if retain_sample {
-            self.thin_record_samples_if_needed(record_id);
-        }
-
         ProtocolOutput {
             new_channels,
+            channel_samples,
             ..ProtocolOutput::new()
         }
-    }
-
-    fn thin_record_samples_if_needed(&mut self, record_id: u16) {
-        let Some(channel_keys) = self.record_channel_keys.get(&record_id) else {
-            return;
-        };
-        let over_limit = channel_keys.iter().any(|channel_key| {
-            self.sample_buffers
-                .get(channel_key)
-                .is_some_and(|samples| samples.len() > MAX_HLOG_SAMPLES_PER_CHANNEL)
-        });
-        if !over_limit {
-            return;
-        }
-
-        let stride = self.record_sample_strides.entry(record_id).or_insert(1);
-        *stride = stride.saturating_mul(2).max(2);
-        for channel_key in channel_keys {
-            if let Some(samples) = self.sample_buffers.get_mut(channel_key) {
-                let mut index = 0usize;
-                samples.retain(|_| {
-                    let keep = index % 2 == 0;
-                    index += 1;
-                    keep
-                });
-            }
-        }
-    }
-
-    fn build_retained_sample_output(&self) -> Vec<ChannelSample> {
-        let mut channel_keys = self.sample_buffers.keys().collect::<Vec<_>>();
-        channel_keys.sort();
-        let total_samples = self.sample_buffers.values().map(Vec::len).sum();
-        let mut output = Vec::with_capacity(total_samples);
-        for channel_key in channel_keys {
-            if let Some(points) = self.sample_buffers.get(channel_key) {
-                for point in points {
-                    output.push(ChannelSample {
-                        session_id: String::new(),
-                        peer_id: None,
-                        peer_addr: None,
-                        timestamp_ms: point.timestamp_ms,
-                        channel_key: channel_key.clone(),
-                        value: point.value,
-                    });
-                }
-            }
-        }
-        output
-    }
-
-    fn retained_samples_for_record(&self, record_id: u16) -> usize {
-        self.record_channel_keys
-            .get(&record_id)
-            .into_iter()
-            .flatten()
-            .filter_map(|channel_key| self.sample_buffers.get(channel_key).map(Vec::len))
-            .max()
-            .unwrap_or(0)
     }
 
     fn build_latest_message_output(&self) -> Vec<DecodedMessage> {
@@ -422,11 +288,6 @@ impl HlogAdapter {
                     .unwrap_or(0) as u16;
                 let mut message = message.clone();
                 let record_count = self.history.count(&message.message_key);
-                let sample_stride = self
-                    .record_sample_strides
-                    .get(&record_id)
-                    .copied()
-                    .unwrap_or(1);
                 let rate_hz = self
                     .schema
                     .as_ref()
@@ -436,8 +297,7 @@ impl HlogAdapter {
                     "hlogRecordCount": record_count,
                     "recordId": record_id,
                     "rateHz": rate_hz,
-                    "sampleStride": sample_stride,
-                    "samplesPerChannel": self.retained_samples_for_record(record_id),
+                    "timestampUs": message.meta.as_ref().and_then(|meta| meta.get("timestampUs")).cloned(),
                 }));
                 message
             })
@@ -471,20 +331,6 @@ impl ProtocolAdapter for HlogAdapter {
         self.buf.capacity()
             + self.history.memory_bytes()
             + self.history_schema_memory_bytes()
-            + self.file_index.capacity() * std::mem::size_of::<HlogFileIndexEntry>()
-            + self
-                .sample_buffers
-                .iter()
-                .map(|(key, values)| {
-                    128 + key.capacity()
-                        + values.capacity() * std::mem::size_of::<HlogSamplePoint>()
-                })
-                .sum::<usize>()
-            + self
-                .plot_series
-                .iter()
-                .map(|(key, index)| 128 + key.capacity() + index.memory_bytes())
-                .sum::<usize>()
             + self
                 .known_channels
                 .iter()
@@ -586,12 +432,10 @@ impl ProtocolAdapter for HlogAdapter {
                 }
             }
             HlogState::Records => {
-                self.finalize_plot_index();
                 self.history.finalize();
                 final_output
                     .decoded_messages
                     .extend(self.build_latest_message_output());
-                final_output.channel_samples = self.build_retained_sample_output();
 
                 if !self.buf.is_empty() {
                     self.completeness = InputCompleteness::Partial;
@@ -645,13 +489,6 @@ impl ProtocolAdapter for HlogAdapter {
         }
     }
 
-    fn query_plot_data(
-        &self,
-        request: &SessionPlotQueryRequest,
-    ) -> Result<SessionPlotQueryResponse, String> {
-        self.query_indexed_plot_data(request)
-    }
-
     fn query_message(
         &self,
         request: &crate::session::types::SessionMessageQueryRequest,
@@ -660,8 +497,7 @@ impl ProtocolAdapter for HlogAdapter {
     }
 
     fn set_source_path(&mut self, path: PathBuf) {
-        self.history.set_source(path.clone());
-        self.source_path = Some(path);
+        self.history.set_source(path);
     }
 }
 

@@ -1,6 +1,5 @@
 import type { ParserCapabilities, SessionConfig } from '@src/models/session';
 import {
-  canQueryIndexedPlot,
   documentExtensions,
   parserForDocument,
   sessionSourceKind,
@@ -12,7 +11,6 @@ const capabilities: ParserCapabilities = {
   numericChannels: true,
   protocolPanel: null,
   txTemplates: false,
-  indexedPlot: true,
   messageHistory: true,
 };
 const file = (path: string): SessionConfig => ({ id: 's', name: 's', parser: { id: 'hlog' }, transport: { kind: 'file', path, readOnly: true } });
@@ -30,10 +28,8 @@ describe('session source capabilities', () => {
     expect(documentExtensions(parsers)).toEqual(['ugs', 'flightlog']);
     expect(parserForDocument('/flight.txt', parsers)).toBeUndefined();
   });
-  it('does not issue backend queries for an HLOG restored from a UGS archive', () => {
+  it('distinguishes an original log from its archived snapshot', () => {
     expect(sessionSourceKind(file('/logs/test.ugs'))).toBe('archive');
-    expect(canQueryIndexedPlot(file('/logs/test.ugs'), 'ready', capabilities)).toBe(false);
-    expect(canQueryIndexedPlot(file('/logs/test.hlog'), 'ready', capabilities)).toBe(true);
-    expect(canQueryIndexedPlot(file('/logs/test.hlog'), 'loading', capabilities)).toBe(false);
+    expect(sessionSourceKind(file('/logs/test.hlog'))).toBe('log-file');
   });
 });

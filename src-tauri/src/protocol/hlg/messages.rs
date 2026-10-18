@@ -4,6 +4,7 @@ use crate::protocol::message_history::RecordLayout;
 use crate::session::types::{SessionMessageQueryRequest, SessionMessageQueryResponse};
 
 pub(super) struct DecodedTopic {
+    pub timestamp_us: u64,
     pub message: DecodedMessage,
     pub numbers: Vec<(String, f64, Option<String>)>,
 }
@@ -46,6 +47,7 @@ pub(super) fn decode_topic(
         ));
     }
     Ok(Some(DecodedTopic {
+        timestamp_us,
         message: DecodedMessage {
             session_id: String::new(),
             peer_id: None,

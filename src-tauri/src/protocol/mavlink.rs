@@ -230,7 +230,7 @@ impl ProtocolAdapter for MavlinkAdapter {
                                 session_id: String::new(),
                                 peer_id: None,
                                 peer_addr: None,
-                                timestamp_ms: ts,
+                                timestamp_ms: ts as f64,
                                 channel_key: channel_key.clone(),
                                 value: *value,
                             });

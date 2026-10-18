@@ -21,7 +21,7 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Register session panels through `workspace/sessionPanelRegistry.ts`; keep tab
   metadata, availability, preloading, and component selection declarative.
 - Do not edit `src/data/px4ParameterMetadata.generated.ts` manually.
-- Do not thin ULG samples. The Plot panel must receive all retained ULG data.
+- Do not thin log samples. HLOG, ULG and HLG stream every numeric sample into the shared cache.
 - File sessions are read-only and are opened from the Logs workspace, not
   through Create Session.
 - Keep global resources (Live, Logs, Tools) separate from session-level views.
@@ -53,6 +53,8 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Multi-chart uPlot dashboard with WebGL 2 curves and Canvas fallback, cross-topic series, custom X fields, live
   follow, pause, pan/zoom, Auto/Fix Y ranges, cursor values, and persisted UI.
 - Automatic PX4 Flight Overview charts for newly opened ULG files.
+- Per-chart 3D position/attitude mode: local XYZ, Euler or Hamilton quaternions,
+  independent references, log playback/scrubbing, live follow and persisted camera.
 - PX4 bootloader firmware flashing.
 - Lazy panel loading with idle-time preload.
 - Settings, connection dialogs and tool modules load on first use. Keep map code
@@ -80,7 +82,7 @@ MAVLink command generation, and the PX4 bootloader protocol.
 | Frontend | React 19, TypeScript 6, Vite 8 |
 | Styling | Tailwind CSS 3 |
 | State | Zustand 5 |
-| Charts | uPlot 1.6 + WebGL 2 curve renderer |
+| Charts | uPlot 1.6 + WebGL 2 curves; Three.js 0.186 for 3D |
 | Map | Leaflet / React-Leaflet |
 | Icons | Lucide React |
 | MAVLink | `mavlink` crate 0.18, `ardupilotmega` dialect |
@@ -114,11 +116,19 @@ See [README.md](README.md) for development commands and code entry points,
   chunks, shares source identity within each chunk, and materializes objects only
   when read. Appends share completed chunks with paused/archive snapshots.
 - `PlotChartPanel` renders controls; `plot/PlotController` owns uPlot, frame scheduling and teardown.
-  `PlotViewport` owns axis state, `IndexedPlotSource` invalidates stale queries, and
-  `sampleWindow` locates retained time windows without a full history scan.
+  `PlotViewport` owns axis state; `sampleWindow` locates retained time windows
+  without a full history scan and preserves duplicate timestamps.
   `plot/gpu/webglPlugin` replaces curve paths; `WebglLineRenderer` shares one WebGL 2
   context across charts, composites into uPlot's canvas, and releases buffers on teardown.
-- `protocol/hlog/` separates schema decoding, summary indexes and disk queries;
+- `plot3d/` loads only when a chart switches to 3D. Every source uses the same
+  complete numeric cache as 2D plots, with no per-view disk queries. `frames` joins
+  same-timestamp components in Float64 blocks; `pose` converts NED/ENU and FRD/FLU,
+  interpolates position and uses quaternion slerp. `SpatialPlayback` owns time,
+  `SpatialScene` owns camera and geometry, and `SceneSurface` shares a Three.js
+  WebGL context across 3D charts. Playback frames update the scene/timeline without
+  writing the session store each frame. References, cursor, speed and camera are
+  saved in `PlotChartConfig.spatial`; playback activity itself is not persisted.
+- `protocol/hlog/` separates schema decoding and original-message queries;
   `protocol/ulg/` separates field decoding and flight-derived channels.
 - `protocol/message_history.rs` indexes message timestamps and source offsets for
   all native logs; each parser's `messages.rs` decodes the selected original record.
@@ -250,10 +260,10 @@ for budget scope, defaults, queue sizes and failure behavior.
   Queries return the last record at or before a time, clamped to source bounds;
   ordinal navigation also distinguishes identical timestamps. Preserve selection
   and position in `workspaceSlice`, with at most one native read in flight per detail.
-- `LatestRequestQueue` serves message history and indexed plots. Coalesce to the
+- `LatestRequestQueue` serves message history. Coalesce to the
   next animation frame, never wait for dragging to stop. Show completed results
   from the current source during movement; source changes and teardown invalidate
-  them. An older plot result must not restore an older viewport.
+  them.
 - UGS has only per-group decoded snapshots, not full message history; label those
   details as snapshots and never query a nonexistent file worker.
 - Message context actions capture the displayed record at menu opening, including
@@ -298,7 +308,7 @@ Important behavior:
 
 - Changing the message selector does not remove fields selected from earlier
   messages.
-- Read-only sessions start paused and show the complete source range.
+- Read-only sessions show the complete source range. Hide live pause controls on static files.
 - Running plots follow the latest X value, including after wheel zoom.
 - Live wheel and box zoom use the full retained source bounds, not the rendered window.
 - Reset fits all currently retained data; running time plots then follow new data at that span.
@@ -307,7 +317,7 @@ Important behavior:
 - Coalesce wheel and pan gestures per animation frame, accumulating input against
   pending ranges. Cancel pending gestures on reset, source/mode changes and teardown.
 - Auto Y follows visible non-hidden data; Fix Y supports manual pan/zoom.
-- ULG data is not thinned. Numeric history is governed by the shared adaptive memory budget.
+- Log samples are not thinned. Numeric history is governed by the shared adaptive memory budget.
 - GPU curves retain buffers while source arrays are unchanged; pan/zoom updates uniforms
   and visible segment ranges. Pack coordinates relative to a source origin as high/low
   Float32 pairs; keep original Float64 samples for cursor values and persistence.
@@ -315,23 +325,16 @@ Important behavior:
   and antialiasing. Context loss, allocation failure or unsupported ranges restore
   native Canvas paths without changing samples or axes. Log the renderer under `plot`.
   Browser pixel/resource checks live in `test/frontend/browser/plot-webgl/`.
-- ULG emits complete sample batches during parsing instead of retaining and
-  replaying a second full numeric history at EOF. Frontend memory budgets still apply.
-- Active HLOG file sessions use indexed, disk-backed time plots. The parser
-  keeps a sparse file-offset index plus an in-memory multi-resolution Min/Max
-  pyramid instead of expanding every source sample into frontend state.
-- HLOG time plots query roughly four points per horizontal pixel. Views with
-  up to 50,000 visible samples per series reopen the source file and return
-  every raw sample with its original microsecond timestamp. Larger views use
-  bounded Min/Max summaries that preserve spikes and automatically reveal the
-  complete raw detail as the user zooms in.
-- The original HLOG path must remain readable while its session is open.
-  Reuse an exact loaded window when it covers the requested viewport and channels;
-  Min/Max summaries must still query finer data on zoom. Preserve the raw points
-  and converted arrays, update visible counts, and clip mode-2 time paths with
-  boundary neighbours. A cache hit invalidates outstanding reads for older views.
-  Custom-X HLOG plots continue to use retained preview samples because an
-  arbitrary non-monotonic X field cannot use the time-offset index.
+- HLOG, ULG and HLG emit complete numeric batches during parsing, without a second
+  full backend numeric cache. Samples use fractional milliseconds in Float64 so
+  source microseconds survive IPC, alignment, interpolation and archiving.
+- 2D time, custom-X and 3D charts share the retained sample buffers. Zoom only
+  clips visible segments and reuses loaded arrays; it never changes sample density
+  or reopens the log. The old HLOG summaries, preview stride and plot-query command
+  have been removed. Keep message-history indexes for original field inspection.
+- Existing UGS archives can only show the numeric samples they contain. New HLOG
+  archives include the complete loaded numeric data. Preserve memory-pressure
+  handling; do not silently fall back to reduced samples.
 - The custom message menu uses themed scrollbars; native `<select>` is avoided
   for long message lists.
 

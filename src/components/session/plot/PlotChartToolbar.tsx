@@ -1,7 +1,6 @@
 import {
   Check,
   ChevronDown,
-  LoaderCircle,
   Move,
   Pause,
   Play,
@@ -17,10 +16,8 @@ import PlotChartSettings, { type PlotChartSettingsProps } from './PlotChartSetti
 interface Props extends PlotChartSettingsProps {
   messageOptions: PlotMessageOption[];
   selectedMessage: PlotMessageOption | null;
+  isFile: boolean;
   selectionError: string | null;
-  indexedQueryError: string | null;
-  indexedQueryLoading: boolean;
-  indexedSource: boolean;
   handleFieldStripWheel: (event: React.WheelEvent<HTMLDivElement>) => void;
   toggleField: (key: string) => void;
   handleResetZoom: () => void;
@@ -34,8 +31,8 @@ const popoverClass = 'rounded-lg border border-slate-700 bg-slate-950 shadow-xl 
 
 export default function PlotChartToolbar(props: Props) {
   const {
-    config, messageOptions, selectedMessage, selectableFields, selectionError, indexedQueryError,
-    indexedQueryLoading, indexedSource, handleFieldStripWheel, toggleField, handleResetZoom,
+    config, messageOptions, selectedMessage, selectableFields, selectionError,
+    isFile, handleFieldStripWheel, toggleField, handleResetZoom,
     togglePause, toggleDragMode, onMessageChange, onRemove,
   } = props;
   const [menu, setMenu] = useState<'message' | 'settings' | null>(null);
@@ -98,7 +95,6 @@ export default function PlotChartToolbar(props: Props) {
             }) : <span className="py-1 text-xs text-slate-400">Select a message, then add fields.</span>}
           </div>
         </div>
-        {indexedQueryLoading && <span role="status" aria-label="Loading plot" className="text-cyan-400"><LoaderCircle size={14} className="animate-spin" /></span>}
         <div role="group" aria-label="Mouse drag mode" className="flex shrink-0 rounded border border-slate-700">
           <button type="button" aria-label="Pan" title="Mouse drag: pan (pause to move through time)" aria-pressed={config.dragMode === 'pan'}
             className={`${actionClass} ${config.dragMode === 'pan' ? 'bg-slate-700 text-slate-100' : ''}`}
@@ -110,20 +106,20 @@ export default function PlotChartToolbar(props: Props) {
         <button type="button" onClick={handleResetZoom} className={actionClass} title="Reset view" aria-label="Reset view">
           <RotateCcw size={15} />
         </button>
-        <button type="button" onClick={togglePause} disabled={indexedSource}
-          className={`${actionClass} ${config.paused && !indexedSource ? 'bg-amber-950/50 text-amber-400' : ''} disabled:cursor-not-allowed disabled:opacity-40`}
-          title={indexedSource ? 'File plots query a fixed indexed source' : config.paused ? 'Resume live plotting' : 'Pause plotting'}
+        {!isFile && <button type="button" onClick={togglePause}
+          className={`${actionClass} ${config.paused ? 'bg-amber-950/50 text-amber-400' : ''}`}
+          title={config.paused ? 'Resume live plotting' : 'Pause plotting'}
           aria-label={config.paused ? 'Resume live plotting' : 'Pause plotting'}>
           {config.paused ? <Play size={15} /> : <Pause size={15} />}
-        </button>
+        </button>}
         <button ref={settingsButton} type="button" onClick={() => setMenu(current => current === 'settings' ? null : 'settings')}
           aria-label="Chart settings" title="Chart settings" aria-haspopup="dialog" aria-expanded={menu === 'settings'}
           aria-controls={menu === 'settings' ? settingsId : undefined}
           className={`${actionClass} ${menu === 'settings' ? 'bg-slate-800 text-slate-100' : ''}`}><Settings2 size={16} /></button>
       </div>
 
-      {(selectionError || indexedQueryError) && <div role="status" className="mt-1 text-xs text-amber-400">
-        {selectionError}{indexedQueryError && <span title={indexedQueryError}> Plot query failed</span>}
+      {selectionError && <div role="status" className="mt-1 text-xs text-amber-400">
+        {selectionError}
       </div>}
 
       <AnchoredPopover open={menu === 'message'} ref={menu === 'message' ? popover : undefined}

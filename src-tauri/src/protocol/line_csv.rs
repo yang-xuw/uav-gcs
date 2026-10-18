@@ -50,7 +50,7 @@ impl LineCsvAdapter {
             session_id: String::new(),
             peer_id: None,
             peer_addr: None,
-            timestamp_ms,
+            timestamp_ms: timestamp_ms as f64,
             channel_key: channel_key.clone(),
             value,
         });

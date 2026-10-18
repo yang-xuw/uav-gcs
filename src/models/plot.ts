@@ -1,3 +1,6 @@
+import type { SpatialPlotConfig } from './spatialPlot';
+
+export type PlotDimension = '2d' | '3d';
 export type DragMode = 'pan' | 'zoom';
 export type YMode = 'auto' | 'fixed';
 export type TimelineMode = 'runtime-relative' | 'source-relative';
@@ -28,6 +31,8 @@ export interface PlotMessageOption {
 
 export interface PlotChartConfig {
   id: string;
+  dimension?: PlotDimension;
+  spatial?: SpatialPlotConfig;
   title?: string;
   selectedMessageName: string;
   selectedChannelKeys: string[];

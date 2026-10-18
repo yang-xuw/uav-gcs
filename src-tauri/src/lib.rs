@@ -12,7 +12,6 @@ use session::delivery::{DeliveryStats, EventAcknowledgement};
 use session::manager::SessionManager;
 use session::types::{
     ProtocolCommandRequest, SessionConfig, SessionMessageQueryRequest, SessionMessageQueryResponse,
-    SessionPlotQueryRequest, SessionPlotQueryResponse,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +22,6 @@ use tauri::{AppHandle, Emitter, State};
 
 const SESSION_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-const SESSION_PLOT_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize)]
 struct SerialPortInfo {
@@ -215,27 +213,6 @@ async fn send_session_protocol_command(
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("Session worker stopped before handling command".into()),
         Err(_) => Err("Protocol command timed out in worker".into()),
-    }
-}
-
-#[tauri::command]
-async fn query_session_plot_data(
-    session_mgr: State<'_, SessionManager>,
-    request: SessionPlotQueryRequest,
-) -> Result<SessionPlotQueryResponse, String> {
-    let session_id = request.session_id.clone();
-    let response = session_mgr.start_session_plot_query(request)?;
-    match tokio::time::timeout(SESSION_PLOT_QUERY_TIMEOUT, response).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err(format!(
-            "Session {} worker stopped before returning plot data",
-            session_id
-        )),
-        Err(_) => Err(format!(
-            "Session {} plot query timed out after {} seconds",
-            session_id,
-            SESSION_PLOT_QUERY_TIMEOUT.as_secs()
-        )),
     }
 }
 
@@ -504,7 +481,6 @@ pub fn run() {
             start_session_repeat_send,
             stop_session_repeat_send,
             send_session_protocol_command,
-            query_session_plot_data,
             query_session_message,
             documents::ensure_session_archive_directory,
             archive::begin_session_archive_write,

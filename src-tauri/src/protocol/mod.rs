@@ -13,7 +13,6 @@ use events::ProtocolEvent;
 
 use crate::session::types::{
     ChannelDescriptor, ChannelSample, DecodedMessage, ProtocolCommandRequest, SessionLogEntry,
-    SessionPlotQueryRequest, SessionPlotQueryResponse,
 };
 
 // ---------------------------------------------------------------------------
@@ -126,15 +125,6 @@ pub trait ProtocolAdapter: Send {
         false
     }
 
-    /// Query a finite-source parser for viewport-sized plot data. Parsers that
-    /// do not maintain an indexed source return an unsupported error.
-    fn query_plot_data(
-        &self,
-        _request: &SessionPlotQueryRequest,
-    ) -> Result<SessionPlotQueryResponse, String> {
-        Err("This parser does not support indexed plot queries".into())
-    }
-
     /// Decode one original file record selected by ordinal or source timestamp.
     fn query_message(
         &self,
@@ -143,8 +133,7 @@ pub trait ProtocolAdapter: Send {
         Err("This source does not support message history queries".into())
     }
 
-    /// Attach the original finite-source path so indexed parsers can read exact
-    /// samples on demand without retaining the expanded data in memory.
+    /// Attach the source path for on-demand message history decoding.
     fn set_source_path(&mut self, _path: std::path::PathBuf) {}
 
     /// Set the download root directory for remote-log operations.

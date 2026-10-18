@@ -21,7 +21,7 @@ export default function AddMessageFieldDialog({ request, onClose }: { request: M
     <div className="space-y-2 p-4">
       <p className="pb-1 text-xs text-slate-500">Time charts open around the displayed record, with plotting paused.</p>
       <button type="button" autoFocus onClick={() => choose()} className={buttonClass}>New chart</button>
-      {charts.map((chart, index) => <button type="button" key={chart.id} onClick={() => choose(chart.id)} className={buttonClass}>
+      {charts.map((chart, index) => chart.dimension !== '3d' && <button type="button" key={chart.id} onClick={() => choose(chart.id)} className={buttonClass}>
         <span className="block truncate">{chart.title || `Chart ${index + 1}`}</span>
         <span className="mt-1 block text-2xs text-slate-500">
           {chart.selectedChannelKeys.length} {chart.selectedChannelKeys.length === 1 ? 'field' : 'fields'}{chart.selectedChannelKeys.includes(request.channel.channelKey) ? ' · Already added' : ''}

@@ -60,7 +60,7 @@ fn parses_basic_ulg_numeric_data() {
     assert_eq!(close.completeness, InputCompleteness::Complete);
     assert!(output.channel_samples.iter().any(|sample| {
         sample.channel_key == "vehicle_local_position.x"
-            && sample.timestamp_ms == 1000
+            && sample.timestamp_ms == 1000.0
             && (sample.value - 12.5).abs() < f64::EPSILON
     }));
     assert!(output.channel_samples.iter().any(|sample| {
@@ -82,7 +82,14 @@ fn reports_the_number_of_data_records_for_each_message_instance() {
         bytes.extend(message('D', &data));
     }
     let mut adapter = UlgAdapter::new();
-    adapter.on_rx(&bytes, 0);
+    let output = adapter.on_rx(&bytes, 0);
+    let times = output
+        .channel_samples
+        .iter()
+        .filter(|sample| sample.channel_key == "sensor.value")
+        .map(|sample| sample.timestamp_ms)
+        .collect::<Vec<_>>();
+    assert_eq!(times, vec![1000.001, 1000.003]);
     let closed = adapter.on_input_closed().unwrap();
     let count = |key: &str| {
         closed
@@ -225,7 +232,7 @@ fn parses_data_with_omitted_trailing_padding() {
     assert_eq!(close.completeness, InputCompleteness::Complete);
     assert!(output.channel_samples.iter().any(|sample| {
         sample.channel_key == "vehicle_thrust_setpoint.xyz.1"
-            && sample.timestamp_ms == 2000
+            && sample.timestamp_ms == 2000.0
             && (sample.value - 0.1).abs() < 1e-6
     }));
 }
@@ -263,7 +270,9 @@ fn streams_bounded_sample_batches_while_exposing_pending_input() {
     let close = adapter.on_input_closed().unwrap();
     assert_eq!(close.completeness, InputCompleteness::Complete);
     assert!(first.channel_samples.iter().any(|sample| {
-        sample.channel_key == "vehicle_imu.ax" && sample.timestamp_ms == 1000 && sample.value == 0.0
+        sample.channel_key == "vehicle_imu.ax"
+            && sample.timestamp_ms == 1000.0
+            && sample.value == 0.0
     }));
 }
 

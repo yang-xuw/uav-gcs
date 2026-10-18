@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn streams_all_hlog_samples_with_microsecond_timestamps() {
+    let count = 60_003;
+    let data = sample_test_file(count, 625);
+    let mut parser = HlogAdapter::new();
+    let mut output = parser.on_rx(&data, 0);
+    assert!(
+        !output.channel_samples.is_empty(),
+        "samples must stream before EOF"
+    );
+    while parser.has_pending_input() {
+        merge_hlog_output(&mut output, parser.on_rx(&[], 0));
+    }
+    let close = parser.on_input_closed().unwrap();
+    assert!(
+        close.output.channel_samples.is_empty(),
+        "EOF must not resend samples"
+    );
+    merge_hlog_output(&mut output, close.output);
+    let samples = output
+        .channel_samples
+        .iter()
+        .filter(|sample| sample.channel_key == "hlog.imu.acc.1")
+        .collect::<Vec<_>>();
+    assert_eq!(samples.len(), count);
+    for (index, sample) in samples.iter().enumerate() {
+        assert_eq!(sample.timestamp_ms, 1000.0 + index as f64 * 0.625);
+        assert_eq!(sample.value, if index % 2 == 0 { -100.0 } else { 100.0 });
+    }
+    assert_eq!(output.channel_samples.len(), count * 6);
+}
+
+#[test]
 #[ignore = "set UAV_GCS_HLOG_FILE to inspect a local log; optionally set UAV_GCS_HLOG_OUTPUT to export frontend events"]
 fn inspect_local_hlog() {
     use std::io::{BufWriter, Read};
@@ -26,82 +58,11 @@ fn inspect_local_hlog() {
     assert_eq!(closed.completeness, InputCompleteness::Complete);
     merge_hlog_output(&mut output, closed.output);
     println!(
-        "file_bytes={} channels={} preview_samples={} parser_bytes={} source_samples={}",
+        "file_bytes={} channels={} samples={} parser_bytes={}",
         file.metadata().unwrap().len(),
         output.new_channels.len(),
         output.channel_samples.len(),
         parser.retained_memory_bytes(),
-        parser
-            .plot_series
-            .values()
-            .map(|series| series.total_sample_count)
-            .sum::<u64>()
-    );
-    let keys = std::env::var("UAV_GCS_PLOT_CHANNELS")
-        .map(|value| value.split(',').map(str::to_string).collect::<Vec<_>>())
-        .unwrap_or_else(|_| vec![output.new_channels[0].channel_key.clone()]);
-    let mut request = plot_query(&keys[0], None, None, 4000);
-    request.channel_keys = keys;
-    let clock = std::time::Instant::now();
-    let query = parser.query_plot_data(&request).unwrap();
-    let query_ms = clock.elapsed().as_secs_f64() * 1000.0;
-    let clock = std::time::Instant::now();
-    let json = serde_json::to_vec(&query).unwrap();
-    println!(
-        "plot_query_ms={query_ms:.3} serialize_ms={:.3} json_bytes={} series={:?}",
-        clock.elapsed().as_secs_f64() * 1000.0,
-        json.len(),
-        query
-            .series
-            .iter()
-            .map(|series| (
-                &series.channel_key,
-                series.total_sample_count,
-                series.returned_sample_count,
-                series.exact
-            ))
-            .collect::<Vec<_>>()
-    );
-    if let Some(path) = std::env::var_os("UAV_GCS_PLOT_PREVIEW") {
-        let raw = parser
-            .query_plot_data(&crate::session::types::SessionPlotQueryRequest {
-                target_points_per_series: 100_000,
-                ..request.clone()
-            })
-            .unwrap();
-        serde_json::to_writer(
-            std::fs::File::create(path).unwrap(),
-            &serde_json::json!({ "overview": query, "raw": raw }),
-        )
-        .unwrap();
-    }
-    assert!(!query.series[0].points.is_empty());
-    let span = (query.full_end_time_us - query.full_start_time_us) / 5;
-    let mut query_times_ms = Vec::new();
-    let mut serialization_times_ms = Vec::new();
-    let mut response_bytes = 0;
-    for step in 0..20 {
-        let start = query.full_start_time_us + span * step / 5;
-        let clock = std::time::Instant::now();
-        request.start_time_us = Some(start);
-        request.end_time_us = Some(start + span);
-        let response = parser.query_plot_data(&request).unwrap();
-        assert!(!response.series[0].points.is_empty());
-        query_times_ms.push(clock.elapsed().as_secs_f64() * 1000.0);
-        let clock = std::time::Instant::now();
-        response_bytes += serde_json::to_vec(&response).unwrap().len();
-        serialization_times_ms.push(clock.elapsed().as_secs_f64() * 1000.0);
-    }
-    println!(
-        "pan_queries={} mean_ms={:.3} max_ms={:.3}",
-        query_times_ms.len(),
-        query_times_ms.iter().sum::<f64>() / query_times_ms.len() as f64,
-        query_times_ms.iter().copied().fold(0.0_f64, f64::max)
-    );
-    println!(
-        "pan_serialize_mean_ms={:.3} mean_bytes={}",
-        serialization_times_ms.iter().sum::<f64>() / serialization_times_ms.len() as f64,
-        response_bytes / query_times_ms.len()
     );
     let mut history_examples = Vec::new();
     let history_clock = std::time::Instant::now();
@@ -319,9 +280,9 @@ fn parses_v2_schema_driven_record_with_microsecond_timestamp() {
     assert_eq!(imu.timestamp_ms, 1_234);
     assert_eq!(number_field(imu, "hlog.imu.acc.1"), Some(1.25));
     assert_eq!(number_field(imu, "hlog.imu.gyro.3"), Some(-2.5));
-    assert!(close.output.channel_samples.iter().any(|sample| {
+    assert!(second.channel_samples.iter().any(|sample| {
         sample.channel_key == "hlog.imu.acc.1"
-            && sample.timestamp_ms == 1_234
+            && sample.timestamp_ms == 1_234.567
             && (sample.value - 1.25).abs() < f64::EPSILON
     }));
 }
@@ -362,7 +323,7 @@ fn parses_every_supported_scalar_type_from_schema() {
     data.extend_from_slice(&make_record(42, 8_000, &payload));
 
     let mut adapter = HlogAdapter::new();
-    adapter.on_rx(&data, 0);
+    let output = adapter.on_rx(&data, 0);
     let close = adapter.on_input_closed().unwrap();
     let message = close
         .output
@@ -385,16 +346,17 @@ fn parses_every_supported_scalar_type_from_schema() {
     );
     assert_eq!(number_field(message, "hlog.scalars.array.1"), Some(-7.0));
     assert_eq!(number_field(message, "hlog.scalars.array.2"), Some(8.0));
-    let (indexed, path) = parse_indexed_test_file(&data, "scalar-plot-query");
     for field in &message.fields {
         if let DecodedField::Number { key, value, .. } = field {
-            let result = indexed
-                .query_plot_data(&plot_query(key, None, None, 1000))
+            let sample = output
+                .channel_samples
+                .iter()
+                .find(|sample| &sample.channel_key == key)
                 .unwrap();
-            assert_eq!(result.series[0].points[0].value, *value);
+            assert_eq!(sample.value, *value);
+            assert_eq!(sample.timestamp_ms, 8.0);
         }
     }
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -505,41 +467,37 @@ fn drains_more_than_one_record_batch() {
 }
 
 #[test]
-fn independently_decimates_high_rate_record_samples() {
-    let mut data = latest_schema_file();
-    for time_us in 0..(MAX_HLOG_SAMPLES_PER_CHANNEL as u64 + 3) {
-        data.extend_from_slice(&make_record(10, time_us * 1000, &[0; 24]));
-    }
+fn retains_low_rate_samples_alongside_every_high_rate_sample() {
+    let mut data = sample_test_file(6001, 1000);
     data.extend_from_slice(&make_record(14, 9_000_000, &[0; 71]));
-
     let mut adapter = HlogAdapter::new();
+    let mut output = ProtocolOutput::new();
     for chunk in data.chunks(65536) {
-        adapter.on_rx(chunk, 0);
+        merge_hlog_output(&mut output, adapter.on_rx(chunk, 0));
         while adapter.has_pending_input() {
-            adapter.on_rx(&[], 0);
+            merge_hlog_output(&mut output, adapter.on_rx(&[], 0));
         }
     }
-    let close = adapter.on_input_closed().unwrap();
-    let imu_samples = close
-        .output
-        .channel_samples
-        .iter()
-        .filter(|sample| sample.channel_key == "hlog.imu.acc.1")
-        .count();
-    let rc_samples = close
-        .output
-        .channel_samples
-        .iter()
-        .filter(|sample| sample.channel_key == "hlog.rc.input.1")
-        .count();
-    assert!(imu_samples <= MAX_HLOG_SAMPLES_PER_CHANNEL);
-    assert!(imu_samples > MAX_HLOG_SAMPLES_PER_CHANNEL / 2);
-    assert_eq!(rc_samples, 1);
-    assert!(adapter.record_sample_strides[&10] > 1);
-    assert_eq!(adapter.record_sample_strides[&14], 1);
+    merge_hlog_output(&mut output, adapter.on_input_closed().unwrap().output);
+    assert_eq!(
+        output
+            .channel_samples
+            .iter()
+            .filter(|sample| sample.channel_key == "hlog.imu.acc.1")
+            .count(),
+        6001
+    );
+    assert_eq!(
+        output
+            .channel_samples
+            .iter()
+            .filter(|sample| sample.channel_key == "hlog.rc.input.1")
+            .count(),
+        1
+    );
 }
 
-fn indexed_test_file(record_count: usize, interval_us: u64) -> Vec<u8> {
+fn sample_test_file(record_count: usize, interval_us: u64) -> Vec<u8> {
     let mut data = latest_schema_file();
     for index in 0..record_count {
         let mut payload = [0u8; 24];
@@ -554,7 +512,7 @@ fn indexed_test_file(record_count: usize, interval_us: u64) -> Vec<u8> {
     data
 }
 
-fn parse_indexed_test_file(data: &[u8], name: &str) -> (HlogAdapter, PathBuf) {
+fn parse_history_test_file(data: &[u8], name: &str) -> (HlogAdapter, PathBuf) {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -577,73 +535,11 @@ fn parse_indexed_test_file(data: &[u8], name: &str) -> (HlogAdapter, PathBuf) {
     (adapter, path)
 }
 
-fn plot_query(
-    channel_key: &str,
-    start_time_us: Option<u64>,
-    end_time_us: Option<u64>,
-    target_points_per_series: usize,
-) -> SessionPlotQueryRequest {
-    SessionPlotQueryRequest {
-        session_id: "hlog-test".into(),
-        channel_keys: vec![channel_key.into()],
-        start_time_us,
-        end_time_us,
-        target_points_per_series,
-    }
-}
-
 #[test]
-fn indexed_full_range_query_uses_bounded_min_max_summaries() {
-    let data = indexed_test_file(60_000, 625);
-    let (adapter, path) = parse_indexed_test_file(&data, "summary-query");
-    let response = adapter
-        .query_plot_data(&plot_query("hlog.imu.acc.1", None, None, 100))
-        .unwrap();
-    let series = &response.series[0];
-
-    assert_eq!(series.total_sample_count, 60_000);
-    assert!(!series.exact);
-    assert!(series.returned_sample_count <= 100);
-    assert!(series.points.iter().any(|point| point.value == -100.0));
-    assert!(series.points.iter().any(|point| point.value == 100.0));
-    std::fs::remove_file(path).unwrap();
-}
-
-#[test]
-fn indexed_zoom_query_reads_every_microsecond_sample_from_source() {
-    let interval_us = 625;
-    let data = indexed_test_file(1_000, interval_us);
-    let (adapter, path) = parse_indexed_test_file(&data, "exact-query");
-    let start_time_us = 1_000_000 + 100 * interval_us;
-    let end_time_us = 1_000_000 + 109 * interval_us;
-    let response = adapter
-        .query_plot_data(&plot_query(
-            "hlog.imu.acc.1",
-            Some(start_time_us),
-            Some(end_time_us),
-            1_000,
-        ))
-        .unwrap();
-    let series = &response.series[0];
-
-    assert!(series.exact);
-    assert_eq!(series.visible_sample_count, 10);
-    assert_eq!(series.returned_sample_count, 10);
-    assert_eq!(series.points[0].timestamp_us, start_time_us);
-    assert_eq!(
-        series.points[1].timestamp_us - series.points[0].timestamp_us,
-        interval_us
-    );
-    assert_eq!(series.points[9].timestamp_us, end_time_us);
-    std::fs::remove_file(path).unwrap();
-}
-
-#[test]
-fn message_history_reads_all_original_frames_even_when_plot_preview_is_reduced() {
+fn message_history_reads_original_frames_after_numeric_samples_are_delivered() {
     use crate::session::types::SessionMessageQueryRequest;
-    let data = indexed_test_file(12_000, 3);
-    let (parser, path) = parse_indexed_test_file(&data, "message-history");
-    assert!(parser.sample_buffers["hlog.imu.acc.1"].len() < 12_000);
+    let data = sample_test_file(12_000, 3);
+    let (parser, path) = parse_history_test_file(&data, "message-history");
     let mut request = SessionMessageQueryRequest {
         session_id: "s".into(),
         generation: 1,
@@ -683,7 +579,7 @@ fn message_history_uses_the_schema_that_was_active_for_each_record() {
         &schema.replace("value: float", "value: int32"),
     ));
     data.extend(make_record(10, 1_000_002, &(-42i32).to_le_bytes()));
-    let (parser, path) = parse_indexed_test_file(&data, "message-schema-history");
+    let (parser, path) = parse_history_test_file(&data, "message-schema-history");
     let mut request = SessionMessageQueryRequest {
         session_id: "s".into(),
         generation: 1,
@@ -706,11 +602,15 @@ fn message_history_uses_the_schema_that_was_active_for_each_record() {
         ),
         Some(-42.0)
     );
-    let plot = parser
-        .query_plot_data(&plot_query("hlog.sensor.value", None, None, 1000))
-        .unwrap();
-    assert_eq!(plot.series[0].points[0].value, 1.25);
-    assert_eq!(plot.series[0].points[1].value, -42.0);
+    let mut streaming = HlogAdapter::new();
+    let output = streaming.on_rx(&data, 0);
+    let values = output
+        .channel_samples
+        .iter()
+        .filter(|sample| sample.channel_key == "hlog.sensor.value")
+        .map(|sample| (sample.timestamp_ms, sample.value))
+        .collect::<Vec<_>>();
+    assert_eq!(values, vec![(1000.001, 1.25), (1000.002, -42.0)]);
     std::fs::remove_file(path).unwrap();
 }
 

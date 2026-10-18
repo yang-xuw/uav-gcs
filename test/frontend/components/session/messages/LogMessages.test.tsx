@@ -30,7 +30,7 @@ function setup(parser: string) {
   useSessionStore.getState().addSession({ id: 'log', name: 'Log', transport: { kind: 'file', path: `/flight.${parser}`, readOnly: true }, parser: { id: parser } });
   useSessionStore.getState().setParserDescriptors([{
     id: parser, displayName: parser, sourceKind: 'file', fileExtensions: [parser],
-    capabilities: { decodedView: true, numericChannels: true, txTemplates: false, protocolPanel: null, indexedPlot: parser === 'hlog', messageHistory: true },
+    capabilities: { decodedView: true, numericChannels: true, txTemplates: false, protocolPanel: null, messageHistory: true },
   }]);
   useSessionStore.setState({ sessionGenerationById: { log: 7 }, sessionStatusById: { log: 'ready' } });
   useSessionStore.getState().applyDecodedMessages([message(key, 999)]);
@@ -49,12 +49,15 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('unified log message inspector', () => {
-  it('copies the timeline record and opens its exact time in Plot instead of the summary or requested cursor time', async () => {
+  it('copies the timeline record and opens its retained field in Plot', async () => {
     const key = setup('hlog');
     useSessionStore.getState().applyChannelDescriptors([{
       sessionId: 'log', channelKey: `${key}.value`, displayName: 'value',
       sourceMessageName: key, sourceFieldKey: 'value'
     }]);
+    useSessionStore.getState().applyChannelSamples([1000.001, 1000.002, 3000].map((timestampMs, index) => ({
+      sessionId: 'log', channelKey: `${key}.value`, timestampMs, value: index + 1,
+    })));
     render(<><ContextMenuHost /><DecodedMessagesPanel sessionId="log" /></>); await flushRead();
     fireEvent.change(screen.getByRole('slider'), { target: { value: '2000000' } }); await flushRead();
     fireEvent.contextMenu(screen.getByText('value', { selector: 'dt' }));
@@ -64,7 +67,9 @@ describe('unified log message inspector', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add to chart…' }));
     fireEvent.click(screen.getByRole('button', { name: 'New chart' }));
     const x = useSessionStore.getState().plotUiBySession.log.charts[0].viewState.x!;
-    expect((x.min + x.max) / 2).toBeCloseTo(1.000002, 6);
+    expect(x.min).toBeLessThanOrEqual(1.000002);
+    expect(x.max).toBeGreaterThanOrEqual(1.000002);
+    expect(useSessionStore.getState().plotUiBySession.log.charts[0].selectedChannelKeys).toEqual([`${key}.value`]);
   });
 
   it.each(['ulg', 'hlog', 'hlg'])('copies the displayed %s record from its list row while a newer query is pending', async parser => {

@@ -13,7 +13,6 @@ const noCapabilities: ParserCapabilities = {
   numericChannels: false,
   protocolPanel: null,
   txTemplates: false,
-  indexedPlot: false,
   messageHistory: false,
 };
 
@@ -22,7 +21,6 @@ const fullCapabilities: ParserCapabilities = {
   numericChannels: true,
   protocolPanel: 'mavlink-flight',
   txTemplates: true,
-  indexedPlot: false,
   messageHistory: false,
 };
 

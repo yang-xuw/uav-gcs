@@ -1,6 +1,6 @@
 import type uPlot from 'uplot';
 import { findNearestSortedSeriesPoint, findNearestUnsortedSeriesPoint, getSeriesArrays } from './data';
-import { isIndexed, type PlotRuntime } from './runtime';
+import { isFaceted, type PlotRuntime } from './runtime';
 import type { CursorInfo, CursorSeriesValue, TooltipWidths } from './types';
 
 export function readCursor(plot: uPlot, runtime: PlotRuntime, widths: TooltipWidths): CursorInfo | null {
@@ -16,7 +16,7 @@ export function readCursor(plot: uPlot, runtime: PlotRuntime, widths: TooltipWid
     return null;
   }
 
-  const faceted = Boolean(runtime.input.config.xAxisChannelKey) || isIndexed(runtime.input);
+  const faceted = isFaceted(runtime.input);
   const x = plot.posToVal(cursorLeft, 'x');
   const overRect = plot.over.getBoundingClientRect();
   const wrapper = runtime.wrapper;
@@ -33,9 +33,7 @@ export function readCursor(plot: uPlot, runtime: PlotRuntime, widths: TooltipWid
 
     const [xs, ys] = getSeriesArrays(data, seriesIndex + 1, faceted);
     const point = faceted
-      ? isIndexed(runtime.input)
-        ? findNearestSortedSeriesPoint(xs, ys, x)
-        : findNearestUnsortedSeriesPoint(xs, ys, x)
+      ? findNearestUnsortedSeriesPoint(xs, ys, x)
       : findNearestSortedSeriesPoint(xs, ys, x);
     if (!point) return;
 

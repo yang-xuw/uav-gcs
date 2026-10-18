@@ -369,7 +369,7 @@ impl HlgAdapter {
             return Ok(());
         };
         let key = &decoded.message.message_key;
-        let timestamp_ms = decoded.message.timestamp_ms;
+        let timestamp_ms = decoded.timestamp_us as f64 / 1000.0;
         for (channel_key, value, unit) in decoded.numbers {
             if self.known_channels.insert(channel_key.clone()) {
                 let local_key = channel_key

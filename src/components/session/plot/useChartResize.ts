@@ -1,10 +1,9 @@
 import { useEffect, useRef, type MouseEvent, type RefObject } from 'react';
 import { MIN_CHART_HEIGHT } from './constants';
-import type { PlotController } from './PlotController';
 
 export function useChartResize(
-  wrapper: RefObject<HTMLDivElement | null>, controller: RefObject<PlotController | null>,
-  height: number, commit: (height: number) => void,
+  wrapper: RefObject<HTMLDivElement | null>, controller: RefObject<{ resize: (height: number) => void } | null>,
+  height: number, commit: (height: number) => void, minimumHeight = MIN_CHART_HEIGHT,
 ) {
   const cleanup = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => cleanup.current?.(), []);
@@ -13,7 +12,7 @@ export function useChartResize(
     event.stopPropagation();
     cleanup.current?.();
     const startY = event.clientY;
-    const nextHeight = (event: globalThis.MouseEvent) => Math.max(MIN_CHART_HEIGHT, height + event.clientY - startY);
+    const nextHeight = (event: globalThis.MouseEvent) => Math.max(minimumHeight, height + event.clientY - startY);
     const move = (event: globalThis.MouseEvent) => {
       if (wrapper.current) wrapper.current.style.height = `${nextHeight(event)}px`;
       controller.current?.resize(nextHeight(event));

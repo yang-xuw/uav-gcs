@@ -1,4 +1,6 @@
 import { ChannelSampleBuffer } from '@src/data/ChannelSampleBuffer';
+import { defaultConfig } from '@src/components/session/plot/flightOverviewPreset';
+import { defaultSpatialConfig } from '@src/components/session/plot3d/config';
 import { MIB } from '@src/models/bufferLimits';
 import { isSessionArchiveConfig } from '@src/models/sessionSource';
 import { archiveChunks } from '@src/services/archiveStream';
@@ -36,6 +38,33 @@ beforeEach(() => {
 });
 
 describe('session archive round trip', () => {
+  it('restores 3D references, cursor and camera, with live following disabled for the file snapshot', async () => {
+    const chart = { ...defaultConfig(false), dimension: '3d' as const, spatial: { ...defaultSpatialConfig(true),
+      position: { messageName: 'position', x: 'x', y: 'y', z: 'z', frame: 'ned' as const, unit: 'm' as const },
+      attitude: { messageName: 'attitude', kind: 'quaternion' as const, w: 'w', x: 'qx', y: 'qy', z: 'qz',
+        frame: 'ned' as const, bodyFrame: 'frd' as const, direction: 'body-to-world' as const },
+      timeSeconds: 42.125, speed: 2, camera: { position: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number] },
+    } };
+    useSessionStore.getState().updatePlotUi('s', ui => ({ ...ui, charts: [chart] }));
+    const archive = captureSessionArchive('s');
+    bridge.loadSessionArchive.mockResolvedValue({ path: '/spatial.ugs', archiveJson: await serialize(archive) });
+    const opened = await openSessionArchivePath('/spatial.ugs');
+    const restored = useSessionStore.getState().plotUiBySession[opened.sessionId].charts[0];
+    expect(restored.dimension).toBe('3d');
+    expect(restored.spatial).toEqual({ ...chart.spatial, followLive: false });
+    expect(restored.paused).toBe(true);
+  });
+
+  it('rejects an invalid 3D camera before mutating session state', async () => {
+    const archive = captureSessionArchive('s');
+    const invalid = { ...archive, data: { ...archive.data, plotUi: { ...archive.data.plotUi, charts: [{
+      ...defaultConfig(true), dimension: '3d', spatial: { ...defaultSpatialConfig(false), camera: { position: [1, 2], target: [0, 0, 0] } },
+    }] } } };
+    bridge.loadSessionArchive.mockResolvedValue({ path: '/broken.ugs', archiveJson: await serialize(invalid) });
+    const state = useSessionStore.getState();
+    await expect(openSessionArchivePath('/broken.ugs')).rejects.toThrow('expected three coordinates');
+    expect(useSessionStore.getState()).toBe(state);
+  });
   it('saves exact arrays and restores immutable buffers with new session identity', async () => {
     const samples = Array.from({ length: 2500 }, (_, i) => ({ sessionId: 's', channelKey: 'altitude', timestampMs: i / 10, value: i }));
     useSessionStore.getState().applyChannelSamples(samples);

@@ -1,15 +1,13 @@
 import { Trash2 } from 'lucide-react';
-import type { PlotChartConfig, PlotFieldOption } from '../../../models/plot';
+import type { PlotChartConfig, PlotDimension, PlotFieldOption } from '../../../models/plot';
 import { MAX_DECIMAL_PLACES } from './constants';
+import PlotDimensionControl from './PlotDimensionControl';
 
 export interface PlotChartSettingsProps {
   config: PlotChartConfig;
   selectableFields: PlotFieldOption[];
   xAxisChannelKey: string;
   xAxisField: PlotFieldOption | null | undefined;
-  indexedTimeMode: boolean;
-  indexedSampleCountTitle: string;
-  indexedCountLabel: (key: 'returnedSampleCount' | 'visibleSampleCount' | 'totalSampleCount') => string;
   sampleCountTitle: string;
   sampleCountLabel: string;
   decimalPlaces: number;
@@ -17,6 +15,7 @@ export interface PlotChartSettingsProps {
   handleDecimalPlacesChange: (value: string) => void;
   toggleYMode: () => void;
   onRemove: () => void;
+  onDimensionChange: (dimension: PlotDimension) => void;
 }
 
 const inputClass = 'h-7 min-w-0 rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200 outline-none focus:border-emerald-500';
@@ -26,14 +25,14 @@ const optionClass = (selected: boolean) => `flex flex-1 items-center justify-cen
 
 export default function PlotChartSettings({
   config, selectableFields, xAxisChannelKey, xAxisField,
-  indexedTimeMode, indexedSampleCountTitle, indexedCountLabel,
   sampleCountTitle, sampleCountLabel, decimalPlaces,
   handleXAxisChange, handleDecimalPlacesChange,
-  toggleYMode, onRemove,
+  toggleYMode, onRemove, onDimensionChange,
 }: PlotChartSettingsProps) {
   return (
     <div className="space-y-2 p-2.5 text-xs text-slate-300">
       <div className="font-semibold text-slate-100">Chart settings</div>
+      <PlotDimensionControl value="2d" onChange={onDimensionChange} />
       <label className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2">
         <span>X axis</span>
         <select value={xAxisChannelKey} onChange={event => handleXAxisChange(event.target.value)}
@@ -59,15 +58,7 @@ export default function PlotChartSettings({
           onChange={event => handleDecimalPlacesChange(event.target.value)} className={numberInputClass} />
       </label>
       <div className="border-t border-slate-800 pt-2">
-        {indexedTimeMode ? (
-          <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-slate-400" title={indexedSampleCountTitle}>
-            <dt>Loaded points</dt><dd className="font-mono text-slate-200">{indexedCountLabel('returnedSampleCount')}</dd>
-            <dt>Visible samples</dt><dd className="font-mono text-slate-200">{indexedCountLabel('visibleSampleCount')}</dd>
-            <dt>Total source samples</dt><dd className="font-mono text-slate-200">{indexedCountLabel('totalSampleCount')}</dd>
-          </dl>
-        ) : (
-          <p className="text-2xs text-slate-400" title={sampleCountTitle}>Retained samples: {sampleCountLabel}</p>
-        )}
+        <p className="text-2xs text-slate-400" title={sampleCountTitle}>Retained samples: {sampleCountLabel}</p>
       </div>
       <div className="border-t border-slate-800 pt-1.5">
         <button type="button" onClick={onRemove} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-red-400 transition-colors hover:bg-red-950/40">

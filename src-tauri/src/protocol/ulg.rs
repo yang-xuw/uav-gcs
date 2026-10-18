@@ -239,7 +239,7 @@ impl UlgAdapter {
                 &decoded.message.message_key,
                 channel_key,
                 &field,
-                decoded.message.timestamp_ms,
+                decoded.timestamp_us as f64 / 1000.0,
             );
         }
         self.latest_messages
@@ -252,7 +252,7 @@ impl UlgAdapter {
         message_name: &str,
         channel_key: String,
         field: &ParsedNumericField,
-        timestamp_ms: u64,
+        timestamp_ms: f64,
     ) {
         if self.known_channels.insert(channel_key.clone()) {
             output.new_channels.push(ChannelDescriptor {

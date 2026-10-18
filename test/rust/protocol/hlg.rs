@@ -81,6 +81,10 @@ fn decodes_chunked_schema_nested_fields_and_samples() {
     let message = &output.decoded_messages[0];
     assert_eq!(message.message_key, "hlg.hammer.imu");
     assert_eq!(message.timestamp_ms, 1234);
+    assert!(output
+        .channel_samples
+        .iter()
+        .all(|sample| sample.timestamp_ms == 1234.567));
     assert!(message.fields.iter().any(|field| matches!(field,
         DecodedField::Boolean { key, value: true } if key == "hlg.hammer.imu.state.armed"
     )));

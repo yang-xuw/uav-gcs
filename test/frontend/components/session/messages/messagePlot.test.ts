@@ -16,7 +16,7 @@ function setup(parser = 'hlog', peerId?: string): MessagePlotRequest {
   });
   state.setParserDescriptors([{
     id: parser, displayName: parser, sourceKind: file ? 'file' : 'live', fileExtensions: [],
-    capabilities: { decodedView: true, numericChannels: true, txTemplates: false, protocolPanel: null, indexedPlot: parser === 'hlog', messageHistory: file }
+    capabilities: { decodedView: true, numericChannels: true, txTemplates: false, protocolPanel: null, messageHistory: file }
   }]);
   const name = parser === 'mavlink' ? 'ATTITUDE' : parser === 'line-csv' ? 'csv' : parser === 'ulg' ? 'sensor#1' : `${parser}.sensor`;
   const local = parser === 'mavlink' ? 'roll' : 'acc.1';
@@ -103,10 +103,19 @@ describe('Messages to Plot', () => {
     expect(messageFieldChannel(request.message, request.field)).toBeNull();
   });
 
-  it('allows indexed HLOG channels with no preview samples and cleans up the pending chart reveal', () => {
+  it('rejects a target switched to 3D while the field picker was open', () => {
+    const request = setup();
+    const chart = { ...defaultConfig(), dimension: '3d' as const };
+    useSessionStore.getState().updatePlotUi('s', ui => ({ ...ui, charts: [chart] }));
+    expect(() => addMessageFieldToPlot(request, chart.id)).toThrow('now 3D');
+    expect(useSessionStore.getState().plotUiBySession.s.charts[0]).toBe(chart);
+  });
+
+  it('requires retained numeric samples and cleans up the pending chart reveal', () => {
     const request = setup();
     useSessionStore.setState({ channelSamplesBySession: { s: {} } });
-    expect(messageFieldChannel(request.message, request.field)).toEqual(request.channel);
+    expect(messageFieldChannel(request.message, request.field)).toBeNull();
+    useSessionStore.getState().applyChannelSamples([{ sessionId: 's', channelKey: request.channel.channelKey, timestampMs: 5000.123, value: 1 }]);
     addMessageFieldToPlot(request);
     expect(useSessionStore.getState().plotUiBySession.s.charts[0].viewState.x!.max).toBeGreaterThan(5.000123);
     useSessionStore.getState().removeSessionDef('s');

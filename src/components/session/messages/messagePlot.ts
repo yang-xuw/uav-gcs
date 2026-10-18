@@ -1,6 +1,5 @@
 import { localFieldKey } from '../../../models/fieldNames';
 import type { ChannelDescriptor, DecodedField, DecodedMessage } from '../../../models/session';
-import { canQueryIndexedPlot } from '../../../models/sessionSource';
 import { useSessionStore } from '../../../store/useSessionStore';
 import { LIVE_WINDOW_S, MIN_X_SPAN_S } from '../plot/constants';
 import { defaultConfig } from '../plot/flightOverviewPreset';
@@ -26,14 +25,13 @@ export function messageFieldChannel(message: DecodedMessage, field: DecodedField
   const sources = Object.values(state.decodedGroupsBySession[session.id] ?? {})
     .filter(group => group.messageName === message.messageName && group.lastMessage.peerId === message.peerId);
   if (sources.some(group => group.messageKey !== message.messageKey)) return null;
-  const indexed = canQueryIndexedPlot(session, state.sessionStatusById[session.id] ?? 'idle', caps);
   const key = localFieldKey(message, field.key);
   const matches = (state.channelDescriptorsBySession[session.id] ?? []).filter(channel =>
     channel.peerId === message.peerId
     && channel.sourceMessageName === message.messageName
     && channel.sourceFieldKey !== undefined
     && localFieldKey(message, channel.sourceFieldKey) === key
-    && (indexed || (state.channelSamplesBySession[session.id]?.[channel.channelKey]?.length ?? 0) > 0));
+    && ((state.channelSamplesBySession[session.id]?.[channel.channelKey]?.length ?? 0) > 0));
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -50,6 +48,7 @@ export function addMessageFieldToPlot(request: MessagePlotRequest, chartId?: str
   }
   const existing = state.plotUiBySession[session.id]?.charts.find(chart => chart.id === chartId);
   if (chartId && !existing) throw new Error('This chart has been removed. Choose another chart.');
+  if (existing?.dimension === '3d') throw new Error('This chart is now 3D. Choose a 2D chart or create a new chart.');
   const chart = existing ?? defaultConfig(true);
   const sourceTime = session.transport.kind === 'file';
   const time = sourceTime ? (timestampUs ?? message.timestampMs * 1000) / 1e6

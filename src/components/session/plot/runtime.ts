@@ -10,7 +10,6 @@ export interface PlotInput {
   sampleMap: ChannelSampleMap;
   sessionStartedAtMs: number;
   timelineMode: TimelineMode;
-  indexedSource: boolean;
   clearEpoch: number;
 }
 
@@ -23,6 +22,5 @@ export interface PlotRuntime {
   host: HTMLDivElement;
 }
 
-export const isIndexed = (input: PlotInput) => input.indexedSource && !input.config.xAxisChannelKey;
-export const isFaceted = (input: PlotInput) => Boolean(input.config.xAxisChannelKey) || isIndexed(input);
+export const isFaceted = (input: PlotInput) => Boolean(input.config.xAxisChannelKey);
 export const fieldKeys = (input: PlotInput) => input.fields.map(field => field.channelKey);

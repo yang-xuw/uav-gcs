@@ -2,7 +2,6 @@ import 'uplot/dist/uPlot.min.css';
 import uPlot from 'uplot';
 import { webglPlugin } from '../../../../src/components/session/plot/gpu/webglPlugin';
 import { unorderedXYPathBuilder } from '../../../../src/components/session/plot/theme';
-import { timePath } from '../../../../src/components/session/plot/timePath';
 
 interface Fixture {
   title: string;
@@ -36,7 +35,7 @@ function plot(fixture: Fixture, gpu: boolean, host: HTMLElement): uPlot {
     scales: { x: { time: false, auto: false, range: [fixture.x.min, fixture.x.max] }, y: { auto: false, range: [fixture.y.min, fixture.y.max] } },
     axes: [{ show: false }, { show: false }],
     series: [{}, { stroke: '#34d399', width: 1.6, points: { show: false }, spanGaps: fixture.spanGaps,
-      paths: fixture.ordered ? timePath : unorderedXYPathBuilder,
+      paths: fixture.ordered ? uPlot.paths.linear!() : unorderedXYPathBuilder,
       facets: [{ scale: 'x', auto: false, sorted: fixture.ordered ? 1 : 0 }, { scale: 'y', auto: false, sorted: 0 }] }],
   }, [null, [fixture.xs, fixture.ys]] as unknown as uPlot.AlignedData, host);
   plots.push(chart);

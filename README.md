@@ -68,6 +68,20 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 
 数组元素统一显示为从 0 开始的 `acc[0]`、`acc[1]`、`acc[2]`，嵌套数组使用 `sensors[1].acc[0]`。详情、复制路径、搜索和 Plot 标签采用相同名称，已有图表选择继续有效。
 
+## 三维轨迹与姿态
+
+在 **Plot → Chart settings → Chart type** 选择 **3D position / attitude**。每张图可以独立切换 2D／3D，原有二维字段和视口会保留。
+
+- **Position reference**：选择消息及 X／Y／Z 字段，支持本地坐标，长度单位为 m、cm 或 mm。选择 NED（北、东、下）或 XYZ／ENU（Z 向上）。
+- **Attitude reference**：选择欧拉角 Roll／Pitch／Yaw，或四元数 W／X／Y／Z。常见字段会自动匹配，也可以逐项指定。欧拉角采用 ZYX 旋转顺序，可选弧度或角度；四元数采用 Hamilton 约定。
+- 两种参考可单独使用，也可以同时启用：只选位置时显示轨迹和位置点，只选姿态时模型留在原点，同时选择时模型沿轨迹运动并显示姿态。模型的橙色端为机头。
+- 图下方的时间条支持拖动、播放／暂停、回到起点和倍速。实时连接还提供 **Live** 跟随最新数据；暂停后可以浏览保留的历史。离开页面会保存时间和视角，返回后不会自动播放历史。
+- 拖动旋转视角，滚轮缩放，右键拖动平移；**Reset view** 恢复适合全轨迹的视角，播放时间保持不变。坐标显示统一为东／北／上、米，网格原点位于第一个位置样本。
+
+PX4 通常选择 `vehicle_local_position` 的 x／y／z 和 `vehicle_attitude` 的 q[0]～q[3]，保持 NED、FRD、Body → World。其他设备可调整世界坐标、机体坐标和旋转方向。
+
+位置和姿态允许不同采样频率，播放时分别进行位置插值和四元数球面插值；长时间缺数据时断开轨迹并提示缺少参考。HLOG、ULG、HLG 在打开时完整加载数值样本，2D、XY 和 3D 共用缓存，缩放和播放期间无需重新读取文件或切换采样密度。实时数据增量加入缓存；UGS 使用快照中实际保存的样本，旧快照无法补回此前未保存的数据。三维配置、时间和视角随 UGS 保存。
+
 ## 从哪里读代码
 
 | 想了解的内容 | 入口 |
@@ -82,6 +96,7 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 | 状态仓库的组成 | [useSessionStore.ts](src/store/useSessionStore.ts)、[session/](src/store/session/) |
 | 绘图实例、视口和数据窗口 | [PlotController.ts](src/components/session/plot/PlotController.ts)、[plot/](src/components/session/plot/) |
 | GPU 曲线、共享显存资源与 Canvas 回退 | [gpu/](src/components/session/plot/gpu/) |
+| 三维字段绑定、帧对齐、播放与场景 | [plot3d/](src/components/session/plot3d/)、[spatialPlot.ts](src/models/spatialPlot.ts) |
 | 日志消息索引和历史详情 | [message_history.rs](src-tauri/src/protocol/message_history.rs)、[LogMessageDetail.tsx](src/components/session/messages/LogMessageDetail.tsx) |
 | 归档校验和分块保存 | [archiveSchema.ts](src/services/archiveSchema.ts)、[archive.rs](src-tauri/src/archive.rs) |
 | 添加或选择会话面板 | [sessionPanelRegistry.ts](src/components/session/workspace/sessionPanelRegistry.ts) |

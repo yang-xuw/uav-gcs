@@ -6,11 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 const sample = (timestampMs: number, value = timestampMs) => ({ sessionId: 's', channelKey: 'v', timestampMs, value });
 
 describe('time-window plotting', () => {
-  it('merges out-of-order timestamps and uses the last value of duplicates', () => {
+  it('orders timestamps while retaining every value with a duplicate timestamp', () => {
     const values = ChannelSampleBuffer.from([sample(30, 3), sample(10, 1), sample(20, 2), sample(20, 4)]);
     expect(values.timeOrdered).toBe(false);
     expect(buildAlignedData({ v: values }, ['v'], '', 0, 'source-relative'))
-      .toEqual([[0.01, 0.02, 0.03], [1, 4, 3]]);
+      .toEqual([[0.01, 0.02, 0.02, 0.03], [1, 2, 4, 3]]);
     expect(values.at(0)?.value).toBe(3);
   });
 
@@ -22,10 +22,10 @@ describe('time-window plotting', () => {
   it('includes the last duplicate at the right interpolation neighbour', () => {
     const values = ChannelSampleBuffer.from([sample(0, 0), sample(100, 10), sample(100, 20)]);
     const data = buildAlignedData({ v: values }, ['v'], '', 0, 'source-relative', { min: 0.02, max: 0.08 })!;
-    expect(data).toEqual([[0, 0.1], [0, 20]]);
+    expect(data).toEqual([[0, 0.1, 0.1], [0, 10, 20]]);
     const y = computeYRange(data, ['v'], new Set(), 0.02, 0.08, false);
-    expect(y.min).toBeCloseTo(2.8);
-    expect(y.max).toBeCloseTo(17.2);
+    expect(y.min).toBeCloseTo(1.4);
+    expect(y.max).toBeCloseTo(8.6);
   });
 
   it('finds a small visible window without scanning a large ordered history', () => {

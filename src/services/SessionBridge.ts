@@ -16,8 +16,6 @@ import type {
   SessionConfig,
   SessionMessageQueryRequest,
   SessionMessageQueryResponse,
-  SessionPlotQueryRequest,
-  SessionPlotQueryResponse,
   SessionRecoveryInfo,
 } from '../models/session';
 
@@ -82,12 +80,6 @@ export function stopSessionRepeatSend(sessionId: string, runId: number): Promise
 
 export function sendSessionProtocolCommand(request: ProtocolCommandRequest): Promise<void> {
   return invoke('send_session_protocol_command', { request });
-}
-
-export function querySessionPlotData(
-  request: SessionPlotQueryRequest,
-): Promise<SessionPlotQueryResponse> {
-  return invoke('query_session_plot_data', { request });
 }
 
 export function querySessionMessage(request: SessionMessageQueryRequest): Promise<SessionMessageQueryResponse> {

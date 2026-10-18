@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react';
 import type { PlotChartConfig, PlotLayoutMode } from '../../models/plot';
-import { canQueryIndexedPlot, sessionSourceKind } from '../../models/sessionSource';
+import { sessionSourceKind } from '../../models/sessionSource';
 import {
   EMPTY_CHANNEL_DESCRIPTORS,
   EMPTY_CHANNEL_SAMPLES,
@@ -58,6 +58,7 @@ export default function PlotPanel({ sessionId }: Props) {
   );
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const startedAt = useSessionStore((s) => s.sessionStartedAtMsById[sessionId] ?? 0);
+  const generation = useSessionStore(s => s.sessionGenerationById[sessionId] ?? 0);
   const clearChannelSamples = useSessionStore((s) => s.clearChannelSamples);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
   const plotUi = useSessionStore(
@@ -96,7 +97,6 @@ export default function PlotPanel({ sessionId }: Props) {
   const hasChartContent = charts.length > 0 && availableChannels.length > 0 && !unsupported;
   const showTwoColumns = layoutMode === 'grid' && contentWidth >= MIN_TWO_COLUMN_WIDTH;
   const isUlgFileSession = config && sessionSourceKind(config) === 'log-file' && config.parser.id === 'ulg';
-  const usesIndexedSource = canQueryIndexedPlot(config, status, caps);
 
   useEffect(() => {
     if (!revealChartId || !hasChartContent) return;
@@ -253,8 +253,9 @@ export default function PlotPanel({ sessionId }: Props) {
         onConfigChange={(next) => handleConfigChange(cfg.id, next)}
         onRemove={() => handleRemove(cfg.id)}
         timelineMode={timelineMode}
-        indexedSource={usesIndexedSource}
         clearEpoch={clearEpoch}
+        generation={generation}
+        sourceReady={!isReadOnlySession || status === 'ready'}
       />
     );
 
@@ -293,12 +294,8 @@ export default function PlotPanel({ sessionId }: Props) {
       <PanelToolbar>
         <button
           onClick={handleClear}
-          disabled={usesIndexedSource}
-          title={
-            usesIndexedSource
-              ? 'Indexed HLOG source data remains available for viewport queries'
-              : 'Clear retained numeric samples'
-          }
+          disabled={isReadOnlySession}
+          title={isReadOnlySession ? 'File samples stay available while the log is open' : 'Clear retained numeric samples'}
           className="px-2 py-0.5 text-xs text-slate-500 hover:text-red-400 transition-colors disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-slate-500"
         >
           Clear Data
