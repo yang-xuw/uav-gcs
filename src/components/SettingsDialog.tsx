@@ -1,6 +1,7 @@
-import { Clipboard, Info, Monitor, PanelsTopLeft, RotateCcw, ScrollText } from 'lucide-react';
+import { Box, Clipboard, Info, Monitor, PanelsTopLeft, RotateCcw, ScrollText } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { AppRuntimeInfo } from '../models/session';
+import type { BodyFrame, RotationDirection, WorldFrame } from '../models/spatialPlot';
 import type { AppLogLevel, ThemePreference } from '../services/appPreferences';
 import { getAppRuntimeInfo } from '../services/SessionBridge';
 import { useAppLogStore } from '../store/useAppLogStore';
@@ -192,6 +193,46 @@ export default function SettingsDialog({ open, onClose }: Props) {
             onChange={(sidebarCollapsed) => updatePreferences({ sidebarCollapsed })}
             label="Collapse resource sidebar"
           />
+        </SettingRow>
+      </SettingSection>
+
+      <SettingSection
+        icon={Box}
+        title="3D Plot"
+        description="Coordinate defaults for new position and attitude references. Each chart can override them."
+      >
+        <SettingRow label="World axes" description="NED: North / East / Down. ENU: East / North / Up (Z up).">
+          <select
+            aria-label="Default 3D world axes"
+            value={preferences.plot3DWorldFrame}
+            onChange={(event) => updatePreferences({ plot3DWorldFrame: event.target.value as WorldFrame })}
+            className="h-8 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-300 outline-none focus:border-emerald-600"
+          >
+            <option value="ned">NED</option>
+            <option value="enu">XYZ / ENU</option>
+          </select>
+        </SettingRow>
+        <SettingRow label="Body axes" description="FRD: Forward / Right / Down. FLU: Forward / Left / Up.">
+          <select
+            aria-label="Default 3D body axes"
+            value={preferences.plot3DBodyFrame}
+            onChange={(event) => updatePreferences({ plot3DBodyFrame: event.target.value as BodyFrame })}
+            className="h-8 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-300 outline-none focus:border-emerald-600"
+          >
+            <option value="frd">FRD</option>
+            <option value="flu">FLU</option>
+          </select>
+        </SettingRow>
+        <SettingRow label="Rotation" description="Direction of the attitude rotation.">
+          <select
+            aria-label="Default 3D rotation direction"
+            value={preferences.plot3DRotationDirection}
+            onChange={(event) => updatePreferences({ plot3DRotationDirection: event.target.value as RotationDirection })}
+            className="h-8 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-300 outline-none focus:border-emerald-600"
+          >
+            <option value="body-to-world">Body → World</option>
+            <option value="world-to-body">World → Body</option>
+          </select>
         </SettingRow>
       </SettingSection>
 

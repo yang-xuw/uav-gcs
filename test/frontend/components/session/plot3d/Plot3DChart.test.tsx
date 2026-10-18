@@ -6,6 +6,8 @@ import { defaultSpatialConfig, inferAttitude, inferPosition } from '@src/compone
 import { defaultConfig } from '@src/components/session/plot/flightOverviewPreset';
 import { ChannelSampleBuffer, type ChannelSampleMap } from '@src/data/ChannelSampleBuffer';
 import type { PlotChartConfig, PlotMessageOption } from '@src/models/plot';
+import { DEFAULT_APP_PREFERENCES } from '@src/services/appPreferences';
+import { useAppPreferencesStore } from '@src/store/useAppPreferencesStore';
 
 const scene = vi.hoisted(() => ({ created: vi.fn(), setData: vi.fn(), setTime: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('@src/components/session/plot3d/SpatialScene', () => ({ SpatialScene: class {
@@ -25,13 +27,14 @@ const initial: PlotChartConfig = { ...defaultConfig(true), dimension: '3d', spat
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  useAppPreferencesStore.setState({ preferences: { ...DEFAULT_APP_PREFERENCES } });
 });
 
-function Harness({ show = true, initialConfig = initial, save = () => {} }: {
-  show?: boolean; initialConfig?: PlotChartConfig; save?: (config: PlotChartConfig) => void;
+function Harness({ show = true, initialConfig = initial, save = () => {}, messageOptions = messages }: {
+  show?: boolean; initialConfig?: PlotChartConfig; save?: (config: PlotChartConfig) => void; messageOptions?: PlotMessageOption[];
 }) {
   const [config, setConfig] = useState(initialConfig);
-  return show && <Plot3DChart sessionId="s" config={config} messageOptions={messages} sampleMap={sampleMap}
+  return show && <Plot3DChart sessionId="s" config={config} messageOptions={messageOptions} sampleMap={sampleMap}
     sessionStartedAtMs={0} timelineMode="source-relative" clearEpoch={0}
     onConfigChange={next => { save(next); setConfig(next); }} onRemove={() => {}} />;
 }
@@ -77,6 +80,48 @@ describe('3D chart controls', () => {
     expect(screen.queryByLabelText('Yaw field')).toBeNull();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('uses coordinate defaults for new references and preserves chart overrides when switching topics or formats', () => {
+    useAppPreferencesStore.getState().updatePreferences({
+      plot3DWorldFrame: 'enu', plot3DBodyFrame: 'flu', plot3DRotationDirection: 'world-to-body',
+    });
+    const otherMessages = messages.map(message => ({ ...message, messageName: `other_${message.messageName}`,
+      fields: message.fields.map(field => ({ ...field, channelKey: `other.${field.channelKey}` })) }));
+    const save = vi.fn();
+    render(<Harness initialConfig={{ ...initial, spatial: defaultSpatialConfig(false) }}
+      messageOptions={[...messages, ...otherMessages]} save={save} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
+    fireEvent.change(screen.getByLabelText('Position'), { target: { value: 'position' } });
+    fireEvent.change(screen.getByLabelText('Attitude'), { target: { value: 'attitude' } });
+    const references = () => save.mock.lastCall![0].spatial;
+    expect(references()).toMatchObject({
+      position: { frame: 'enu' }, attitude: { frame: 'enu', bodyFrame: 'flu', direction: 'world-to-body' },
+    });
+
+    // Restoring application defaults must not reinterpret data already configured in a chart.
+    act(() => useAppPreferencesStore.getState().resetPreferences());
+    expect((screen.getByLabelText('Position axes') as HTMLSelectElement).value).toBe('enu');
+    expect((screen.getByLabelText('World axes') as HTMLSelectElement).value).toBe('enu');
+    fireEvent.change(screen.getByLabelText('Position'), { target: { value: 'other_position' } });
+    fireEvent.change(screen.getByLabelText('Attitude'), { target: { value: 'other_attitude' } });
+    expect(references()).toMatchObject({
+      position: { frame: 'enu', x: 'other.x' },
+      attitude: { frame: 'enu', bodyFrame: 'flu', direction: 'world-to-body', roll: 'other.roll' },
+    });
+    fireEvent.change(screen.getByLabelText('Position axes'), { target: { value: 'ned' } });
+    fireEvent.change(screen.getByLabelText('World axes'), { target: { value: 'ned' } });
+    fireEvent.change(screen.getByLabelText('Body axes'), { target: { value: 'frd' } });
+    fireEvent.change(screen.getByLabelText('Rotation'), { target: { value: 'body-to-world' } });
+    act(() => useAppPreferencesStore.getState().updatePreferences({
+      plot3DWorldFrame: 'enu', plot3DBodyFrame: 'flu', plot3DRotationDirection: 'world-to-body',
+    }));
+    fireEvent.change(screen.getByLabelText('Position'), { target: { value: 'position' } });
+    fireEvent.change(screen.getByLabelText('Attitude'), { target: { value: 'attitude' } });
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'quaternion' } });
+    expect(references()).toMatchObject({
+      position: { frame: 'ned', x: 'x' },
+      attitude: { frame: 'ned', bodyFrame: 'frd', direction: 'body-to-world', kind: 'quaternion' },
+    });
   });
   it('pauses when hidden and reset view leaves the playback cursor unchanged', async () => {
     render(<Harness />);

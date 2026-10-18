@@ -1,3 +1,4 @@
+import type { BodyFrame, RotationDirection, WorldFrame } from '../models/spatialPlot';
 import { applyTheme, type AppTheme } from './theme';
 
 export type ThemePreference = 'system' | AppTheme;
@@ -19,6 +20,9 @@ export interface AppPreferences {
   autoRecoveryEnabled: boolean;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
+  plot3DWorldFrame: WorldFrame;
+  plot3DBodyFrame: BodyFrame;
+  plot3DRotationDirection: RotationDirection;
   appLogLevel: AppLogLevel;
   appLogLimit: number;
 }
@@ -29,6 +33,9 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   autoRecoveryEnabled: false,
   sidebarCollapsed: false,
   sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+  plot3DWorldFrame: 'ned',
+  plot3DBodyFrame: 'frd',
+  plot3DRotationDirection: 'body-to-world',
   appLogLevel: 'debug',
   appLogLimit: 500,
 };
@@ -80,6 +87,15 @@ export function loadAppPreferences(): AppPreferences {
       ? stored.sidebarCollapsed
       : DEFAULT_APP_PREFERENCES.sidebarCollapsed,
     sidebarWidth: normalizeSidebarWidth(stored.sidebarWidth),
+    plot3DWorldFrame: stored.plot3DWorldFrame === 'ned' || stored.plot3DWorldFrame === 'enu'
+      ? stored.plot3DWorldFrame
+      : DEFAULT_APP_PREFERENCES.plot3DWorldFrame,
+    plot3DBodyFrame: stored.plot3DBodyFrame === 'frd' || stored.plot3DBodyFrame === 'flu'
+      ? stored.plot3DBodyFrame
+      : DEFAULT_APP_PREFERENCES.plot3DBodyFrame,
+    plot3DRotationDirection: stored.plot3DRotationDirection === 'body-to-world' || stored.plot3DRotationDirection === 'world-to-body'
+      ? stored.plot3DRotationDirection
+      : DEFAULT_APP_PREFERENCES.plot3DRotationDirection,
     appLogLevel: isAppLogLevel(stored.appLogLevel)
       ? stored.appLogLevel
       : DEFAULT_APP_PREFERENCES.appLogLevel,

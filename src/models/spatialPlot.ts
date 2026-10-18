@@ -1,4 +1,6 @@
 export type WorldFrame = 'ned' | 'enu';
+export type BodyFrame = 'frd' | 'flu';
+export type RotationDirection = 'body-to-world' | 'world-to-body';
 export type Vector3Tuple = [number, number, number];
 export type QuaternionTuple = [number, number, number, number]; // w, x, y, z
 
@@ -14,8 +16,8 @@ export interface PositionReference {
 interface AttitudeReferenceBase {
   messageName: string;
   frame: WorldFrame;
-  bodyFrame: 'frd' | 'flu';
-  direction: 'body-to-world' | 'world-to-body';
+  bodyFrame: BodyFrame;
+  direction: RotationDirection;
 }
 
 export type AttitudeReference = AttitudeReferenceBase & (

@@ -1,6 +1,7 @@
 import { Trash2 } from 'lucide-react';
 import type { PlotDimension, PlotFieldOption, PlotMessageOption } from '../../../models/plot';
 import type { AttitudeReference, SpatialPlotConfig } from '../../../models/spatialPlot';
+import { useAppPreferencesStore } from '../../../store/useAppPreferencesStore';
 import PlotDimensionControl from '../plot/PlotDimensionControl';
 import { inferAttitude, inferPosition } from './config';
 
@@ -37,6 +38,9 @@ export default function Plot3DSettings({ config, messages, onChange, onDimension
   config: SpatialPlotConfig; messages: PlotMessageOption[]; onChange: (next: SpatialPlotConfig) => void;
   onDimensionChange: (dimension: PlotDimension) => void; onRemove: () => void;
 }) {
+  const defaultWorldFrame = useAppPreferencesStore(state => state.preferences.plot3DWorldFrame);
+  const defaultBodyFrame = useAppPreferencesStore(state => state.preferences.plot3DBodyFrame);
+  const defaultRotationDirection = useAppPreferencesStore(state => state.preferences.plot3DRotationDirection);
   const { position, attitude } = config;
   const positionMessage = messages.find(message => message.messageName === position?.messageName);
   const attitudeMessage = messages.find(message => message.messageName === attitude?.messageName);
@@ -55,7 +59,8 @@ export default function Plot3DSettings({ config, messages, onChange, onDimension
       <h4 className="font-medium text-slate-100">Position reference</h4>
       <Choice label="Position" value={position?.messageName ?? ''} choices={messageChoices(position?.messageName)} onChange={name => {
         const message = messages.find(item => item.messageName === name);
-        onChange({ ...config, position: message ? inferPosition(message) : null, camera: null, timeSeconds: null });
+        const next = message ? { ...inferPosition(message), frame: position?.frame ?? defaultWorldFrame } : null;
+        onChange({ ...config, position: next, camera: null, timeSeconds: null });
       }} />
       {position && <>
         <Fields fields={positionMessage?.fields ?? []} bindings={[
@@ -71,7 +76,13 @@ export default function Plot3DSettings({ config, messages, onChange, onDimension
       <h4 className="font-medium text-slate-100">Attitude reference</h4>
       <Choice label="Attitude" value={attitude?.messageName ?? ''} choices={messageChoices(attitude?.messageName)} onChange={name => {
         const message = messages.find(item => item.messageName === name);
-        onChange({ ...config, attitude: message ? inferAttitude(message) : null, timeSeconds: null });
+        const next = message ? {
+          ...inferAttitude(message),
+          frame: attitude?.frame ?? defaultWorldFrame,
+          bodyFrame: attitude?.bodyFrame ?? defaultBodyFrame,
+          direction: attitude?.direction ?? defaultRotationDirection,
+        } : null;
+        onChange({ ...config, attitude: next, timeSeconds: null });
       }} />
       {attitude && <>
         <Choice label="Format" value={attitude.kind} choices={[["euler", "Euler · Roll / Pitch / Yaw"], ["quaternion", "Quaternion · W / X / Y / Z"]]} onChange={changeKind} />
@@ -87,7 +98,7 @@ export default function Plot3DSettings({ config, messages, onChange, onDimension
           onChange={bodyFrame => updateAttitude({ ...attitude, bodyFrame: bodyFrame as 'frd' | 'flu' })} />
         <Choice label="Rotation" value={attitude.direction} choices={[["body-to-world", "Body → World"], ["world-to-body", "World → Body"]]}
           onChange={direction => updateAttitude({ ...attitude, direction: direction as 'body-to-world' | 'world-to-body' })} />
-        <p className="text-2xs leading-relaxed text-slate-500">Euler order: ZYX. Quaternions: Hamilton, WXYZ. PX4 defaults: NED, FRD, Body → World.</p>
+        <p className="text-2xs leading-relaxed text-slate-500">Euler order: ZYX. Quaternions: Hamilton, WXYZ. PX4 convention: NED, FRD, Body → World.</p>
       </>}
     </section>
     <div className="border-t border-slate-800 pt-1.5">
