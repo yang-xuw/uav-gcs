@@ -1,5 +1,7 @@
 mod archive;
+extern crate mavlink as mavlink_core;
 mod bootloader;
+mod cdc_firmware;
 mod documents;
 mod protocol;
 mod session;
@@ -290,11 +292,15 @@ impl BootloaderState {
 fn start_bootloader_detection(
     app_handle: AppHandle,
     bootloader_state: State<'_, BootloaderState>,
+    cdc_state: State<'_, cdc_firmware::CdcFirmwareState>,
 ) -> Result<(), String> {
     let _lifecycle = bootloader_state
         .lifecycle_lock
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cdc_state.is_running() {
+        return Err("A CDC firmware task is already active".into());
+    }
     if bootloader_state.flash_running.load(Ordering::SeqCst) {
         return Err("Cannot scan for a bootloader while firmware flashing is active".into());
     }
@@ -332,6 +338,7 @@ fn flash_bootloader_firmware(
     port_name: Option<String>,
     file_path: String,
     bootloader_state: State<'_, BootloaderState>,
+    cdc_state: State<'_, cdc_firmware::CdcFirmwareState>,
 ) -> Result<(), String> {
     let path = PathBuf::from(&file_path);
     if !path.exists() {
@@ -349,6 +356,9 @@ fn flash_bootloader_firmware(
         .lifecycle_lock
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cdc_state.is_running() {
+        return Err("A CDC firmware task is already active".into());
+    }
     bootloader_state
         .flash_running
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -447,6 +457,7 @@ fn cancel_bootloader_flash(state: State<'_, BootloaderState>) -> Result<(), Stri
 pub fn run() {
     tauri::Builder::default()
         .manage(BootloaderState::new())
+        .manage(cdc_firmware::CdcFirmwareState::default())
         .manage(SessionManager::new())
         .manage(archive::ArchiveWrites::default())
         .plugin(tauri_plugin_dialog::init())
@@ -500,6 +511,10 @@ pub fn run() {
             stop_bootloader_detection,
             flash_bootloader_firmware,
             cancel_bootloader_flash,
+            cdc_firmware::runtime::inspect_cdc_firmware_package,
+            cdc_firmware::runtime::cdc_firmware_status,
+            cdc_firmware::runtime::start_cdc_firmware_task,
+            cdc_firmware::runtime::cancel_cdc_firmware_task,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

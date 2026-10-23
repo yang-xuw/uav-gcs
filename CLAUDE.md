@@ -14,8 +14,9 @@ MAVLink command generation, and the PX4 bootloader protocol.
   `test/simulators/`. Mirror the corresponding source paths. Frontend tests use
   the test-only `@src/` alias; Rust unit tests are loaded with `#[cfg(test)]` and
   `#[path]` so private implementation access does not require wider visibility.
-- Use `sessionActions.ts` for session lifecycle operations, `SessionBridge.ts` for IPC,
-  and `TauriBridge.ts` for bootloader IPC. Shared contracts live in `models/`.
+- Use `sessionActions.ts` for session lifecycle operations and `SessionBridge.ts` for session IPC.
+  `TauriBridge.ts` handles PX4 bootloader IPC; `CdcFirmwareBridge.ts` handles FWUP/CDC.
+  Shared contracts live in `models/`.
 - Register every new Tauri command in `src-tauri/src/lib.rs`.
 - Preserve existing session, parser, and store contracts when adding panels.
 - Register session panels through `workspace/sessionPanelRegistry.ts`; keep tab
@@ -47,7 +48,8 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - MAVLink Inspector with alphabetical message ordering and protocol statistics.
 - Shared ULG/HLOG/HLG Messages view with actual counts, field details, a source-time
   slider and record stepping; original fields are read from disk on demand.
-- MAVLink parameter download/edit UI with generated multi-version PX4 metadata.
+- Shared MAVLink parameter browser/editor for PX4 standard parameters and the
+  Flying Hammer extension, with nested name groups and device/PX4 metadata.
 - MAVLink SD-log catalog, resumable missing-range retries, local persistence,
   and reopening downloaded ULG/HLOG files.
 - Multi-chart uPlot dashboard with WebGL 2 curves and Canvas fallback, cross-topic series, custom X fields, live
@@ -58,7 +60,12 @@ MAVLink command generation, and the PX4 bootloader protocol.
   The airframe footprint stays 0.2 × 0.2 metres including rotors in either attitude mode;
   the position-only marker stays a fixed screen size. Grid cells are always 1 × 1 metre,
   drawn procedurally so large trajectory spans do not allocate additional grid geometry.
-- PX4 bootloader firmware flashing.
+- Parallel Tools entries for PX4 bootloader `.bin` flashing and FWUP v1 USB CDC `.pkg` updates.
+  CDC updates validate package CRC32/SHA-256 and device policy, preserve all payload bytes,
+  retry identical requests with their sequence, and resume via GET_INFO/BEGIN on the same device.
+  Only END SUCCESS confirms commit; missing REBOOT acknowledgement does not invalidate it.
+  `cdc_firmware/` owns wire framing, packages, transfer and worker state. Its revisioned status
+  survives view navigation. Never scan continuously after completion; PX4 and CDC tasks are mutually exclusive.
 - Lazy panel loading with idle-time preload.
 - Settings, connection dialogs and tool modules load on first use. Keep map code
   and Leaflet CSS behind the Overview import; manual vendor chunks must not pull
@@ -88,7 +95,7 @@ MAVLink command generation, and the PX4 bootloader protocol.
 | Charts | uPlot 1.6 + WebGL 2 curves; Three.js 0.186 for 3D |
 | Map | Leaflet / React-Leaflet |
 | Icons | Lucide React |
-| MAVLink | `mavlink` crate 0.18, `ardupilotmega` dialect |
+| MAVLink | `mavlink` crate 0.18, `ardupilotmega` + XML-generated Hammer dialect |
 | Serial | `serialport` crate 4.9 |
 | Native dialogs | `tauri-plugin-dialog` 2 |
 
@@ -107,6 +114,10 @@ See [README.md](README.md) for development commands and code entry points,
 - `protocol/registry.rs` declares construction, source kind, extensions, and capabilities.
 - `protocol/mavlink/` separates framing, parameters, catalog, download, deletion,
   idle scheduling, and local files. The adapter owns their separate state structs.
+  `parameters/client.rs` coordinates automatic protocol selection and standard
+  missing-index retries. `hammer/` handles private transactions, metadata paging
+  and whole typed values. `build.rs` generates its codec from
+  `md/param_mavlink/development.xml`; do not duplicate field layouts or CRC extras.
 - `src/models/` holds IPC and plot contracts without React/Tauri dependencies.
 - `src/store/session/` contains runtime, telemetry, parameter, remote-log and
   workspace reducers. `useSessionStore.ts` composes them and enforces cache budgets
@@ -228,6 +239,7 @@ The payload names are:
 - `session-logs`
 - `session-peers`
 - `session-mavlink-params`
+- `session-mavlink-param-activity`
 - `session-remote-log-catalog`
 - `session-remote-log-download-progress`
 
@@ -302,8 +314,26 @@ for budget scope, defaults, queue sizes and failure behavior.
   waits for missing or invalid autopilot identity. Validate PX4 detection with the
   Rust-generated heartbeat fixture so tests exercise the actual wire decoder.
 - Parameter UI treats the live vehicle list as authoritative. Generated PX4
-  metadata adds groups, descriptions, units, ranges, and enum options.
-- Parameter rows are virtualized; keep the active editor mounted while scrolling.
+  metadata adds groups, descriptions, units, ranges, and enum options. Hammer
+  records carry device metadata; never replace it with PX4 metadata. Both use
+  `models/parameters.ts`, the parameter store slice and one browser/editor.
+- Hammer names form parent/child groups; PX4 uses metadata groups and puts missing
+  definitions in Uncategorized, with no prefix-based inference. Parameter
+  rows are virtualized, with a separate detail/editor that stays mounted while
+  scrolling. Protocol and metadata selectors live in the options popover.
+- Enum editors synchronize a current-option dropdown with direct numeric input.
+  Save validates and writes directly without a confirmation dialog; device
+  acknowledgement handling still determines the resulting status.
+- Hammer values include booleans, strings and whole arrays. Preserve INT64/UINT64
+  as decimal strings in IPC and editors. Cache keys include peer, system/component
+  and stable parameter ID; LIST ordinals are never parameter identities.
+- Only one parameter transaction is outstanding per link. Retry the exact frame
+  and request ID on timeout/BUSY. Wire request IDs continue across adapter replacement;
+  new save attempts after STORAGE_ERROR use a new ID. Only SET OK confirms saved;
+  STORAGE_ERROR updates RAM but reports persistence failure, and lost acknowledgements
+  remain unconfirmed. Flush parameter batches before applying activity confirmations.
+- XML type value 0 is `HAMMER_PARAM_TYPE_UNSPECIFIED`, used by LIST/READ requests
+  and unresolved error responses. This enum entry changes no message layout or CRC.
 - Regenerate metadata with:
 
 ```bash

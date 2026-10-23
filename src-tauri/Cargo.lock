@@ -79,11 +79,17 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 name = "app"
 version = "1.0.0"
 dependencies = [
+ "bitflags 2.11.1",
+ "crc32fast",
  "log",
  "mavlink",
+ "mavlink-bindgen",
+ "num-derive",
+ "num-traits",
  "serde",
  "serde_json",
  "serialport",
+ "sha2",
  "sysinfo",
  "tauri",
  "tauri-build",

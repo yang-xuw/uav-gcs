@@ -1,4 +1,5 @@
 import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
+import type { ParameterActivity, ParameterValue } from '../../models/parameters';
 import type { PlotPanelUiState, PlotPanelUiUpdater } from '../../models/plot';
 import type { SessionDeliveryStats } from '../../models/resources';
 import type {
@@ -37,7 +38,8 @@ export interface DecodedMessageGroup {
 export interface PendingMavlinkParameterWrite {
   requestId: string;
   name: string;
-  value: number;
+  value: ParameterValue;
+  protocol?: 'standard' | 'hammer';
   baselineTimestampMs: number;
 }
 
@@ -75,6 +77,7 @@ export interface SessionState {
     Record<string, MavlinkAutopilotVersion>
   >;
   mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
+  parameterActivityBySession: Record<string, Record<string, ParameterActivity>>;
   mavlinkShellOutputBySession: Record<string, MavlinkShellOutput[]>;
   mavlinkProtocolStatsBySession: Record<string, MavlinkProtocolStats>;
   channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
@@ -141,6 +144,7 @@ export interface SessionState {
   applyDecodedMessages: (events: DecodedMessage[]) => void;
   applyMavlinkAutopilotVersions: (events: MavlinkAutopilotVersion[]) => void;
   applyMavlinkParams: (events: MavlinkParameterValue[]) => void;
+  applyParameterActivity: (events: ParameterActivity[]) => void;
   applyMavlinkShellOutput: (events: MavlinkShellOutput[]) => void;
   applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
   applyChannelSamples: (events: ChannelSample[]) => void;
@@ -150,7 +154,7 @@ export interface SessionState {
   // Buffer management
   clearRawFrames: (sessionId: string, peerId?: string | null) => void;
   clearDecodedGroups: (sessionId: string, peerId?: string | null) => void;
-  clearMavlinkParams: (sessionId: string, peerId?: string | null) => void;
+  clearMavlinkParams: (sessionId: string, peerId?: string | null, target?: { systemId: number; componentId: number }) => void;
   clearChannelSamples: (sessionId: string, peerId?: string | null) => void;
   setRawFrameLimit: (sessionId: string, maxFrames: number) => void;
   clearLogs: (sessionId: string, peerId?: string | null) => void;

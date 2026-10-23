@@ -32,6 +32,7 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     channelDescriptorsBySession: { ...state.channelDescriptorsBySession, [id]: [] },
     mavlinkProtocolStatsBySession: { ...state.mavlinkProtocolStatsBySession, [id]: EMPTY_MAVLINK_PROTOCOL_STATS },
     mavlinkParamsBySession: { ...state.mavlinkParamsBySession, [id]: {} },
+    parameterActivityBySession: { ...state.parameterActivityBySession, [id]: {} },
     mavlinkShellOutputBySession: { ...state.mavlinkShellOutputBySession, [id]: [] },
     mavlinkAutopilotVersionsBySession: { ...state.mavlinkAutopilotVersionsBySession, [id]: {} },
     peersBySession: { ...state.peersBySession, [id]: [] },
@@ -44,6 +45,12 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
   if (starting || stopped) {
     patch.pendingMavlinkParamWritesBySession = withoutKey(state.pendingMavlinkParamWritesBySession, id);
     patch.repeatSendBySession = withoutKey(state.repeatSendBySession, id);
+  }
+  if (stopped && state.parameterActivityBySession[id]) {
+    patch.parameterActivityBySession = { ...state.parameterActivityBySession, [id]: Object.fromEntries(Object.entries(state.parameterActivityBySession[id]).map(([key, activity]) => [key,
+      activity.state === 'writing' ? { ...activity, state: 'unconfirmed' as const, message: 'Connection closed before save confirmation. Read the value after reconnecting.' }
+        : activity.state === 'loading' ? { ...activity, state: 'error' as const, message: 'Parameter download interrupted by disconnection.' } : activity,
+    ])) };
   }
   if (stopped && state.peersBySession[id]?.some(peer => peer.connected)) {
     patch.peersBySession = {

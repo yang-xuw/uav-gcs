@@ -19,7 +19,7 @@ function loadLocation(): WorkspaceLocation {
     const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<WorkspaceLocation> | null;
     return {
       section: parsed?.section === 'logs' || parsed?.section === 'tools' ? parsed.section : 'live',
-      activeTool: parsed?.activeTool === 'firmware' || parsed?.activeTool === 'diagnostics' ? parsed.activeTool : 'overview',
+      activeTool: parsed?.activeTool === 'firmware' || parsed?.activeTool === 'cdc-firmware' || parsed?.activeTool === 'diagnostics' ? parsed.activeTool : 'overview',
     };
   } catch {
     return fallback;

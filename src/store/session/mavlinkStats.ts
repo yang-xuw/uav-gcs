@@ -130,7 +130,8 @@ export function mavlinkSourceKey(
 }
 
 export function mavlinkParamKey(param: MavlinkParameterValue): string {
-  return `${param.peerId ?? 'local'}:${param.systemId}/${param.componentId}:${param.name}`;
+  const identity = param.protocol === 'hammer' && param.parameterId !== undefined ? `hammer/${param.parameterId}` : param.name;
+  return `${param.peerId ?? 'local'}:${param.systemId}/${param.componentId}:${identity}`;
 }
 
 export function mavlinkAutopilotVersionKey(version: MavlinkAutopilotVersion): string {

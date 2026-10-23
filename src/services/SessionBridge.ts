@@ -191,8 +191,12 @@ export function deleteMavlinkRemoteLogs(
   });
 }
 
-export function refreshMavlinkParams(sessionId: string, peerId?: string): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.params.refresh' });
+export function refreshMavlinkParams(sessionId: string, peerId?: string, target?: { systemId?: number; componentId?: number; protocol?: 'auto' | 'standard' | 'hammer' }): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.params.refresh', ...(target ? { payload: target } : {}) });
+}
+
+export function cancelMavlinkParameterRefresh(sessionId: string, peerId?: string): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.params.cancel' });
 }
 
 export function setMavlinkParam(

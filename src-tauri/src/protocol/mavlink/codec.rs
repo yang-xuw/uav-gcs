@@ -2,6 +2,33 @@
 use super::*;
 
 pub(super) fn extract_frame(buf: &[u8]) -> (Option<MavFrame<MavMessage>>, usize) {
+    extract_dialect_frame::<MavMessage>(buf)
+}
+
+pub(super) enum Packet {
+    Standard(MavFrame<MavMessage>),
+    Hammer(MavFrame<super::hammer::dialect::MavMessage>),
+}
+
+pub(super) fn extract_packet(buf: &[u8]) -> (Option<Packet>, usize) {
+    let start = buf
+        .iter()
+        .position(|byte| matches!(byte, 0xfe | 0xfd))
+        .unwrap_or(buf.len());
+    let bytes = &buf[start..];
+    if bytes.len() >= 10 && bytes[0] == 0xfd {
+        let id = u32::from_le_bytes([bytes[7], bytes[8], bytes[9], 0]);
+        if super::hammer::dialect::MavMessage::default_message_from_id(id).is_some() {
+            let (frame, consumed) =
+                extract_dialect_frame::<super::hammer::dialect::MavMessage>(bytes);
+            return (frame.map(Packet::Hammer), start + consumed);
+        }
+    }
+    let (frame, consumed) = extract_frame(buf);
+    (frame.map(Packet::Standard), consumed)
+}
+
+fn extract_dialect_frame<M: Message>(buf: &[u8]) -> (Option<MavFrame<M>>, usize) {
     if buf.is_empty() {
         return (None, 0);
     }
@@ -25,7 +52,7 @@ pub(super) fn extract_frame(buf: &[u8]) -> (Option<MavFrame<MavMessage>>, usize)
                 return (None, stx_pos);
             }
             let checksum_offset = 6 + payload_len;
-            if !valid_checksum(buf, checksum_offset, u32::from(buf[5])) {
+            if !valid_checksum::<M>(buf, checksum_offset, u32::from(buf[5])) {
                 return (None, stx_pos + 1);
             }
             let deser_input = &buf[2..2 + 4 + payload_len];
@@ -49,7 +76,7 @@ pub(super) fn extract_frame(buf: &[u8]) -> (Option<MavFrame<MavMessage>>, usize)
                 return (None, stx_pos);
             }
             let message_id = u32::from_le_bytes([buf[7], buf[8], buf[9], 0]);
-            if !valid_checksum(buf, 10 + payload_len, message_id) {
+            if !valid_checksum::<M>(buf, 10 + payload_len, message_id) {
                 return (None, stx_pos + 1);
             }
             let deser_input = &buf[4..4 + 6 + payload_len];
@@ -62,9 +89,9 @@ pub(super) fn extract_frame(buf: &[u8]) -> (Option<MavFrame<MavMessage>>, usize)
     }
 }
 
-fn valid_checksum(frame: &[u8], offset: usize, message_id: u32) -> bool {
+fn valid_checksum<M: Message>(frame: &[u8], offset: usize, message_id: u32) -> bool {
     let received = u16::from_le_bytes([frame[offset], frame[offset + 1]]);
-    received == mavlink::calculate_crc(&frame[1..offset], MavMessage::extra_crc(message_id))
+    received == mavlink::calculate_crc(&frame[1..offset], M::extra_crc(message_id))
 }
 
 pub(super) fn extract_decoded_fields(msg: &MavMessage) -> Vec<DecodedField> {
@@ -226,7 +253,7 @@ pub(super) fn build_ftp_remove_file(
     Ok(serialize_message(&msg))
 }
 
-pub(super) fn serialize_message(msg: &MavMessage) -> Vec<u8> {
+pub(super) fn serialize_message<M: Message>(msg: &M) -> Vec<u8> {
     let mut raw = MAVLinkV2MessageRaw::new();
     raw.serialize_message(MavHeader::default(), msg);
     let payload_len = raw.payload_length() as usize;

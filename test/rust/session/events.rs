@@ -47,6 +47,24 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
             );
         };
     }
+    event!(
+        "session-mavlink-param-activity",
+        vec![MavlinkParameterActivityEvent {
+            session_id: "s".into(),
+            peer_id: Some("p".into()),
+            peer_addr: Some("127.0.0.1:1".into()),
+            system_id: 1,
+            component_id: 1,
+            protocol: "hammer".into(),
+            state: "storage-error".into(),
+            received: 4,
+            total: 4,
+            message: Some("RAM updated; storage failed".into()),
+            request_id: Some("write-1".into()),
+            parameter_id: Some(42),
+            timestamp_ms: 7,
+        }]
+    );
     for status in [
         SessionStatus::Idle,
         SessionStatus::Connecting,
@@ -170,19 +188,48 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
     }
     event!(
         "session-mavlink-params",
-        vec![MavlinkParameterValueEvent {
-            session_id: "s".into(),
-            peer_id: Some("p".into()),
-            peer_addr: Some("127.0.0.1:1".into()),
-            name: "GAIN".into(),
-            value: 1.25,
-            param_type: "MAV_PARAM_TYPE_REAL32".into(),
-            param_index: 0,
-            param_count: 1,
-            timestamp_ms: 1,
-            system_id: 1,
-            component_id: 1,
-        }]
+        vec![
+            MavlinkParameterValueEvent {
+                session_id: "s".into(),
+                peer_id: Some("p".into()),
+                peer_addr: Some("127.0.0.1:1".into()),
+                name: "GAIN".into(),
+                value: serde_json::json!(1.25),
+                param_type: "MAV_PARAM_TYPE_REAL32".into(),
+                param_index: 0,
+                param_count: 1,
+                timestamp_ms: 1,
+                system_id: 1,
+                component_id: 1,
+                protocol: None,
+                parameter_id: None,
+                element_count: None,
+                value_size: None,
+                metadata: None,
+                read_error: None,
+            },
+            MavlinkParameterValueEvent {
+                session_id: "s".into(),
+                peer_id: Some("p".into()),
+                peer_addr: Some("127.0.0.1:1".into()),
+                name: "system.serials".into(),
+                value: json!(["0", u64::MAX.to_string()]),
+                param_type: "HAMMER_PARAM_TYPE_5".into(),
+                param_index: 0,
+                param_count: 1,
+                timestamp_ms: 1,
+                system_id: 1,
+                component_id: 1,
+                protocol: Some("hammer".into()),
+                parameter_id: Some(42),
+                element_count: Some(2),
+                value_size: Some(16),
+                metadata: Some(
+                    json!({ "description": "Serial numbers", "defaultValue": ["0", "0"] })
+                ),
+                read_error: None,
+            }
+        ]
     );
     event!(
         "session-mavlink-autopilot-versions",

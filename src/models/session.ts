@@ -1,5 +1,6 @@
 // Serialized session contracts shared with src-tauri/src/session/types.rs.
 // No Tauri or React runtime dependencies belong in this module.
+import type { ParameterMetadata, ParameterProtocol, ParameterValue } from './parameters';
 
 export type SessionStatus =
   | 'idle'
@@ -181,13 +182,19 @@ export interface MavlinkParameterValue {
   peerId?: string;
   peerAddr?: string;
   name: string;
-  value: number;
+  value: ParameterValue;
   paramType: string;
   paramIndex: number;
   paramCount: number;
   timestampMs: number;
   systemId: number;
   componentId: number;
+  protocol?: ParameterProtocol;
+  parameterId?: number;
+  elementCount?: number;
+  valueSize?: number;
+  metadata?: ParameterMetadata;
+  readError?: string;
 }
 
 export interface MavlinkAutopilotVersion {
@@ -208,10 +215,13 @@ export interface MavlinkAutopilotVersion {
 
 export interface MavlinkParameterSetRequest {
   name: string;
-  value: number;
+  value: ParameterValue;
   paramType: string;
   systemId?: number;
   componentId?: number;
+  protocol?: ParameterProtocol;
+  parameterId?: number;
+  requestId?: string;
 }
 
 export interface RemoteLogEntry {

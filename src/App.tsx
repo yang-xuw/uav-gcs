@@ -40,6 +40,8 @@ function GroundStationApp() {
   const [showSettings, setShowSettings] = useState(false);
   const [firmwareOpened, setFirmwareOpened] = useState(activeTool === 'firmware');
   const [firmwareFlashing, setFirmwareFlashing] = useState(false);
+  const [cdcFirmwareOpened, setCdcFirmwareOpened] = useState(activeTool === 'cdc-firmware');
+  const [cdcFirmwareRunning, setCdcFirmwareRunning] = useState(false);
   const preferences = useAppPreferencesStore((state) => state.preferences);
   const updatePreferences = useAppPreferencesStore((state) => state.updatePreferences);
 
@@ -105,14 +107,15 @@ function GroundStationApp() {
 
   const selectTool = (tool: Exclude<ToolView, 'overview'>) => {
     if (tool === 'firmware') setFirmwareOpened(true);
+    if (tool === 'cdc-firmware') setCdcFirmwareOpened(true);
     navigateTool(tool);
   };
 
   return (
     <div className="fixed inset-0 flex flex-col bg-slate-900 text-slate-50 overflow-hidden">
       <AppTitleBar
-        closeWarning={firmwareFlashing
-          ? 'Firmware flashing is still in progress. Closing the application will interrupt it.'
+        closeWarning={firmwareFlashing || cdcFirmwareRunning
+          ? 'A firmware task is still in progress. Closing the application will interrupt it.'
           : undefined}
       />
 
@@ -127,6 +130,7 @@ function GroundStationApp() {
           }}
           activeTool={activeTool}
           firmwareFlashing={firmwareFlashing}
+          cdcFirmwareRunning={cdcFirmwareRunning}
           onSelectTool={selectTool}
           sidebarCollapsed={preferences.sidebarCollapsed}
           sidebarWidth={preferences.sidebarWidth}
@@ -145,6 +149,11 @@ function GroundStationApp() {
                 firmwareOpened={firmwareOpened}
                 firmwareActive={visibleSection === 'tools' && activeTool === 'firmware'}
                 onFirmwareFlashingChange={setFirmwareFlashing}
+                firmwareFlashing={firmwareFlashing}
+                cdcFirmwareOpened={cdcFirmwareOpened}
+                cdcFirmwareActive={visibleSection === 'tools' && activeTool === 'cdc-firmware'}
+                cdcFirmwareRunning={cdcFirmwareRunning}
+                onCdcFirmwareRunningChange={setCdcFirmwareRunning}
               />
             </div>
 

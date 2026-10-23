@@ -14,6 +14,7 @@ import type {
   SessionRepeatSendEvent,
   SessionStatusEvent,
 } from './session';
+import type { ParameterActivity } from './parameters';
 
 interface SessionEventPayloads {
   'session-status': SessionStatusEvent;
@@ -24,6 +25,7 @@ interface SessionEventPayloads {
   'session-channel-samples': ChannelSample[];
   'session-logs': SessionLogEntry | SessionLogEntry[];
   'session-mavlink-params': MavlinkParameterValue[];
+  'session-mavlink-param-activity': ParameterActivity[];
   'session-mavlink-shell-output': MavlinkShellOutput[];
   'session-mavlink-autopilot-versions': MavlinkAutopilotVersion[];
   'session-peers': SessionPeerSnapshotEvent;

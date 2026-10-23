@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RowHeightIndex } from '../../../data/RowHeightIndex';
-import type { Px4ParameterMetadata } from '../../../data/px4ParameterMetadata';
+import type { ParameterMetadata } from '../../../models/parameters';
 import type { MavlinkParameterValue } from '../../../models/session';
 import { mavlinkParamKey } from '../../../store/session/mavlinkStats';
 
@@ -9,7 +9,7 @@ type Row = { kind: 'group'; key: string; group: string; count: number; }
 
 interface Props {
   groups: { group: string; params: MavlinkParameterValue[]; }[];
-  metadata: Record<string, Px4ParameterMetadata>;
+  metadata: Record<string, ParameterMetadata>;
   editingKey: string | null;
   resetKey: string;
   renderParameter: (param: MavlinkParameterValue, group: string) => ReactNode;
@@ -30,7 +30,7 @@ export default function VirtualParameterList({ groups, metadata, editingKey, res
         const key = mavlinkParamKey(param);
         byKey.set(key, rows.length);
         rows.push({ kind: 'parameter', key, group: group.group, param });
-        heights.append(metadata[param.name]?.summary ? 52 : 40);
+        heights.append(metadata[param.name]?.summary || metadata[param.name]?.description ? 52 : 40);
       }
     }
     return { rows, heights, byKey };
@@ -59,17 +59,17 @@ export default function VirtualParameterList({ groups, metadata, editingKey, res
   if (editorIndex !== undefined) visible.add(editorIndex);
 
   return <div ref={host} onScroll={event => { const top = event.currentTarget.scrollTop; setViewport(current => ({ ...current, top })); }}
-    className="plot-scrollbar min-h-0 flex-1 overflow-auto rounded border border-slate-700 bg-slate-900"
+    className="plot-scrollbar min-h-0 min-w-0 flex-1 overflow-auto bg-slate-950"
     data-testid="parameter-scroll">
-    <div className="sticky top-0 z-10 grid grid-cols-[minmax(11rem,1.3fr)_8.5rem_4rem_7rem_4.5rem_5rem_4.5rem] gap-2 border-b border-slate-700 bg-slate-900 px-2 py-1 text-2xs uppercase text-slate-600">
-      <span>Name</span><span>Value</span><span>Unit</span><span>Type</span><span>Index</span><span>Updated</span><span className="text-right">Edit</span>
+    <div className="parameter-columns sticky top-0 z-10 border-b border-slate-800 bg-slate-900 px-3 py-2 text-2xs text-slate-500">
+      <span>Parameter</span><span>Value</span><span>Unit</span>
     </div>
     <div className="relative" style={{ height: heights.total }}>
       {[...visible].sort((a, b) => a - b).map(index => {
         const row = rows[index];
         return <div key={row.key} className="absolute left-0 right-0" style={{ top: heights.offset(index), height: heights.offset(index + 1) - heights.offset(index) }}>
           {row.kind === 'group'
-            ? <div className="h-full border-b border-slate-800 bg-slate-950/70 px-2 py-1 text-2xs uppercase tracking-wide text-slate-500">
+            ? <div className="h-full bg-slate-900/45 px-3 py-1.5 text-2xs text-slate-500">
               {row.group}<span className="ml-2 font-mono text-slate-600">{row.count}</span>
             </div>
             : renderParameter(row.param, row.group)}

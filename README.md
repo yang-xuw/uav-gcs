@@ -35,6 +35,18 @@ PX4 使用 **MAVLink** 连接，在 **Overview → Shell** 打开 NSH。收到 P
 
 Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看详情。地图和姿态仪接近等宽，限制高度；工作区较窄时改为上下排列。姿态仪显示俯仰、滚转刻度及航向，缺少姿态数据时显示等待提示。原先仪表下方的 Flight data 表格已移除。
 
+## 飞控参数
+
+在 **Overview → Parameters** 读取和修改飞控参数。PX4 标准参数与 [Flying Hammer 扩展参数协议](md/param_mavlink/mavlink-parameters.md)共用同一界面，支持搜索、分组、下载进度和类型校验。多设备连接可选择具体的 system/component。
+
+- **Refresh** 自动选择协议：已识别的 PX4 直接使用标准参数协议，其他设备先探测扩展协议，无应答时回退到标准协议。右上角折叠菜单可手动指定协议、选择 PX4 元数据版本或停止下载。
+- 扩展参数按父子名称分组，例如 `control.rate.roll.kp` 归入 `control → rate → roll`；PX4 使用所选版本参数定义中的分组，缺少定义的归入 **Uncategorized**，不按名称前缀推断。选中参数后显示当前值、类型、说明、默认值、上下限和向量模长限制。
+- 枚举参数显示当前选项的下拉框，同时保留数值输入，两者同步。点击 **Save** 校验后直接设置，无需二次确认；保存状态仍由设备应答决定。
+- 扩展参数支持布尔、数值、数组、字节数组和字符串。64 位整数以十进制字符串传递，数组编辑时需给每个 64 位整数加引号，以保留精度。数组必须整值提交。
+- 扩展协议只有收到 SET 成功应答才显示 **Saved to device**。存储失败单独显示 **RAM updated · save failed**，可重新保存；应答丢失显示 **Save not confirmed**，重新连接后应先读取核实。PX4 标准参数使用 PARAM_VALUE 回读确认。
+
+扩展消息的编解码由 `md/param_mavlink/development.xml` 在构建时生成；标准和扩展协议各自处理报文，共用参数模型、状态管理和 UI。
+
 ## Console 复制与右键菜单
 
 在 Console 数据区右键可以复制选中数据、鼠标所在的接收/发送帧，或当前区域的全部缓存数据。复制不会带上时间、大小、来源和表头；跨行选择不会加入显示宽度造成的换行。
@@ -99,6 +111,20 @@ PX4 通常选择 `vehicle_local_position` 的 x／y／z 和 `vehicle_attitude` �
 
 实时跟随时，时间游标取位置／姿态中最新的样本时间，较慢的一方暂时保持最后一帧，最多保持 0.5 秒或该消息典型采样间隔的 5 倍（取较大值）。姿态缺失时只显示位置点；位置缺失时隐藏模型，保留已有轨迹，并提示缺少参考。两路都停止时画面停在最后的数据时间。实时 MAVLink 目前按接收时间对齐，不能消除通信延迟导致的设备采样时间偏差。
 
+## 固件升级
+
+**Tools** 中提供两个并列入口：**PX4 Firmware Flash** 使用 PX4 bootloader 和 `.bin` 文件；**CDC Firmware Update** 使用 [FWUP v1 协议](md/cdc-firmware-update.md) 和 `.pkg` 文件。
+
+CDC 升级先选择固件包，等待长度、包头／正文 CRC32 和正文 SHA-256 校验通过，再点击 **Start update** 并复位或重连设备。自动识别只探测 `cafe:1004`，也可手动选择串口；多个匹配设备需要明确选择。握手后会核对目标 ID、硬件范围、容量和版本，原样发送 512 字节包头及全部正文，保留对齐填充和末尾不足一块的数据。
+
+- **Read device**：握手并读取设备与已安装固件信息。
+- 上传中断后会尝试重连同一设备，通过 GET_INFO／BEGIN 使用设备返回的会话 ID 和偏移继续；设备复位后可从头重新发送。存在 USB 序列号时可跟随端口号变化，否则只重试原端口。
+- 传输达到 100% 后仍会等待 END 校验和提交成功，再发送 REBOOT。重启应答丢失会保留“已提交”的结果，单独提示重启未确认。
+- **Cancel task** 等待正在处理的命令结束，再尝试 ABORT 已确认的会话。若断线导致取消无法确认，会明确提示；可重新 **Read device** 后使用 **Abort transfer**。已经擦除的原固件无法通过取消恢复。
+- 切换工具或工作区不会中断升级；PX4 与 CDC 升级任务互斥。完成或停止后不自动继续握手，确保设备能正常启动应用。
+
+协议层和文件校验位于 `src-tauri/src/cdc_firmware/`；测试位于 `test/rust/cdc_firmware/` 和 `test/frontend/`。当前包头校验以本仓库提供的协议文档为准，其他包头字节原样传输，由设备进一步检查。
+
 ## 从哪里读代码
 
 | 想了解的内容 | 入口 |
@@ -108,6 +134,7 @@ PX4 通常选择 `vehicle_local_position` 的 x／y／z 和 `vehicle_attitude` �
 | 协议注册和支持的来源 | [registry.rs](src-tauri/src/protocol/registry.rs) |
 | 设备收发和解析循环 | [worker.rs](src-tauri/src/session/worker.rs) |
 | 协议数据如何变成前端事件 | [events.rs](src-tauri/src/session/events.rs) |
+| 飞控参数协议和统一界面 | [parameters/](src-tauri/src/protocol/mavlink/parameters/)、[hammer/](src-tauri/src/protocol/mavlink/hammer/)、[parameters/](src/components/session/mavlink/parameters/) |
 | 前端事件订阅与批处理 | [useSessionEvents.ts](src/services/useSessionEvents.ts) |
 | 缓存配置、估算预算与 IPC 额度 | [bufferLimits.ts](src/models/bufferLimits.ts)、[cacheBudget.ts](src/store/session/cacheBudget.ts)、[delivery.rs](src-tauri/src/session/delivery.rs) |
 | 状态仓库的组成 | [useSessionStore.ts](src/store/useSessionStore.ts)、[session/](src/store/session/) |

@@ -19,6 +19,13 @@ beforeEach(() => {
 });
 
 describe('workspace navigation memory', () => {
+  it('restores the CDC firmware tool after restarting the UI', () => {
+    useAppPreferencesStore.setState({ preferences: { ...DEFAULT_APP_PREFERENCES, restoreWorkspace: true } });
+    window.localStorage.setItem('uav-gcs-last-workspace', JSON.stringify({ section: 'tools', activeTool: 'cdc-firmware' }));
+    const { result } = renderHook(useWorkspaceNavigation);
+    expect(result.current.section).toBe('tools');
+    expect(result.current.activeTool).toBe('cdc-firmware');
+  });
   it('returns to the last live connection and file, including their selected panels', () => {
     const { result } = renderHook(useWorkspaceNavigation);
     act(() => {

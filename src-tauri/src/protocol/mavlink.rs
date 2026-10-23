@@ -1,15 +1,18 @@
 use crate::protocol::events::ProtocolEvent;
 mod catalog;
 mod download;
+mod hammer;
 mod parameters;
 use download::log_request_count;
 mod delete;
 mod files;
 use files::remote_log_directory_for_extension;
 mod codec;
+#[cfg(test)]
+use codec::extract_frame;
 use codec::{
     build_autopilot_version_request, build_command_long, build_ftp_remove_file,
-    extract_decoded_fields, extract_frame, serialize_message,
+    extract_decoded_fields, extract_packet, serialize_message, Packet,
 };
 mod idle;
 mod shell;
@@ -106,6 +109,7 @@ pub struct MavlinkAdapter {
     deletion: delete::LogDeletionState,
     download_root: Option<PathBuf>,
     shell: Option<shell::ShellSession>,
+    parameters: parameters::ParameterState,
 }
 
 impl MavlinkAdapter {
@@ -122,6 +126,7 @@ impl MavlinkAdapter {
             deletion: Default::default(),
             download_root: None,
             shell: None,
+            parameters: Default::default(),
         }
     }
 
@@ -144,19 +149,30 @@ impl ProtocolAdapter for MavlinkAdapter {
                 .sum::<usize>()
             + self.catalog.entries.capacity() * 128
             + self.download.missing.capacity() * 32
+            + self.parameters.hammer.retained_bytes()
     }
     fn on_rx(&mut self, bytes: &[u8], _timestamp_ms: u64) -> ProtocolOutput {
         let mut output = ProtocolOutput::new();
+        output.protocol_events.append(&mut self.parameters.events);
 
         self.rx_buf.extend_from_slice(bytes);
 
         loop {
-            let (frame_opt, consumed) = extract_frame(&self.rx_buf);
+            let (packet, consumed) = extract_packet(&self.rx_buf);
 
             if consumed == 0 {
                 break;
             }
 
+            let frame_opt = match packet {
+                Some(Packet::Hammer(frame)) => {
+                    self.handle_hammer_packet(frame, &mut output);
+                    self.rx_buf.drain(..consumed);
+                    continue;
+                }
+                Some(Packet::Standard(frame)) => Some(frame),
+                None => None,
+            };
             if let Some(frame) = frame_opt {
                 let ts = now_millis();
                 let header = frame.header();
@@ -304,7 +320,8 @@ impl ProtocolAdapter for MavlinkAdapter {
             }
             "mavlink.logs.cancel" => self.handle_cancel(),
             "mavlink.logs.delete" => self.handle_delete_logs(request.payload.as_ref()),
-            "mavlink.params.refresh" => self.handle_param_refresh(),
+            "mavlink.params.refresh" => self.start_parameter_refresh(request.payload.as_ref()),
+            "mavlink.params.cancel" => self.cancel_parameter_refresh(),
             "mavlink.params.set" => self.handle_param_set(request.payload.as_ref()),
             "mavlink.shell.open" | "mavlink.shell.write" | "mavlink.shell.close" => {
                 self.handle_shell_command(request)
@@ -316,11 +333,13 @@ impl ProtocolAdapter for MavlinkAdapter {
     fn on_idle(&mut self, timestamp_ms: u64) -> ProtocolOutput {
         let mut output = self.process_idle();
         self.shell_idle(timestamp_ms, &mut output);
+        self.parameter_idle(timestamp_ms, &mut output);
         output
     }
 
     fn on_disconnect(&mut self) {
         self.shell = None;
+        self.parameters = Default::default();
     }
 
     fn set_download_root(&mut self, root: PathBuf) {

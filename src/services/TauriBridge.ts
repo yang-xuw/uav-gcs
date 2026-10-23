@@ -1,10 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-// ---------------------------------------------------------------------------
-// Bootloader types and API — the only remaining non-session direct Tauri
-// bridge surface after the Phase 9 cutover.
-// ---------------------------------------------------------------------------
+// PX4 bootloader types and API. FWUP/CDC uses CdcFirmwareBridge.
 
 export interface FlashProgress {
   stage: string;

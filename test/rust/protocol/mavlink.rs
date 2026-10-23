@@ -566,7 +566,7 @@ fn px4_parameter_refresh_retries_version_discovery() {
     adapter.target_component = Some(1);
     adapter.target_autopilot = Some(MavAutopilot::MAV_AUTOPILOT_PX4);
 
-    let frames = adapter.handle_param_refresh().unwrap();
+    let frames = adapter.start_parameter_refresh(None).unwrap();
 
     assert_eq!(frames.len(), 2);
     let (request, _) = extract_frame(&frames[0]);
@@ -579,6 +579,62 @@ fn px4_parameter_refresh_retries_version_discovery() {
         param_request.expect("parameter request").msg,
         MavMessage::PARAM_REQUEST_LIST(_)
     ));
+}
+
+#[test]
+fn px4_parameter_target_is_known_even_after_a_different_vehicle_heartbeat() {
+    let mut adapter = MavlinkAdapter::new();
+    adapter.discovered_px4_targets.insert((1, 1));
+    adapter.target_system = Some(2);
+    adapter.target_component = Some(1);
+    adapter.target_autopilot = Some(MavAutopilot::MAV_AUTOPILOT_GENERIC);
+    let frames = adapter
+        .start_parameter_refresh(Some(
+            &serde_json::json!({ "systemId": 1, "componentId": 1 }),
+        ))
+        .unwrap();
+    assert_eq!(frames.len(), 2);
+    assert!(
+        matches!(extract_frame(&frames[1]).0.unwrap().msg, MavMessage::PARAM_REQUEST_LIST(data) if data.target_system == 1 && data.target_component == 1)
+    );
+}
+
+#[test]
+fn parameter_refresh_recovers_missing_indices_and_ignores_other_sources() {
+    let mut adapter = MavlinkAdapter::new();
+    adapter
+        .start_parameter_refresh(Some(
+            &serde_json::json!({ "systemId": 1, "componentId": 1, "protocol": "standard" }),
+        ))
+        .unwrap();
+    let parameter = |index, system| {
+        let message = MavMessage::PARAM_VALUE(mavlink::dialects::ardupilotmega::PARAM_VALUE_DATA {
+            param_id: format!("GAIN_{index}").as_str().into(),
+            param_value: 1.,
+            param_type: MavParamType::MAV_PARAM_TYPE_REAL32,
+            param_index: index,
+            param_count: 3,
+        });
+        let mut raw = MAVLinkV2MessageRaw::new();
+        raw.serialize_message(
+            MavHeader {
+                system_id: system,
+                component_id: 1,
+                sequence: index as u8,
+            },
+            &message,
+        );
+        raw.as_slice()[..12 + raw.payload_length() as usize].to_vec()
+    };
+    adapter.on_rx(&parameter(0, 1), 0);
+    adapter.on_rx(&parameter(1, 2), 0);
+    let output = adapter.on_idle(now_millis() + 2001);
+    assert!(
+        matches!(extract_frame(&output.pending_tx[0]).0.unwrap().msg, MavMessage::PARAM_REQUEST_READ(data) if data.param_index == 1 && data.target_system == 1)
+    );
+    adapter.on_rx(&parameter(1, 1), 0);
+    let output = adapter.on_rx(&parameter(2, 1), 0);
+    assert!(output.protocol_events.iter().any(|event| matches!(event, ProtocolEvent::MavlinkParameterActivity(event) if event.state == "ready" && event.received == 3)));
 }
 
 #[test]

@@ -37,9 +37,11 @@ function flashLogTone(message: string): string {
 
 export default function BootloaderPanel({
   active,
+  blocked = false,
   onFlashingChange,
 }: {
   active: boolean;
+  blocked?: boolean;
   onFlashingChange: (flashing: boolean) => void;
 }) {
   const [deviceInfo, setDeviceInfo] = useState<BootloaderFound | null>(null);
@@ -253,7 +255,7 @@ export default function BootloaderPanel({
     <div className="flex h-full flex-col bg-slate-950 text-slate-100">
       <PageHeader
         icon={Upload}
-        title="Firmware Flash"
+        title="PX4 Firmware Flash"
         description="Detect a PX4 bootloader, program a firmware image, and verify the result."
         tone="amber"
         actions={isFlashing ? (
@@ -266,6 +268,7 @@ export default function BootloaderPanel({
 
       <div className="plot-scrollbar min-h-0 flex-1 overflow-y-auto p-6 max-[640px]:p-4">
         <main className="mx-auto flex min-h-full w-full max-w-5xl flex-col gap-4">
+          {blocked && <div role="status" className="text-sm text-amber-400">A CDC firmware task is in progress.</div>}
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
             <div className="mb-3 text-xs font-medium uppercase tracking-[0.14em] text-slate-600">Device</div>
             {deviceInfo ? (
@@ -316,7 +319,7 @@ export default function BootloaderPanel({
               variant="primary"
               size="lg"
               onClick={handleStartFlash}
-              disabled={!filePath}
+              disabled={!filePath || blocked}
               icon={<Upload size={17} />}
               className="w-full bg-amber-600 hover:bg-amber-500"
             >
@@ -331,6 +334,7 @@ export default function BootloaderPanel({
               variant="primary"
               size="lg"
               onClick={handleFlashAnother}
+              disabled={blocked}
               icon={<Upload size={17} />}
               className="w-full bg-amber-600 hover:bg-amber-500"
             >

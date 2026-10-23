@@ -4,14 +4,20 @@ import PanelEmptyState from './session/shared/PanelEmptyState';
 
 const AppLogPanel = lazy(() => import('./AppLogPanel'));
 const BootloaderPanel = lazy(() => import('./BootloaderDialog'));
+const CdcFirmwarePanel = lazy(() => import('./CdcFirmwarePanel'));
 
-export type ToolView = 'overview' | 'firmware' | 'diagnostics';
+export type ToolView = 'overview' | 'firmware' | 'cdc-firmware' | 'diagnostics';
 
 interface Props {
   activeTool: ToolView;
   firmwareOpened: boolean;
   firmwareActive: boolean;
   onFirmwareFlashingChange: (flashing: boolean) => void;
+  firmwareFlashing: boolean;
+  cdcFirmwareOpened: boolean;
+  cdcFirmwareActive: boolean;
+  cdcFirmwareRunning: boolean;
+  onCdcFirmwareRunningChange: (running: boolean) => void;
 }
 
 function ToolsOverview() {
@@ -23,7 +29,7 @@ function ToolsOverview() {
         </div>
         <h2 className="text-lg font-semibold text-slate-200">No tool selected</h2>
         <p className="mt-2 text-sm leading-6 text-slate-500">
-          Choose Firmware Flash or App Diagnostics from the sidebar.
+          Choose a firmware updater or App Diagnostics from the sidebar.
         </p>
       </div>
     </div>
@@ -35,6 +41,11 @@ export default function ToolsWorkspace({
   firmwareOpened,
   firmwareActive,
   onFirmwareFlashingChange,
+  firmwareFlashing,
+  cdcFirmwareOpened,
+  cdcFirmwareActive,
+  cdcFirmwareRunning,
+  onCdcFirmwareRunningChange,
 }: Props) {
   return (
     <div className="h-full overflow-hidden bg-slate-950">
@@ -44,12 +55,19 @@ export default function ToolsWorkspace({
         <div className={activeTool === 'firmware' ? 'h-full' : 'hidden'}>
           <Suspense fallback={<PanelEmptyState>Loading firmware tool…</PanelEmptyState>}>
             <BootloaderPanel
-              active={firmwareActive}
+              active={firmwareActive && !cdcFirmwareRunning}
+              blocked={cdcFirmwareRunning}
               onFlashingChange={onFirmwareFlashingChange}
             />
           </Suspense>
         </div>
       )}
+
+      {cdcFirmwareOpened && <div className={activeTool === 'cdc-firmware' ? 'h-full' : 'hidden'}>
+        <Suspense fallback={<PanelEmptyState>Loading CDC firmware tool…</PanelEmptyState>}>
+          <CdcFirmwarePanel active={cdcFirmwareActive} blocked={firmwareFlashing} onRunningChange={onCdcFirmwareRunningChange} />
+        </Suspense>
+      </div>}
 
       {activeTool === 'diagnostics' && <Suspense fallback={<PanelEmptyState>Loading diagnostics…</PanelEmptyState>}>
         <AppLogPanel />

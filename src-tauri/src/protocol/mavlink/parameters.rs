@@ -1,37 +1,23 @@
 //! Parameter commands, value encoding and vehicle identity.
 use super::*;
+mod client;
+pub(super) use client::ParameterState;
 
 impl MavlinkAdapter {
-    pub(super) fn handle_param_refresh(&mut self) -> Result<Vec<Vec<u8>>, String> {
-        let target_system = self
-            .target_system
-            .ok_or_else(|| "No HEARTBEAT target — cannot request parameters".to_string())?;
-        let target_component = self.target_component();
-
-        let mut frames = Vec::with_capacity(2);
-        if self.target_autopilot == Some(MavAutopilot::MAV_AUTOPILOT_PX4) {
-            // Retry version discovery whenever parameters are explicitly
-            // refreshed in case the initial heartbeat-time request was lost.
-            frames.push(build_autopilot_version_request(
-                target_system,
-                target_component,
-            ));
-        }
-
-        let msg = MavMessage::PARAM_REQUEST_LIST(
-            mavlink::dialects::ardupilotmega::PARAM_REQUEST_LIST_DATA {
-                target_system,
-                target_component,
-            },
-        );
-        frames.push(serialize_message(&msg));
-        Ok(frames)
-    }
     pub(super) fn handle_param_set(
         &mut self,
         payload: Option<&serde_json::Value>,
     ) -> Result<Vec<Vec<u8>>, String> {
         let payload = payload.ok_or_else(|| "Missing parameter write payload".to_string())?;
+        if self.parameters.busy() {
+            return Err("Finish or stop the current parameter request before writing".into());
+        }
+        if payload.get("protocol").and_then(serde_json::Value::as_str) == Some("hammer") {
+            let mut output = ProtocolOutput::new();
+            self.parameters.hammer.begin_write(payload, &mut output)?;
+            self.parameters.events.extend(output.protocol_events);
+            return Ok(output.pending_tx);
+        }
         let name = payload
             .get("name")
             .and_then(|value| value.as_str())
@@ -61,6 +47,9 @@ impl MavlinkAdapter {
         let target_component =
             payload_u8(payload, "componentId")?.unwrap_or(self.target_component());
         let param_value = encode_param_value(value, param_type)?;
+        if target_system == 0 || target_component == 0 {
+            return Err("Parameter writes require a specific nonzero target address".into());
+        }
 
         let msg = MavMessage::PARAM_SET(mavlink::dialects::ardupilotmega::PARAM_SET_DATA {
             target_system,
@@ -139,6 +128,20 @@ impl MavlinkAdapter {
         if name.is_empty() {
             return;
         }
+        self.note_standard_parameter(msg, header, output);
+        let decoded = decode_param_value(msg.param_value, msg.param_type);
+        let read_error = if matches!(
+            msg.param_type,
+            MavParamType::MAV_PARAM_TYPE_UINT64
+                | MavParamType::MAV_PARAM_TYPE_INT64
+                | MavParamType::MAV_PARAM_TYPE_REAL64
+        ) {
+            Some("This type cannot be represented completely by PARAM_VALUE".into())
+        } else if !decoded.is_finite() {
+            Some("Device returned a non-finite value".into())
+        } else {
+            None
+        };
 
         output.protocol_events.push(ProtocolEvent::MavlinkParameter(
             MavlinkParameterValueEvent {
@@ -146,13 +149,23 @@ impl MavlinkAdapter {
                 peer_id: None,
                 peer_addr: None,
                 name,
-                value: decode_param_value(msg.param_value, msg.param_type),
+                value: if read_error.is_none() {
+                    serde_json::json!(decoded)
+                } else {
+                    serde_json::Value::Null
+                },
                 param_type: format!("{:?}", msg.param_type),
                 param_index: msg.param_index,
                 param_count: msg.param_count,
                 timestamp_ms,
                 system_id: header.system_id,
                 component_id: header.component_id,
+                protocol: None,
+                parameter_id: None,
+                element_count: None,
+                value_size: None,
+                metadata: None,
+                read_error,
             },
         ));
     }

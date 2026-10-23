@@ -58,7 +58,7 @@ export default function AppTitleBar({
         if (closeApprovedRef.current) return;
         event.preventDefault();
         void requestConfirmation({
-          title: 'Interrupt firmware flashing?',
+          title: 'Interrupt firmware task?',
           message: closeWarning,
           confirmLabel: 'Close Application',
           tone: 'danger',

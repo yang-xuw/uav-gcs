@@ -13,6 +13,7 @@ import {
   SendHorizontal,
   Settings,
   Upload,
+  Usb,
   Wrench,
   X,
 } from 'lucide-react';
@@ -43,6 +44,7 @@ interface Props {
   onEdit: (sessionId: string) => void;
   activeTool: ToolView;
   firmwareFlashing: boolean;
+  cdcFirmwareRunning: boolean;
   onSelectTool: (tool: Exclude<ToolView, 'overview'>) => void;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
@@ -195,6 +197,7 @@ export default function WorkspaceSidebar({
   onEdit,
   activeTool,
   firmwareFlashing,
+  cdcFirmwareRunning,
   onSelectTool,
   sidebarCollapsed,
   sidebarWidth,
@@ -300,7 +303,7 @@ export default function WorkspaceSidebar({
       <SectionRail
         section={section}
         onSelectSection={onSelectSection}
-        firmwareFlashing={firmwareFlashing}
+        firmwareFlashing={firmwareFlashing || cdcFirmwareRunning}
         repeatSendCount={repeatSendCount}
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebar={onToggleSidebar}
@@ -331,25 +334,29 @@ export default function WorkspaceSidebar({
 
         {section === 'tools' ? (
           <div className="flex flex-col gap-2 p-3">
-            <button
+            {[
+              { id: 'firmware' as const, title: 'PX4 Firmware Flash', description: 'PX4 bootloader · .bin', running: firmwareFlashing, icon: Upload },
+              { id: 'cdc-firmware' as const, title: 'CDC Firmware Update', description: 'USB CDC · .pkg', running: cdcFirmwareRunning, icon: Usb },
+            ].map(tool => <button
+              key={tool.id}
               type="button"
-              onClick={() => onSelectTool('firmware')}
-              aria-current={activeTool === 'firmware' ? 'page' : undefined}
-              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${activeTool === 'firmware'
+              onClick={() => onSelectTool(tool.id)}
+              aria-current={activeTool === tool.id ? 'page' : undefined}
+              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${activeTool === tool.id
                 ? 'border-amber-800 bg-amber-950/20 text-amber-100'
                 : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-amber-800 hover:bg-amber-950/20'
                 }`}
             >
               <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-950/40 text-amber-300">
-                <Upload size={17} />
+                <tool.icon size={17} />
               </span>
               <span>
-                <span className="block text-sm font-medium">Firmware Flash</span>
-                <span className={`mt-0.5 block text-xs ${firmwareFlashing ? 'text-amber-400' : 'text-slate-500'}`}>
-                  {firmwareFlashing ? 'Flashing in progress…' : 'PX4 bootloader utility'}
+                <span className="block text-sm font-medium">{tool.title}</span>
+                <span className={`mt-0.5 block text-xs ${tool.running ? 'text-amber-400' : 'text-slate-500'}`}>
+                  {tool.running ? 'Task in progress…' : tool.description}
                 </span>
               </span>
-            </button>
+            </button>)}
 
             <button
               type="button"

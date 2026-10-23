@@ -15,6 +15,7 @@ name = "app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+mavlink-bindgen = "0.18.0"
 tauri-build = { version = "2.6.2", features = [] }
 
 [dependencies]
@@ -29,3 +30,8 @@ serialport = "4.9"
 tauri-plugin-dialog = "2"
 sysinfo = { version = "0.30", default-features = false }
 tauri-plugin-opener = "2"
+crc32fast = "1.5.0"
+sha2 = "0.10.9"
+num-derive = "0.4.2"
+num-traits = "0.2.19"
+bitflags = "2.11.1"

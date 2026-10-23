@@ -36,7 +36,7 @@ beforeEach(() => {
 function renderSidebar() {
   render(<><ContextMenuHost /><WorkspaceSidebar
     section="logs" onSelectSection={vi.fn()} onCreate={vi.fn()} onEdit={vi.fn()}
-    activeTool="overview" firmwareFlashing={false} onSelectTool={vi.fn()}
+    activeTool="overview" firmwareFlashing={false} cdcFirmwareRunning={false} onSelectTool={vi.fn()}
     sidebarCollapsed={false} sidebarWidth={256} onSidebarWidthChange={vi.fn()}
     onToggleSidebar={vi.fn()} onOpenSettings={vi.fn()}
   /></>);
@@ -62,4 +62,14 @@ it('reports a missing file while keeping its log session open', async () => {
     tone: 'error', message: 'Document no longer exists',
   }));
   expect(useSessionStore.getState().sessionsById.log).toBe(session);
+});
+
+it('places the CDC updater alongside PX4 firmware flashing', () => {
+  const onSelectTool = vi.fn();
+  render(<WorkspaceSidebar section="tools" onSelectSection={vi.fn()} onCreate={vi.fn()} onEdit={vi.fn()}
+    activeTool="firmware" firmwareFlashing={false} cdcFirmwareRunning={false} onSelectTool={onSelectTool}
+    sidebarCollapsed={false} sidebarWidth={256} onSidebarWidthChange={vi.fn()} onToggleSidebar={vi.fn()} onOpenSettings={vi.fn()} />);
+  expect(screen.getByRole('button', { name: /PX4 Firmware Flash/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /CDC Firmware Update/ }));
+  expect(onSelectTool).toHaveBeenCalledWith('cdc-firmware');
 });
