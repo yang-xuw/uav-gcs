@@ -6,6 +6,7 @@ import { sessionScopedDefaults } from './initialState';
 import { pausePlotUiCharts } from './plotState';
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
+import { applyRadioBatch } from './radioSlice';
 
 export function interruptParameterActivity(activity: ParameterActivity): ParameterActivity {
   if (activity.state === 'writing') return { ...activity, state: 'unconfirmed', message: 'Connection closed before save confirmation. Read the value after reconnecting.' };
@@ -64,6 +65,7 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     patch.parameterBatchesBySession = { ...state.parameterBatchesBySession, [id]: Object.fromEntries(
       Object.entries(state.parameterBatchesBySession[id]).map(([key, batch]) => [key, interruptParameterBatch(batch)]),
     ) };
+    patch.radioConfigurationBySession = Object.values(patch.parameterBatchesBySession[id]).reduce(applyRadioBatch, state.radioConfigurationBySession);
   }
   if (stopped && state.peersBySession[id]?.some(peer => peer.connected)) {
     patch.peersBySession = {

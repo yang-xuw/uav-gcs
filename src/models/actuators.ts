@@ -1,5 +1,6 @@
 import type { ParameterScalar, ParameterValue } from './parameters';
 import type { MavlinkParameterValue } from './session';
+import { sameConfigurationValue, type ParameterConfigurationDraft } from './parameterConfiguration';
 
 export type ActuatorKind = 'motor' | 'servo';
 export interface ActuatorSelection { kind: ActuatorKind; index: number }
@@ -64,9 +65,7 @@ export function fieldMatches(field: ActuatorField, param: MavlinkParameterValue)
     && param.valueSize === field.count * (field.type === 1 ? 1 : 4) && !param.readError && !param.metadata?.readOnly;
 }
 export function sameActuatorValue(id: number, a: ParameterValue | undefined, b: ParameterValue | undefined): boolean {
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((value, index) => sameActuatorValue(id, value, b[index]));
-  if (typeof a === 'number' && typeof b === 'number' && ACTUATOR_FIELD_BY_ID.get(id)?.type === 6) return Math.fround(a) === Math.fround(b);
-  return a === b;
+  return sameConfigurationValue(a, b, ACTUATOR_FIELD_BY_ID.get(id)?.type === 6);
 }
 export interface ActuatorPortCapability { id: number; name: string; group: number; protocols: string[] }
 export interface ActuatorGroupCapability { id: number; sharedProtocol: boolean; sharedRate: boolean }
@@ -86,10 +85,9 @@ export interface ServoConfiguration {
 }
 export interface ActuatorConfiguration { motors: MotorConfiguration[]; servos: ServoConfiguration[]; dshot: number }
 export interface ActuatorIssue { fieldIds: number[]; message: string; owner?: ActuatorSelection }
-export interface ActuatorDraft {
-  base: ActuatorValues; edits: ActuatorValues; signature: string; generation: number;
+export interface ActuatorDraft extends ParameterConfigurationDraft {
   selected: ActuatorSelection | null; view: 'layout' | 'outputs';
-  preview: Record<number, number>; needsRestart: boolean;
+  preview: Record<number, number>;
 }
 export interface VehicleConfigurationState {
   targets: Record<string, ActuatorDraft>;

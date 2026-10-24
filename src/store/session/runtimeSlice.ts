@@ -5,6 +5,7 @@ import { withoutKey } from './buffers';
 import { interruptParameterActivity, removeSessionData, sessionStatusPatch } from './lifecycleState';
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
+import { applyRadioBatch } from './radioSlice';
 
 type Actions = Pick<SessionState,
   'setParserDescriptors'
@@ -132,7 +133,10 @@ export const createRuntimeSlice: StateCreator<SessionState, [], [], Actions> = (
       const nextBatches = Object.fromEntries(Object.entries(batches).map(([key, batch]) => [key,
         batch.peerId && !connected.has(batch.peerId) ? interruptParameterBatch(batch) : batch,
       ]));
-      if (Object.keys(batches).some(key => batches[key] !== nextBatches[key])) patch.parameterBatchesBySession = { ...s.parameterBatchesBySession, [sessionId]: nextBatches };
+      if (Object.keys(batches).some(key => batches[key] !== nextBatches[key])) {
+        patch.parameterBatchesBySession = { ...s.parameterBatchesBySession, [sessionId]: nextBatches };
+        patch.radioConfigurationBySession = Object.values(nextBatches).reduce(applyRadioBatch, s.radioConfigurationBySession);
+      }
       const activity = s.parameterActivityBySession[sessionId] ?? {};
       const interrupted = Object.fromEntries(Object.entries(activity).map(([key, value]) => {
         if (!value.peerId || connected.has(value.peerId)) return [key, value];

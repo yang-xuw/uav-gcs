@@ -42,6 +42,7 @@ describe('session panel registry', () => {
       'logs',
       'mavlink-actuator',
       'mavlink-params',
+      'mavlink-radio',
       'mavlink-sdlogs',
       'mavlink-shell',
       'plot',
@@ -135,6 +136,15 @@ describe('session panel registry', () => {
       config: sessionConfig({ parser: { id: 'mavlink' }, transport: { kind: 'file', path: '/log.ugs', readOnly: true } }),
       capabilities: fullCapabilities,
     })).toBe(false);
+  });
+
+  it('opens Radio independently for live MAVLink devices', () => {
+    const radio = getSessionPanelDescriptor('mavlink-radio');
+    expect(radio.label).toBe('Radio');
+    expect(radio.Component).not.toBe(getSessionPanelDescriptor('mavlink-params').Component);
+    expect(radio.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' } }), capabilities: fullCapabilities })).toBe(true);
+    expect(radio.isAvailable({ config: sessionConfig(), capabilities: noCapabilities })).toBe(false);
+    expect(radio.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' }, transport: { kind: 'file', path: '/log.ugs', readOnly: true } }), capabilities: fullCapabilities })).toBe(false);
   });
 });
 

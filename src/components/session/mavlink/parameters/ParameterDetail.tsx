@@ -5,7 +5,8 @@ import type { MavlinkParameterValue } from '../../../../models/session';
 import { formatMavlinkParamValue } from '../../../../store/session/parameterSlice';
 import Button from '../../../ui/Button';
 import ParameterEnumEditor from './ParameterEnumEditor';
-import { displayParameterValue, parameterDraft, parameterEditable, parameterType, parameterTypeLabel, parseParameterDraft } from './parameterModel';
+import { displayParameterValue, parameterEditable, parameterTypeLabel } from './parameterModel';
+import { parameterDraft, parameterType, parseParameterDraft } from '../../../../services/parameters/valueDraft';
 
 export default function ParameterDetail({ param, metadata, disabled, pending, activity, onClose, onSave }: {
   param: MavlinkParameterValue; metadata: ParameterMetadata; disabled: boolean; pending: boolean; activity?: ParameterActivity;

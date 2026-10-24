@@ -324,7 +324,7 @@ for budget scope, defaults, queue sizes and failure behavior.
   metadata adds groups, descriptions, units, ranges, and enum options. Hammer
   records carry device metadata; never replace it with PX4 metadata. Both use
   `models/parameters.ts`, the parameter store slice and one browser/editor.
-- The Parameters and Actuator pages request once when each opens or its target/connection changes,
+- The Parameters, Actuator and Radio pages request once when each opens or its target/connection changes,
   after a live target is available. Reuse in-flight downloads; publish loading
   before invoking IPC so navigation cannot submit duplicate requests. Failures
   stay visible for manual Refresh rather than triggering an automatic loop.
@@ -341,9 +341,26 @@ for budget scope, defaults, queue sizes and failure behavior.
   SET still writes the entire array. Preserve incomplete drafts and exact 64-bit
   strings. Invalid optional enums attach enumError to that parameter and fall back
   to numeric editing; they must not abort otherwise valid metadata/value downloads.
-- Parameters (`mavlink-params`) and Actuator (`mavlink-actuator`) are separate dynamic
+- Parameters (`mavlink-params`), Actuator (`mavlink-actuator`) and Radio (`mavlink-radio`) are separate dynamic
   tabs, each using `useParameterDevice`. Preserve in-flight downloads and batch saves
-  when navigating; entering either page must not interrupt an ongoing transaction.
+  when navigating; entering any configuration page must not interrupt an ongoing transaction.
+- Radio binds the documented `rc.*` and `control.attitude.tilt_rate` names to the
+  current device's metadata IDs, types and array sizes. Never write legacy
+  `control.rc_map` arrays or synthesize current values from defaults. Missing fields
+  disable only their own controls. Shared RC channels are allowed; optional channel
+  zero means disabled. All six mode-map elements survive editor switches and SET.
+  Three-position edits update indices 0..2, 3..4 and 5 only after an explicit choice.
+  Receiver enum labels and ranges come from metadata; no board UART table.
+- `services/parameters` shares typed draft parsing and configuration reconciliation
+  between modules. Match batch field names as well as IDs; keep storage errors and
+  unconfirmed writes dirty. Radio drafts, views and last saves live in `radioSlice`,
+  including interruptions while the page is unmounted. Metadata changes block dirty
+  drafts from rebinding to different IDs. Radio reuses native batch preflight/readback.
+- Radio input monitoring reads only `RC_CHANNELS` from the selected peer/system/component.
+  Respect chancount and UINT16_MAX; missing, invalid, disconnected and >1-second-old
+  telemetry is not zero input. Keep raw yaw unchanged. Nominal mode bins and manual
+  previews are not authoritative flight-mode state. UI units are °/s and percent;
+  SET units remain rad/s and normalized deadband. Do not add a separate save command.
 - Actuator bindings require the documented stable ID, full name, type and shape.
   `services/actuators` owns configuration, validation and pure kinematics;
   `actuators/` owns editors and scene interaction. Do not hardcode airframe layouts.

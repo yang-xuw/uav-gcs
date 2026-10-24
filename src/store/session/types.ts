@@ -1,6 +1,8 @@
 import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
 import type { ParameterActivity, ParameterBatchProgress, ParameterDefinitions, ParameterValue } from '../../models/parameters';
 import type { ActuatorDraft, ActuatorValues, VehicleConfigurationState } from '../../models/actuators';
+import type { RadioConfigurationState, RadioDraft, RadioSnapshot } from '../../models/radio';
+import type { ParameterValues } from '../../models/parameterConfiguration';
 import type { PlotPanelUiState, PlotPanelUiUpdater } from '../../models/plot';
 import type { SessionDeliveryStats } from '../../models/resources';
 import type {
@@ -82,6 +84,7 @@ export interface SessionState {
   parameterDefinitionsBySession: Record<string, Record<string, ParameterDefinitions>>;
   parameterBatchesBySession: Record<string, Record<string, ParameterBatchProgress>>;
   configurationBySession: Record<string, VehicleConfigurationState>;
+  radioConfigurationBySession: Record<string, RadioConfigurationState>;
   mavlinkShellOutputBySession: Record<string, MavlinkShellOutput[]>;
   mavlinkProtocolStatsBySession: Record<string, MavlinkProtocolStats>;
   channelDescriptorsBySession: Record<string, ChannelDescriptor[]>;
@@ -156,6 +159,11 @@ export interface SessionState {
   updateActuatorView: (sessionId: string, target: string, patch: Partial<Pick<ActuatorDraft, 'selected' | 'view' | 'preview' | 'needsRestart'>>) => void;
   resetActuatorDraft: (sessionId: string, target: string, values: ActuatorValues) => void;
   resolveActuatorConflict: (sessionId: string, target: string, id: number, deviceValue: ParameterValue, keepEdit: boolean) => void;
+  syncRadioDraft: (sessionId: string, target: string, snapshot: RadioSnapshot, generation: number) => void;
+  editRadioDraft: (sessionId: string, target: string, edits: ParameterValues) => void;
+  updateRadioView: (sessionId: string, target: string, patch: Partial<Pick<RadioDraft, 'view' | 'modeEditor' | 'needsRestart'>>) => void;
+  resetRadioDraft: (sessionId: string, target: string, snapshot: RadioSnapshot, generation: number) => void;
+  resolveRadioConflict: (sessionId: string, target: string, id: number, deviceValue: ParameterValue, keepEdit: boolean) => void;
   applyMavlinkShellOutput: (events: MavlinkShellOutput[]) => void;
   applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
   applyChannelSamples: (events: ChannelSample[]) => void;

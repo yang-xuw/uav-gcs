@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parameterGroups, parameterGroupParts, parseParameterDraft, parameterTypeLabel } from '@src/components/session/mavlink/parameters/parameterModel';
+import { parameterGroups, parameterGroupParts, parameterTypeLabel } from '@src/components/session/mavlink/parameters/parameterModel';
+import { parseParameterDraft } from '@src/services/parameters/valueDraft';
 import type { MavlinkParameterValue } from '@src/models/session';
 
 const parameter = (patch: Partial<MavlinkParameterValue> = {}): MavlinkParameterValue => ({

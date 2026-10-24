@@ -1,0 +1,5 @@
+.configuration-input { display: flex; align-items: center; gap: 6px; height: 35px; min-width: 0; padding: 0 10px; border: 1px solid rgb(var(--color-slate-700)); border-radius: 6px; background: rgb(var(--color-slate-900) / .7); }
+.configuration-input:focus-within { border-color: rgb(var(--color-emerald-500)); }
+.configuration-input input { width: 100%; min-width: 0; background: transparent; outline: none; font: 12px var(--mono); color: rgb(var(--color-slate-200)); }
+.configuration-input span { white-space: nowrap; font-size: 11px; color: rgb(var(--color-slate-500)); }
+.configuration-input:has(input:disabled) { opacity: .5; }

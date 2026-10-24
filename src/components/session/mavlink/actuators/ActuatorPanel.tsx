@@ -9,7 +9,7 @@ import { validateActuators } from '../../../../services/actuators/validation';
 import { dshotOptions } from '../../../../services/actuators/capabilities';
 import { cancelParameterBatch, saveParameterBatch } from '../../../../services/SessionBridge';
 import { useSessionStore } from '../../../../store/useSessionStore';
-import ActuatorMenu from './ActuatorMenu';
+import ConfigurationMenu from '../parameters/ConfigurationMenu';
 import type { ParameterDevice } from '../parameters/useParameterDevice';
 import ActuatorChanges from './ActuatorChanges';
 import { MotorGeometry, PortField, ScalarField, ServoCalibration } from './ActuatorFields';
@@ -78,11 +78,11 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
       <div><h3 className="inline-flex items-center gap-2 text-sm font-semibold"><Waypoints size={15} className="text-emerald-400" />Actuator</h3><div className="mt-1 text-2xs text-slate-500">{config.motors.length} motors · {config.servos.length} servos{capabilities ? ` · ${capabilities.ports.length} ports` : ''}</div></div>
       <div className="flex-1" />
       {device.sources.length > 1 && <select aria-label="Configuration device" className="h-8 max-w-44 rounded-md border border-slate-700 bg-slate-900 px-2 text-xs" value={source?.key ?? ''} onChange={event => device.setSourceChoice(event.target.value)}>{device.sources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}</select>}
-      {draft && <ActuatorMenu label="Configuration changes" width={430} button={<span className={`text-xs ${issues.length || conflicts.length ? 'text-amber-400' : 'text-slate-400'}`}>{changeCount ? `${changeCount} changed` : 'Changes'}{issues.length + conflicts.length > 0 ? ` · ${issues.length + conflicts.length} issues` : ''}</span>} className="rounded px-1.5 py-2 hover:bg-slate-900">
+      {draft && <ConfigurationMenu label="Configuration changes" width={430} button={<span className={`text-xs ${issues.length || conflicts.length ? 'text-amber-400' : 'text-slate-400'}`}>{changeCount ? `${changeCount} changed` : 'Changes'}{issues.length + conflicts.length > 0 ? ` · ${issues.length + conflicts.length} issues` : ''}</span>} className="rounded px-1.5 py-2 hover:bg-slate-900">
         {close => <ActuatorChanges sessionId={sessionId} target={target} draft={draft} current={snapshot.values} conflicts={conflicts} issues={issues} batch={batch} disabled={disabled} onSelect={select} close={close} />}
-      </ActuatorMenu>}
+      </ConfigurationMenu>}
       <button type="button" aria-label="Read actuator configuration" title="Read configuration" disabled={busy || !live || !peerConnected} onClick={() => void device.refresh()} className="actuator-icon p-2"><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button>
-      <ActuatorMenu label="Output settings" width={330} button={<MoreHorizontal size={17} />} className="actuator-icon p-2">
+      <ConfigurationMenu label="Output settings" width={330} button={<MoreHorizontal size={17} />} className="actuator-icon p-2">
         {close => <div className="text-xs">
           <div className="grid grid-cols-2 gap-3"><ScalarField {...fieldProps} id={COMMON_FIELDS.motorCount.id} /><ScalarField {...fieldProps} id={COMMON_FIELDS.servoCount.id} /></div>
           <div className="actuator-field"><label className="actuator-field-label" htmlFor="actuator-dshot">DShot rate</label><select id="actuator-dshot" className="actuator-select" value={String(values[COMMON_FIELDS.dshot.id] ?? '')} disabled={disabled || !rates.length} onChange={event => edit({ [COMMON_FIELDS.dshot.id]: Number(event.target.value) })}>
@@ -92,7 +92,7 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
           <ScalarField {...fieldProps} id={COMMON_FIELDS.updateRate.id} /><ScalarField {...fieldProps} id={COMMON_FIELDS.timeout.id} />
           <button type="button" className="mt-5 text-xs text-slate-400 hover:text-slate-200 disabled:opacity-40" disabled={disabled || !changeCount} onClick={() => { useSessionStore.getState().resetActuatorDraft(sessionId, target, snapshot.values); close(); }}>Discard local changes</button>
         </div>}
-      </ActuatorMenu>
+      </ConfigurationMenu>
       {active ? <button type="button" onClick={stop} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 px-3 text-xs text-slate-300"><Square size={12} />Stop save</button>
         : <button type="button" onClick={() => void submit()} disabled={Boolean(block) || !changeCount} title={block || 'Save changed parameters'} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-700 px-3 text-xs font-medium text-emerald-50 hover:bg-emerald-600 disabled:bg-slate-800 disabled:text-slate-500"><Check size={13} />Save changes</button>}
     </header>

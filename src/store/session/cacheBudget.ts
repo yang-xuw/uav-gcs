@@ -18,7 +18,7 @@ const telemetryMaps = [
   'mavlinkShellOutputBySession',
   'parameterActivityBySession',
   'parameterDefinitionsBySession',
-  'parameterBatchesBySession', 'configurationBySession',
+  'parameterBatchesBySession', 'configurationBySession', 'radioConfigurationBySession',
 ] as const;
 
 function usage(state: SessionState, id: string): CacheUsage {

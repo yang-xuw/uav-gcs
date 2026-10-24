@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import AnchoredPopover from '../../../ui/AnchoredPopover';
 
-export default function ActuatorMenu({ label, button, children, width = 320, className = '' }: {
+export default function ConfigurationMenu({ label, button, children, width = 320, className = '' }: {
   label: string; button: ReactNode; children: (close: () => void) => ReactNode; width?: number; className?: string;
 }) {
   const [open, setOpen] = useState(false), anchor = useRef<HTMLButtonElement>(null), popover = useRef<HTMLDivElement>(null);

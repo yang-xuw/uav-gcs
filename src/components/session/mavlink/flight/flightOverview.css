@@ -33,6 +33,7 @@
 }
 
 @container flight-overview (max-width: 700px) {
+  .overview-tool-label { display: none; }
   .flight-overview-panels {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
@@ -44,7 +45,7 @@
 @container flight-overview (max-width: 560px) {
   .flight-overview-content { padding: 12px; }
   .flight-overview-status { gap: 8px; }
-  .flight-status-icon, .overview-tool-label { display: none; }
+  .flight-status-icon { display: none; }
   .flight-status-card { padding: 12px; }
 }
 

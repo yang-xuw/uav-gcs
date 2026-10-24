@@ -1,7 +1,7 @@
 import { RotateCcw } from 'lucide-react';
 import type { ServoConfiguration } from '../../../../models/actuators';
 import { servoResponse } from '../../../../services/actuators/kinematics';
-import { NumericInput } from './ActuatorFields';
+import NumericInput from '../parameters/ConfigurationNumberInput';
 
 export default function ServoPreview({ servo, target, applied, onTarget, onReset }: {
   servo: ServoConfiguration; target: number; applied: number; onTarget: (angle: number) => void; onReset: () => void;

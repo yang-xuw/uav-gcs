@@ -24,8 +24,8 @@ it('retains unconfirmed writes across reconnection while clearing acknowledged p
   const store = useSessionStore.getState(), trim = SERVO_FIELDS.trim_deg.id, position = MOTOR_FIELDS.position.id;
   store.editActuatorDraft(sid, target, { [trim]: 6, [position]: [.2, 0, 0] });
   store.applyParameterBatches([batch({ items: [
-    { parameterId: trim, name: 'trim', value: 6, state: 'saved' },
-    { parameterId: position, name: 'position', value: [.2, 0, 0], state: 'writing' },
+    { parameterId: trim, name: 'servo.output[0].trim_deg', value: 6, state: 'saved' },
+    { parameterId: position, name: 'motor.output[0].position', value: [.2, 0, 0], state: 'writing' },
   ] })]);
   store.applySessionStatus({ sessionId: sid, status: 'error', message: 'Disconnected' });
   expect(useSessionStore.getState().parameterBatchesBySession[sid][target].items[1].state).toBe('unconfirmed');

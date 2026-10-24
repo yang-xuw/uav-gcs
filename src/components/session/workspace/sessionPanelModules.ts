@@ -20,6 +20,7 @@ export const loadDecodedMessagesPanel = cachedLoader(() => import('../DecodedMes
 export const loadPlotPanel = cachedLoader(() => import('../PlotPanel'));
 export const loadProtocolPanelHost = cachedLoader(() => import('../ProtocolPanelHost'));
 export const loadMavlinkParameterPanel = cachedLoader(() => import('../mavlink/MavlinkParameterPanel'));
+export const loadMavlinkRadioPanel = cachedLoader(() => import('../mavlink/MavlinkRadioPanel'));
 export const loadMavlinkActuatorPanel = cachedLoader(() => import('../mavlink/MavlinkActuatorPanel'));
 export const loadMavlinkLogBrowserPanel = cachedLoader(
   () => import('../mavlink/MavlinkLogBrowserPanel'),
@@ -36,6 +37,7 @@ export const preloadDecodedMessagesPanel = createPreloader(loadDecodedMessagesPa
 export const preloadPlotPanel = createPreloader(loadPlotPanel);
 export const preloadProtocolPanelHost = createPreloader(loadProtocolPanelHost);
 export const preloadMavlinkParameterPanel = createPreloader(loadMavlinkParameterPanel);
+export const preloadMavlinkRadioPanel = createPreloader(loadMavlinkRadioPanel);
 export const preloadMavlinkActuatorPanel = createPreloader(loadMavlinkActuatorPanel);
 export const preloadMavlinkLogBrowserPanel = createPreloader(loadMavlinkLogBrowserPanel);
 export const preloadMavlinkFlightPanel = createPreloader(loadMavlinkFlightPanel);

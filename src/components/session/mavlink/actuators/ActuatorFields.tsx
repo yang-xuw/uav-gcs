@@ -1,23 +1,14 @@
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
-import { formatMavlinkParamValue } from '../../../../store/session/parameterSlice';
 import { ACTUATOR_FIELD_BY_ID, MOTOR_FIELDS, SERVO_FIELDS, actuatorCode, fieldId,
   type ActuatorConfiguration, type ActuatorSelection, type ActuatorValues, type ActuatorCapabilities, type EditableVec3 } from '../../../../models/actuators';
-import type { ParameterScalar, ParameterValue } from '../../../../models/parameters';
+import type { ParameterScalar } from '../../../../models/parameters';
 import { activeSelections, assignActuatorPort, numeric, setTiltChain, tiltChainEntries, vector } from '../../../../services/actuators/configuration';
 import { normalized } from '../../../../services/actuators/kinematics';
 import { actuatorProtocol } from '../../../../services/actuators/capabilities';
 
+import NumericInput from '../parameters/ConfigurationNumberInput';
+
 export interface FieldProps { values: ActuatorValues; onChange: (values: ActuatorValues) => void; disabled: boolean }
-const inputValue = (text: string): number | string => text.trim() && Number.isFinite(Number(text)) ? Number(text) : text;
-export function NumericInput({ label, value, unit, onChange, disabled, title }: {
-  label: string; value: ParameterValue | undefined; unit?: string; onChange: (value: number | string) => void; disabled?: boolean; title?: string;
-}) {
-  const [local, setLocal] = useState<{ value: number | string; text: string } | null>(null);
-  const text = local && local.value === value ? local.text : typeof value === 'number' ? formatMavlinkParamValue(value) : typeof value === 'string' ? value : '';
-  return <label className="actuator-input" title={title}><input aria-label={label} inputMode="decimal" disabled={disabled} value={text} onBlur={() => setLocal(null)}
-    onChange={event => { const value = inputValue(event.target.value); setLocal({ value, text: event.target.value }); onChange(value); }} /><span>{unit}</span></label>;
-}
 export function ScalarField({ id, label, ...props }: FieldProps & { id: number; label?: string }) {
   const field = ACTUATOR_FIELD_BY_ID.get(id)!;
   return <div className="actuator-field"><label className="actuator-field-label">{label ?? field.label}</label>
