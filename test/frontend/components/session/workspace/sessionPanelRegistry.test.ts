@@ -40,6 +40,7 @@ describe('session panel registry', () => {
       'decoded',
       'io',
       'logs',
+      'mavlink-actuator',
       'mavlink-params',
       'mavlink-sdlogs',
       'mavlink-shell',
@@ -113,6 +114,16 @@ describe('session panel registry', () => {
       config: sessionConfig(),
       capabilities: noCapabilities,
     })).toBe(false);
+  });
+
+  it('keeps Parameters and Actuator as separate tools', () => {
+    const parameters = getSessionPanelDescriptor('mavlink-params');
+    const actuator = getSessionPanelDescriptor('mavlink-actuator');
+    expect(parameters.label).toBe('Parameters');
+    expect(actuator.label).toBe('Actuator');
+    expect(parameters.Component).not.toBe(actuator.Component);
+    expect(actuator.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' } }), capabilities: fullCapabilities })).toBe(true);
+    expect(actuator.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' }, transport: { kind: 'file', path: 'flight.ulg', readOnly: true } }), capabilities: fullCapabilities })).toBe(false);
   });
 
   it('offers Shell only for live MAVLink connections', () => {

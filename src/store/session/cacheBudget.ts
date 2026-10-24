@@ -17,6 +17,7 @@ const telemetryMaps = [
   'remoteLogDownloadsBySession', 'remoteLogDeletesBySession',
   'mavlinkShellOutputBySession',
   'parameterActivityBySession',
+  'parameterBatchesBySession', 'configurationBySession',
 ] as const;
 
 function usage(state: SessionState, id: string): CacheUsage {

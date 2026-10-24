@@ -7,7 +7,7 @@ import PlotChartPanel from '../../../../src/components/session/PlotChartPanel';
 import { defaultConfig } from '../../../../src/components/session/plot/flightOverviewPreset';
 import { defaultSpatialConfig, inferAttitude, inferPosition } from '../../../../src/components/session/plot3d/config';
 import { createMeterGrid, disposeSceneObject } from '../../../../src/components/session/plot3d/sceneObjects';
-import { SceneSurface } from '../../../../src/components/session/plot3d/SceneSurface';
+import { SceneSurface } from '../../../../src/components/session/scene/SceneSurface';
 import { ChannelSampleBuffer, type ChannelSampleMap } from '../../../../src/data/ChannelSampleBuffer';
 import type { PlotChartConfig, PlotMessageOption } from '../../../../src/models/plot';
 import type { SpatialCameraState } from '../../../../src/models/spatialPlot';

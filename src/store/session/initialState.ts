@@ -11,6 +11,8 @@ export const sessionScopedDefaults = {
   mavlinkAutopilotVersionsBySession: {},
   mavlinkParamsBySession: {},
   parameterActivityBySession: {},
+  parameterBatchesBySession: {},
+  configurationBySession: {},
   mavlinkShellOutputBySession: {},
   mavlinkProtocolStatsBySession: {},
   channelDescriptorsBySession: {},

@@ -100,9 +100,11 @@ export function parseParameterDraft(param: MavlinkParameterValue, metadata: Para
       if (name === 'Minimum' ? a < b : a > b) throw new Error(`${name} for element ${index} is ${String(bound)}.`);
     }
   }
-  if (metadata.normLimits && array && values.every(value => typeof value === 'number')) {
+  if (metadata.normLimits && values.every(value => typeof value === 'number')) {
     const norm = Math.hypot(...values as number[]);
-    if (norm < metadata.normLimits[0] || norm > metadata.normLimits[1]) throw new Error(`Vector norm must be ${metadata.normLimits[0]}–${metadata.normLimits[1]}.`);
+    const [minimum, maximum] = metadata.normLimits;
+    if (minimum !== null && norm < minimum) throw new Error(`Vector norm must be at least ${minimum}.`);
+    if (maximum !== null && norm > maximum) throw new Error(`Vector norm must be at most ${maximum}.`);
   }
   return array ? values : values[0];
 }

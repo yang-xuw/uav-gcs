@@ -9,7 +9,7 @@ export interface ParameterMetadata {
   defaultValue?: ParameterValue;
   min?: ParameterValue;
   max?: ParameterValue;
-  normLimits?: [number, number];
+  normLimits?: [number | null, number | null];
   rebootRequired?: boolean;
   readOnly?: boolean;
   values?: Array<{ value: number; label: string }>;
@@ -22,4 +22,18 @@ export interface ParameterActivity {
   received: number; total: number;
   message?: string | null; requestId?: string | null; parameterId?: number | null;
   timestampMs: number;
+  transfer?: { phase: 'metadata' | 'values'; receivedBytes: number; totalBytes: number };
 }
+
+export interface ParameterBatchItem {
+  parameterId: number; name: string; value: ParameterValue;
+  state: 'pending' | 'writing' | 'saved' | 'verified' | 'storage-error' | 'unconfirmed' | 'error' | 'conflict';
+  message?: string | null;
+}
+export interface ParameterBatchProgress {
+  sessionId: string; peerId?: string; peerAddr?: string; systemId: number; componentId: number;
+  batchId: string; state: 'checking' | 'writing' | 'verifying' | 'complete' | 'failed' | 'cancelled';
+  items: ParameterBatchItem[]; message?: string | null; timestampMs: number;
+}
+export const parameterBatchActive = (batch: ParameterBatchProgress | undefined) => Boolean(batch && ['checking', 'writing', 'verifying'].includes(batch.state));
+export const parameterSourceKey = (source: { peerId?: string; systemId: number; componentId: number }) => `${source.peerId ?? 'local'}:${source.systemId}/${source.componentId}`;

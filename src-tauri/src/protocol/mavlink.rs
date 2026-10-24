@@ -1,4 +1,8 @@
 use crate::protocol::events::ProtocolEvent;
+
+pub(crate) fn configure_parameter_cache(root: std::path::PathBuf) {
+    hammer::configure_cache(root);
+}
 mod catalog;
 mod download;
 mod hammer;
@@ -150,6 +154,12 @@ impl ProtocolAdapter for MavlinkAdapter {
             + self.catalog.entries.capacity() * 128
             + self.download.missing.capacity() * 32
             + self.parameters.hammer.retained_bytes()
+            + self
+                .parameters
+                .batch
+                .as_ref()
+                .map(|batch| batch.retained_bytes())
+                .unwrap_or(0)
     }
     fn on_rx(&mut self, bytes: &[u8], _timestamp_ms: u64) -> ProtocolOutput {
         let mut output = ProtocolOutput::new();
@@ -323,6 +333,8 @@ impl ProtocolAdapter for MavlinkAdapter {
             "mavlink.params.refresh" => self.start_parameter_refresh(request.payload.as_ref()),
             "mavlink.params.cancel" => self.cancel_parameter_refresh(),
             "mavlink.params.set" => self.handle_param_set(request.payload.as_ref()),
+            "mavlink.params.batch" => self.start_parameter_batch(request.payload.as_ref()),
+            "mavlink.params.batch.cancel" => self.cancel_parameter_batch(request.payload.as_ref()),
             "mavlink.shell.open" | "mavlink.shell.write" | "mavlink.shell.close" => {
                 self.handle_shell_command(request)
             }

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 const SESSION_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -462,6 +462,12 @@ pub fn run() {
         .manage(archive::ArchiveWrites::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            match app.path().app_cache_dir() {
+                Ok(root) => {
+                    protocol::mavlink::configure_parameter_cache(root.join("hammer-parameters"))
+                }
+                Err(error) => log::warn!("Parameter metadata disk cache is unavailable: {error}"),
+            }
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()

@@ -4,7 +4,7 @@ import { appendAppLog } from '../../../store/useAppLogStore';
 interface Client { changed: (error: string | null) => void; }
 let shared: SceneSurface | null = null;
 
-/** One WebGL context for all 3D charts, with a separate scene/camera per chart. */
+/** One WebGL context for independent application scenes and cameras. */
 export class SceneSurface {
   private renderer: WebGLRenderer;
   private clients = new Set<Client>();

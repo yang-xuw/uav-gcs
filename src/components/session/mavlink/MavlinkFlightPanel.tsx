@@ -16,7 +16,7 @@ interface Props {
 }
 
 export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
-  const showShell = useSessionStore(state => state.sessionsById[sessionId]?.transport.kind !== 'file');
+  const showLiveTools = useSessionStore(state => state.sessionsById[sessionId]?.transport.kind !== 'file');
   const { flight, position, isLive } = useMavlinkFlightPanel(sessionId);
   const [selectedDetail, setSelectedDetail] = useState<FlightDetailId | null>(null);
   const detailAnchorRef = useRef<HTMLElement | null>(null);
@@ -63,7 +63,7 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
               <span className={`h-1.5 w-1.5 rounded-full ${isLive ? 'bg-emerald-400' : 'bg-slate-600'}`} />
               {isLive ? 'Live telemetry' : 'Offline'}
             </span>
-            <OverviewToolActions onOpenPanel={onOpenPanel} showShell={showShell} />
+            <OverviewToolActions onOpenPanel={onOpenPanel} showLiveTools={showLiveTools} />
           </div>
           <FlightStatusBar
             flight={flight}

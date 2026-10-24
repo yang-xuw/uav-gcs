@@ -1,0 +1,192 @@
+import { mockIPC } from '@tauri-apps/api/mocks';
+import { emit } from '@tauri-apps/api/event';
+import { createRoot } from 'react-dom/client';
+import { useEffect, useState } from 'react';
+import '../../../../src/index.css';
+import WorkspaceSidebar from '../../../../src/components/WorkspaceSidebar';
+import SessionToolbar from '../../../../src/components/session/SessionToolbar';
+import SessionPanelHost from '../../../../src/components/session/workspace/SessionPanelHost';
+import SessionTabBar from '../../../../src/components/session/workspace/SessionTabBar';
+import { getSessionPanelDescriptor } from '../../../../src/components/session/workspace/sessionPanelRegistry';
+import type { ProtocolCommandRequest } from '../../../../src/models/session';
+import type { ParameterBatchProgress, ParameterValue } from '../../../../src/models/parameters';
+import type { SessionEvent } from '../../../../src/models/sessionEvents';
+import { MOTOR_FIELDS, SERVO_FIELDS } from '../../../../src/models/actuators';
+import { useSessionEvents } from '../../../../src/services/useSessionEvents';
+import { applyTheme } from '../../../../src/services/theme';
+import { useSessionStore } from '../../../../src/store/useSessionStore';
+import { actuatorParameters } from '../../fixtures/actuators';
+
+type BatchRequest = { batchId: string; systemId: number; componentId: number; baseline: Array<{ parameterId: number; value: ParameterValue }>; writes: Array<{ parameterId: number; value: ParameterValue }> };
+const data = actuatorParameters(), base = { sessionId: 'actuators', generation: 0 };
+let readCount = 0, lastBatch: BatchRequest | null = null;
+const deliver = (event: SessionEvent) => emit('session-event', event);
+async function progress(patch: Partial<ParameterBatchProgress>) {
+  const current = useSessionStore.getState().parameterBatchesBySession.actuators['local:2/1'];
+  await deliver({ ...base, name: 'session-mavlink-param-batch', payload: [{ ...current, ...patch, timestampMs: Date.now() }] });
+}
+async function completeSave() {
+  if (!lastBatch) throw new Error('No batch request');
+  await progress({ state: 'writing' });
+  for (const write of lastBatch.writes) {
+    const index = data.findIndex(param => param.parameterId === write.parameterId);
+    data[index] = { ...data[index], value: write.value, timestampMs: Date.now() };
+  }
+  await deliver({ ...base, name: 'session-mavlink-params', payload: data });
+  const current = useSessionStore.getState().parameterBatchesBySession.actuators['local:2/1'];
+  await progress({ state: 'complete', items: current.items.map(item => ({ ...item, state: 'verified' })) });
+}
+mockIPC(async (command, args) => {
+  if (command === 'list_parsers') return [];
+  if (command === 'acknowledge_session_events') return;
+  if (command !== 'send_session_protocol_command') throw new Error(`Unexpected preview command ${command}`);
+  const { request } = args as { request: ProtocolCommandRequest };
+  if (request.commandId === 'mavlink.params.refresh') {
+    readCount++;
+    await deliver({ ...base, name: 'session-mavlink-param-activity', payload: [{ sessionId: 'actuators', systemId: 2, componentId: 1, protocol: 'hammer', state: 'loading', received: 0, total: data.length, timestampMs: Date.now() }] });
+    await deliver({ ...base, name: 'session-mavlink-params', payload: data.map(param => ({ ...param, timestampMs: Date.now() })) });
+    await deliver({ ...base, name: 'session-mavlink-param-activity', payload: [{ sessionId: 'actuators', systemId: 2, componentId: 1, protocol: 'hammer', state: 'ready', received: data.length, total: data.length, timestampMs: Date.now() }] });
+  } else if (request.commandId === 'mavlink.params.batch') {
+    lastBatch = request.payload as unknown as BatchRequest;
+    await progress({ state: 'writing' });
+  } else if (request.commandId === 'mavlink.params.batch.cancel') await progress({ state: 'cancelled', message: 'Save stopped' });
+  else throw new Error(`Unexpected command ${request.commandId}`);
+}, { shouldMockEvents: true });
+applyTheme('dark');
+const store = useSessionStore.getState();
+store.addSession({ id: 'actuators', name: 'Flying Hammer', parser: { id: 'mavlink' }, transport: { kind: 'tcp-client', host: '127.0.0.1', port: 5760 } });
+store.setActiveSession('actuators');
+store.openSessionDynamicPanel('actuators', 'mavlink-params');
+store.openSessionDynamicPanel('actuators', 'mavlink-actuator');
+function heartbeat() {
+  useSessionStore.getState().applyDecodedMessages([{ sessionId: 'actuators', messageName: 'HEARTBEAT', messageKey: 'HEARTBEAT/2/1', timestampMs: Date.now(),
+    fields: [{ kind: 'string', key: 'autopilot', value: 'MAV_AUTOPILOT_GENERIC' }, { kind: 'number', key: 'base_mode', value: 0 }],
+    meta: { systemId: 2, componentId: 1, messageId: 0, packetSequence: 1 } }]);
+}
+heartbeat();
+const heartbeatTimer = setInterval(heartbeat, 700);
+let showConfiguration: (show: boolean) => void;
+export function Preview() {
+  useSessionEvents();
+  const [visible, setVisible] = useState(true);
+  useEffect(() => { showConfiguration = setVisible; }, []);
+  const activePanel = useSessionStore(state => state.activePanelBySession.actuators!);
+  const dynamicPanels = useSessionStore(state => state.dynamicPanelsBySession.actuators);
+  return <div className="fixed inset-0 flex flex-col bg-slate-950 text-slate-100">
+    <header className="flex h-9 shrink-0 items-center gap-4 border-b border-slate-800 bg-slate-900 px-5 text-xs"><span className="font-semibold text-emerald-400">UAV GCS</span><span className="text-2xs text-slate-500">Configuration preview</span></header>
+    <div className="flex min-h-0 flex-1">
+      <WorkspaceSidebar section="live" onSelectSection={() => {}} onCreate={() => {}} onEdit={() => {}} activeTool="overview" firmwareFlashing={false} cdcFirmwareRunning={false}
+        onSelectTool={() => {}} sidebarCollapsed={false} sidebarWidth={256} onSidebarWidthChange={() => {}} onToggleSidebar={() => {}} onOpenSettings={() => {}} />
+      <div id="configuration-preview" className="flex min-h-0 min-w-0 flex-1 flex-col"><SessionToolbar sessionId="actuators" />
+        <SessionTabBar label="Device views" activePanel={activePanel} basePanels={(['protocol', 'decoded', 'plot'] as const).map(getSessionPanelDescriptor)} dynamicPanels={dynamicPanels}
+          onSelectPanel={panel => store.setSessionActivePanel('actuators', panel)} onCloseDynamicPanel={panel => store.closeSessionDynamicPanel('actuators', panel)} />
+        {visible && <SessionPanelHost sessionId="actuators" activePanel={activePanel} onOpenDynamicPanel={panel => store.openSessionDynamicPanel('actuators', panel)} />}
+      </div>
+    </div>
+  </div>;
+}
+createRoot(document.getElementById('root')!).render(<Preview />);
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+async function settle() { await frame(); await frame(); await frame(); }
+async function until(check: () => boolean) { for (let i = 0; i < 400; i++) { if (check()) return; await frame(); } throw new Error('Configuration UI did not become ready'); }
+const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === text)!;
+const control = <T extends HTMLElement>(label: string) => document.querySelector<T>(`[aria-label="${label}"]`)!;
+function change(element: HTMLInputElement | HTMLSelectElement, value: string) {
+  const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLSelectElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, value);
+  element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true }));
+}
+async function page(name: 'Actuator' | 'Parameters') { button(name).click(); await settle(); }
+async function select(value: string) { change(control<HTMLSelectElement>('Selected actuator'), value); await settle(); }
+async function run() {
+  const result: Record<string, unknown> = {};
+  const assert = (condition: boolean, message: string) => { if (!condition) throw new Error(message); };
+  try {
+    await settle(); useSessionStore.getState().setSessionStatusLocally('actuators', 'connected');
+    await until(() => Boolean(control('Selected actuator')) && !control<HTMLButtonElement>('Read actuator configuration').disabled);
+    await until(() => Boolean(document.querySelector('.actuator-label'))); await settle();
+    assert(readCount === 1, 'Configuration did not load exactly once');
+    const canvas = control<HTMLCanvasElement>('Three-dimensional actuator layout');
+    const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+    let visible = 0; for (let index = 0; index < pixels.length; index += 4) if (pixels[index + 1] > 80 && pixels[index + 3] > 200) visible++;
+    assert(visible > 100, 'The actuator scene is blank'); result.webglPixels = visible;
+    assert(!control('Layout view'), 'Obsolete camera presets are still visible');
+    assert([...document.querySelectorAll('.actuator-axis-label')].map(label => label.textContent).join('') === 'XYZ', 'Body axes are not labelled');
+    assert(document.querySelectorAll('[data-spin="cw"]').length === 2 && document.querySelectorAll('[data-spin="ccw"]').length === 2, 'Motor rotation arrows are missing');
+    await select('motor:3');
+    const bounds = canvas.getBoundingClientRect();
+    const capture = canvas.setPointerCapture, release = canvas.releasePointerCapture;
+    // Synthetic pointer events have no browser pointer-capture state.
+    canvas.setPointerCapture = () => {}; canvas.releasePointerCapture = () => {};
+    const pointer = (type: string, x: number, y: number) => canvas.dispatchEvent(new PointerEvent(type, {
+      clientX: bounds.left + x, clientY: bounds.top + y, pointerId: 1, pointerType: 'mouse', button: 0, isPrimary: true, bubbles: true,
+    }));
+    for (const [x, y] of [[12, 12], [12, bounds.height - 12], [bounds.width - 12, bounds.height - 12]]) {
+      pointer('pointerdown', x, y); pointer('pointerup', x, y); await settle();
+      assert(control<HTMLSelectElement>('Selected actuator').value === 'motor:3', 'Blank canvas selected an actuator');
+    }
+    const rotor = control<HTMLButtonElement>('Select motor 1'), initial = rotor.style.transform;
+    pointer('pointerdown', bounds.width / 2, bounds.height / 2);
+    pointer('pointermove', bounds.width / 2 + 80, bounds.height / 2);
+    pointer('pointerup', bounds.width / 2 + 80, bounds.height / 2); await settle();
+    assert(rotor.style.transform !== initial, 'Dragging did not rotate the layout');
+    assert(control<HTMLSelectElement>('Selected actuator').value === 'motor:3', 'Dragging selected an actuator');
+    canvas.setPointerCapture = capture; canvas.releasePointerCapture = release;
+    control<HTMLButtonElement>('Fit actuator layout').click(); await settle(); result.pointerInteraction = true;
+    control<HTMLButtonElement>('Output settings').click(); await settle();
+    change(document.querySelector<HTMLSelectElement>('#actuator-board')!, 'h743-v1c');
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await settle();
+    await select('servo:1');
+    change(control<HTMLInputElement>('Preview servo angle'), '30');
+    await until(() => Boolean(document.body.textContent?.includes('1667 μs')));
+    assert(useSessionStore.getState().configurationBySession.actuators.targets['local:2/1'].preview[1] === 30, 'Preview angle did not persist');
+    result.kinematicPreview = true;
+    button('Outputs').click(); await settle();
+    assert(document.querySelectorAll('[aria-label="Output connections"] button').length === 12, 'Output map is incomplete');
+    button('Layout').click(); await settle(); await select('motor:0');
+    change(control<HTMLInputElement>('Position X'), '0.2'); await settle();
+    control<HTMLButtonElement>('Move tilt stage 2 up').click(); await settle();
+    const values = useSessionStore.getState().configurationBySession.actuators.targets['local:2/1'].edits;
+    assert((values[MOTOR_FIELDS.tilt_servos.id] as number[])[0] === 2, 'Chain ordering was lost');
+    assert((values[MOTOR_FIELDS.tilt_axes.id] as number[]).slice(0, 3).join(',') === '0,1,0', 'Joint axis did not move with its servo');
+    assert((values[MOTOR_FIELDS.tilt_origins.id] as number[]).slice(0, 3).join(',') === '0.15,0,0.04', 'Joint origin did not move with its servo');
+    control<HTMLButtonElement>('Move tilt stage 2 up').click(); await settle();
+    change(control<HTMLInputElement>('Tilt stage 1 origin Y'), '-0.125'); await settle();
+    await page('Parameters'); await until(() => Boolean(control('Search parameters')));
+    assert(readCount === 2, 'The independent Parameters page did not read current values');
+    await page('Actuator'); await until(() => Boolean(control('Selected actuator')) && !control<HTMLButtonElement>('Read actuator configuration').disabled);
+    assert(control<HTMLInputElement>('Position X').value === '0.2', 'Draft did not survive page navigation');
+    await select('servo:1');
+    assert(!control('Rotation axis X'), 'The deleted servo geometry editor is still present');
+    change(control<HTMLInputElement>('Trim'), '6'); await settle();
+    assert(!button('Save changes').disabled, 'Valid configuration could not be saved');
+    button('Save changes').click(); await until(() => Boolean(lastBatch));
+    assert(lastBatch!.baseline.length === data.length && lastBatch!.writes.length === 3, 'Save did not submit the complete baseline and three edits');
+    const origins = lastBatch!.writes.find(write => write.parameterId === 0x0860)?.value;
+    assert(Array.isArray(origins) && origins.length === 48 && origins[1] === -.125 && origins[3] === .15, 'Full joint-origin array was not saved at the new stable ID');
+    assert(lastBatch!.writes.some(write => write.parameterId === SERVO_FIELDS.trim_deg.id + 1), 'Servo parameter ID was not stable');
+    const readsBeforeSaving = readCount;
+    await page('Parameters');
+    assert(button('Refresh').disabled, 'A parallel read could interrupt saving');
+    assert(readCount === readsBeforeSaving, 'Entering Parameters interrupted a save with another read');
+    await completeSave(); await settle(); await page('Actuator');
+    await until(() => Boolean(document.body.textContent?.includes('Saved and verified')));
+    assert(Object.keys(useSessionStore.getState().configurationBySession.actuators.targets['local:2/1'].edits).length === 0, 'Verified edits were not cleared');
+    assert(document.body.textContent?.includes('Output settings require restart') === true, 'Output restart reminder missing'); result.batchSave = true;
+    showConfiguration(false); await settle(); showConfiguration(true);
+    await until(() => Boolean(control('Selected actuator')) && !control<HTMLButtonElement>('Read actuator configuration').disabled);
+    assert(control<HTMLSelectElement>('Selected actuator').value === 'servo:1', 'Actuator selection was not restored'); result.navigation = true;
+    const preview = document.getElementById('configuration-preview')!;
+    preview.style.maxWidth = '600px'; await settle();
+    assert(getComputedStyle(document.querySelector('.actuator-content')!).display === 'flex', 'Narrow layout did not stack');
+    assert(preview.scrollWidth <= Math.ceil(preview.getBoundingClientRect().width), 'Narrow layout overflows horizontally');
+    preview.style.maxWidth = ''; applyTheme('light'); await settle();
+    assert(document.documentElement.dataset.theme === 'light', 'Light theme failed'); applyTheme('dark'); await settle(); result.responsiveAndTheme = true;
+    await select('motor:0'); control<HTMLButtonElement>('Reset all tilt previews').click(); await settle();
+    result.passed = true;
+  } catch (error) { result.passed = false; result.error = String(error); }
+  await settle(); clearInterval(heartbeatTimer);
+  const native = window as unknown as { webkit?: { messageHandlers?: { result?: { postMessage: (message: string) => void } } } };
+  native.webkit?.messageHandlers?.result?.postMessage(JSON.stringify(result));
+}
+Object.assign(window, { previewReady: true, runBenchmark: run });

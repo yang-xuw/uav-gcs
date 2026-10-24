@@ -187,6 +187,7 @@ export function useSessionEvents() {
         case 'session-logs': logBatcher.push(Array.isArray(event.payload) ? event.payload : [event.payload], () => acknowledge(event)); break;
         case 'session-mavlink-params': mavlinkParamBatcher.push(event.payload, () => acknowledge(event)); break;
         case 'session-mavlink-param-activity': mavlinkParamBatcher.flush(); store.applyParameterActivity(event.payload); acknowledge(event); break;
+        case 'session-mavlink-param-batch': mavlinkParamBatcher.flush(); store.applyParameterBatches(event.payload); acknowledge(event); break;
         case 'session-mavlink-shell-output': store.applyMavlinkShellOutput(event.payload); acknowledge(event); break;
         case 'session-mavlink-autopilot-versions': store.applyMavlinkAutopilotVersions(event.payload); acknowledge(event); break;
         case 'session-peers': store.applySessionPeers(event.payload.sessionId, event.payload.peers); acknowledge(event); break;

@@ -2,8 +2,9 @@ import type { StateCreator } from 'zustand';
 import { normalizeBufferLimits } from '../../models/bufferLimits';
 import { appendAppLog } from '../useAppLogStore';
 import { withoutKey } from './buffers';
-import { removeSessionData, sessionStatusPatch } from './lifecycleState';
+import { interruptParameterActivity, removeSessionData, sessionStatusPatch } from './lifecycleState';
 import type { SessionState } from './types';
+import { interruptParameterBatch } from './configurationSlice';
 
 type Actions = Pick<SessionState,
   'setParserDescriptors'
@@ -124,7 +125,30 @@ export const createRuntimeSlice: StateCreator<SessionState, [], [], Actions> = (
       const selectedPeerId = s.selectedPeerBySession[sessionId] ?? null;
       const keepSelection =
         !selectedPeerId || peers.some((peer) => peer.peerId === selectedPeerId);
+      const connected = new Set(peers.filter(peer => peer.connected).map(peer => peer.peerId));
+      const disconnected = new Set([...(s.peersBySession[sessionId] ?? []), ...peers].filter(peer => !connected.has(peer.peerId)).map(peer => peer.peerId));
+      const patch: Partial<SessionState> = {};
+      const batches = s.parameterBatchesBySession[sessionId] ?? {};
+      const nextBatches = Object.fromEntries(Object.entries(batches).map(([key, batch]) => [key,
+        batch.peerId && !connected.has(batch.peerId) ? interruptParameterBatch(batch) : batch,
+      ]));
+      if (Object.keys(batches).some(key => batches[key] !== nextBatches[key])) patch.parameterBatchesBySession = { ...s.parameterBatchesBySession, [sessionId]: nextBatches };
+      const activity = s.parameterActivityBySession[sessionId] ?? {};
+      const interrupted = Object.fromEntries(Object.entries(activity).map(([key, value]) => {
+        if (!value.peerId || connected.has(value.peerId)) return [key, value];
+        disconnected.add(value.peerId);
+        return [key, interruptParameterActivity(value)];
+      }));
+      if (Object.keys(activity).some(key => activity[key] !== interrupted[key])) {
+        patch.parameterActivityBySession = { ...s.parameterActivityBySession, [sessionId]: interrupted };
+      }
+      const writes = s.pendingMavlinkParamWritesBySession[sessionId] ?? {};
+      const remainingWrites = Object.fromEntries(Object.entries(writes).filter(([key]) => ![...disconnected].some(peer => key.startsWith(`${peer}:`))));
+      if (Object.keys(writes).length !== Object.keys(remainingWrites).length) {
+        patch.pendingMavlinkParamWritesBySession = { ...s.pendingMavlinkParamWritesBySession, [sessionId]: remainingWrites };
+      }
       return {
+        ...patch,
         peersBySession: { ...s.peersBySession, [sessionId]: peers },
         selectedPeerBySession: keepSelection
           ? s.selectedPeerBySession

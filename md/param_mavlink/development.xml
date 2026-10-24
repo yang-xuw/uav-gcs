@@ -6,6 +6,10 @@
       <entry value="0" name="HAMMER_PARAM_OPERATION_LIST"><description>Read one parameter by zero-based registry index.</description></entry>
       <entry value="1" name="HAMMER_PARAM_OPERATION_READ"><description>Read one parameter by stable ID.</description></entry>
       <entry value="2" name="HAMMER_PARAM_OPERATION_SET"><description>Set a complete typed value and save it before replying.</description></entry>
+      <entry value="3" name="HAMMER_PARAM_OPERATION_INFO"><description>Read metadata format, sizes and SHA-256. Other request fields are zero.</description></entry>
+      <entry value="4" name="HAMMER_PARAM_OPERATION_METADATA"><description>Read a block of gzip-compressed metadata JSON at offset.</description></entry>
+      <entry value="5" name="HAMMER_PARAM_OPERATION_SNAPSHOT"><description>Capture all current values and return their first block. request_id identifies this snapshot; an identical retry reuses it.</description></entry>
+      <entry value="6" name="HAMMER_PARAM_OPERATION_VALUES"><description>Read a value snapshot block at offset, using the request_id and peer that created the snapshot.</description></entry>
     </enum>
     <enum name="HAMMER_PARAM_FIELD">
       <entry value="0" name="HAMMER_PARAM_FIELD_VALUE"><description>Current working value; SET accepts only this field.</description></entry>
@@ -18,7 +22,7 @@
       <entry value="7" name="HAMMER_PARAM_FIELD_NORM_LIMITS"><description>Two little-endian float32 values: lower and upper Euclidean norm bounds, if defined.</description></entry>
     </enum>
     <enum name="HAMMER_PARAM_TYPE">
-      <entry value="0" name="HAMMER_PARAM_TYPE_UNSPECIFIED"><description>LIST/READ requests and unresolved responses do not specify a value type.</description></entry>
+      <entry value="0" name="HAMMER_PARAM_TYPE_UNSPECIFIED"><description>Read requests, bulk replies and unresolved responses do not specify a parameter value type.</description></entry>
       <entry value="1" name="HAMMER_PARAM_TYPE_BOOL"><description>One byte per element, zero or one.</description></entry>
       <entry value="2" name="HAMMER_PARAM_TYPE_INT32"><description>Little-endian signed 32-bit integers.</description></entry>
       <entry value="3" name="HAMMER_PARAM_TYPE_UINT32"><description>Little-endian unsigned 32-bit integers.</description></entry>
@@ -40,14 +44,15 @@
       <entry value="8" name="HAMMER_PARAM_RESULT_BUSY"><description>Request queue full; retry the same request.</description></entry>
       <entry value="9" name="HAMMER_PARAM_RESULT_UNSUPPORTED"><description>Unknown operation.</description></entry>
       <entry value="10" name="HAMMER_PARAM_RESULT_NO_FIELD"><description>This parameter has no requested bounds.</description></entry>
+      <entry value="11" name="HAMMER_PARAM_RESULT_STALE_SNAPSHOT"><description>No snapshot matches this peer and request_id. Start SNAPSHOT again with a new request_id.</description></entry>
     </enum>
   </enums>
   <messages>
     <!-- Product-private IDs; these are not globally allocated MAVLink IDs. -->
     <message id="200000" name="HAMMER_PARAM_REQUEST">
-      <description>Flying Hammer parameter service. One outstanding request per link. Retry lost replies with identical content and request_id. LIST/READ select one field; offset is allowed only for text fields. SET is a complete value of at most 224 bytes and requires exact nonzero target addresses.</description>
-      <field type="uint32_t" name="request_id">Host transaction ID, echoed by the response.</field>
-      <field type="uint32_t" name="offset">Byte offset for NAME, UNIT or DESCRIPTION; zero for other fields.</field>
+      <description>Flying Hammer parameter service. One outstanding request per link. Retry lost replies with identical content and request_id. LIST/READ select one field; offset is allowed only for text fields. Bulk operations use parameter=field=type=length=0. METADATA/VALUES select byte offsets. All VALUES requests share their SNAPSHOT request_id. SET is a complete value of at most 224 bytes and requires exact nonzero target addresses.</description>
+      <field type="uint32_t" name="request_id">Host transaction ID, echoed by the response. Also identifies a SNAPSHOT and its VALUES requests.</field>
+      <field type="uint32_t" name="offset">Byte offset for text, METADATA or VALUES; zero for other operations.</field>
       <field type="uint16_t" name="parameter">Zero-based registry index for LIST, stable parameter ID for READ and SET.</field>
       <field type="uint8_t" name="target_system">Destination system; zero broadcasts LIST/READ.</field>
       <field type="uint8_t" name="target_component">Destination component; zero broadcasts LIST/READ.</field>
@@ -58,7 +63,7 @@
       <field type="uint8_t[224]" name="data">Complete little-endian SET value; unused bytes are zero.</field>
     </message>
     <message id="200001" name="HAMMER_PARAM_RESPONSE">
-      <description>Response on the requesting link, addressed to the requesting peer. Metadata describes the parameter, not the selected field. SET returns the submitted value on OK or STORAGE_ERROR. Text fields may be paged using offset and total_size. Other fields are returned whole.</description>
+      <description>Response on the requesting link, addressed to the requesting peer. For LIST/READ/SET, metadata describes the parameter, not the selected field. SET returns the submitted value on OK or STORAGE_ERROR. Text and bulk data may be paged using offset and total_size. Bulk replies leave parameter/type/element_count/value_size zero.</description>
       <field type="uint32_t" name="request_id">Echoed transaction ID.</field>
       <field type="uint32_t" name="offset">Echoed byte offset.</field>
       <field type="uint32_t" name="total_size">Complete size of the requested field in bytes.</field>

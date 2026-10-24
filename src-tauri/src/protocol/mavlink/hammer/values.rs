@@ -61,6 +61,18 @@ pub(super) fn encode(kind: u8, count: u16, size: u16, value: &Value) -> Result<V
     if size == 0 || size > 224 {
         return Err("Whole values must fit in 224 bytes".into());
     }
+    encode_metadata(kind, count, size, value)
+}
+
+pub(super) fn encode_metadata(
+    kind: u8,
+    count: u16,
+    size: u16,
+    value: &Value,
+) -> Result<Vec<u8>, String> {
+    if size == 0 || size > 256 {
+        return Err("Parameter values must fit in 256 bytes".into());
+    }
     if width(kind).map(|width| count as usize * width) != Some(size as usize) {
         return Err("Invalid parameter shape".into());
     }

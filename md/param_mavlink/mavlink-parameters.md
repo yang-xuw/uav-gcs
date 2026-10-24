@@ -4,6 +4,9 @@
 CDC 接口或已启用的 MAVLink 串口。参数设置成功后立即保存 FRAM，再返回成功应答。
 参数库的普通 `set()` 仍只修改 RAM；启动时读取配置的模块需要重启才能应用新值。
 
+执行器可视化配置的参数表、端口限制和界面校验规则见
+[执行器配置说明](../actuator-configuration.md)。
+
 协议定义在
 [`development.xml`](development.xml)。
 上位机应从同一个 XML 生成编解码代码；MAVLink 会重排字段并裁剪尾部零字节，
@@ -24,16 +27,16 @@ CDC 接口或已启用的 MAVLink 串口。参数设置成功后立即保存 FRA
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
 | `request_id` | uint32 | 事务编号，应答原样返回；与 MAVLink 帧序号不同 |
-| `offset` | uint32 | 文本字段的字节偏移；数值和 SET 必须为 0 |
+| `offset` | uint32 | 文本、METADATA 或 VALUES 的字节偏移；其他操作必须为 0 |
 | `parameter` | uint16 | LIST 时是从 0 开始的目录索引；READ/SET 时是稳定参数 ID |
 | `target_system`、`target_component` | uint8 | 目标地址，默认均为 1 |
-| `operation` | uint8 | 0=LIST，1=READ，2=SET |
+| `operation` | uint8 | 0=LIST，1=READ，2=SET，3=INFO，4=METADATA，5=SNAPSHOT，6=VALUES |
 | `field` | uint8 | 要读取的字段；SET 只能为 VALUE |
 | `type` | uint8 | SET 的参数类型；LIST/READ 填 0 |
 | `length` | uint8 | SET 的完整数值长度；LIST/READ 填 0 |
 | `data` | uint8[224] | SET 的完整数值，未用字节填 0；读取时全填 0 |
 
-LIST/READ 可将目标地址填 0 进行广播。SET 必须明确指定非零 system 和 component；
+读取操作可将目标地址填 0 进行广播。SET 必须明确指定非零 system 和 component；
 广播 SET、发给其他设备的请求会被忽略。
 
 应答原样返回 `request_id`、`operation`、`field`、`offset`，通过收到请求的链路发回，
@@ -54,6 +57,107 @@ LIST/READ 可将目标地址填 0 进行广播。SET 必须明确指定非零 sy
 `type`、`element_count`、`value_size` 始终描述参数本身。
 例如读取 DESCRIPTION 时，data 是 UTF-8 说明文字，type 仍可能为 UINT32。
 错误应答中的元数据可能不完整；上位机先判断 `result`，再解释数据。
+INFO、METADATA、SNAPSHOT、VALUES 是批量操作：请求的 `parameter`、`field`、`type`、
+`length` 均为 0，`data` 全填 0。应答的 `parameter`、`type`、`element_count`、
+`value_size` 为 0，`param_count` 仍携带参数数量。
+
+## 快速下载全表
+
+首次连接下载压缩静态元数据和一份完整当前值；以后静态元数据哈希相同时只刷新当前值。
+每条链路仍然只需一个未完成请求，不要求并发请求或逐参数查询。
+
+### 1. INFO：查询格式、长度和内容哈希
+
+发送 `operation=3`、`offset=0`。成功应答的 `length=total_size=48`，data 布局为：
+
+| 字节偏移 | 编码 | 含义 |
+| --- | --- | --- |
+| 0 | uint16，小端 | 元数据格式版本，目前为 1 |
+| 2 | uint8 | 编码，1=gzip 压缩的 UTF-8 JSON |
+| 3 | uint8 | 保留，为 0 |
+| 4 | uint32，小端 | 压缩元数据的字节数 |
+| 8 | uint32，小端 | 解压后的 JSON 字节数 |
+| 12 | uint32，小端 | 完整当前值快照的字节数 |
+| 16 | uint8[32] | **解压后 JSON 原始字节**的 SHA-256 |
+
+上位机按格式版本和 SHA-256 缓存静态元数据。哈希覆盖参数定义、顺序和快照布局；
+名称、说明、默认值、范围或布局改变都会使缓存失效。运行时数值不属于静态元数据，
+每次连接都应刷新当前值。
+
+### 2. METADATA：读取压缩静态元数据
+
+缓存未命中时发送 `operation=4`，从 `offset=0` 开始。每条应答返回至多 224 字节，
+`total_size` 为整个 gzip 数据长度。将下一次 offset 设为 `offset + length`，直到收齐。
+任意缺失块都可按原 offset 重读，重试不会改变数据。offset 等于总长时返回长度 0；
+超过总长返回 INVALID_REQUEST。
+
+收齐后解压，核对 INFO 的 JSON 长度和 SHA-256，再解析 UTF-8 JSON。格式示例：
+
+```json
+{
+  "format_version": 1,
+  "value_size": 16,
+  "parameters": [
+    {
+      "id": 1,
+      "name": "control.gain",
+      "type": 6,
+      "count": 3,
+      "value_size": 12,
+      "offset": 0,
+      "unit": "",
+      "description": "Control gains",
+      "default": [1, 1, 1],
+      "minimum": [0, 0, 0],
+      "maximum": [10, 10, 10],
+      "norm_minimum": null,
+      "norm_maximum": null
+    }
+  ]
+}
+```
+
+示例省略了后续参数。`parameters` 的顺序与参数注册表一致，所有 `offset` 从 0 连续
+排列，没有填充字节。字段含义如下：
+
+- `id` 是稳定参数 ID；`type` 使用下文的 HAMMER_PARAM_TYPE 数值。
+- `count`、`value_size` 与单项协议一致；`offset` 定位该参数在当前值快照中的字节位置。
+- 数值默认值和上下限统一用数组表示，包括标量；BOOL 使用 JSON 布尔值。
+- INT64/UINT64 的默认值和上下限使用**十进制字符串数组**，避免 JavaScript 等语言的
+  JSON 数值精度丢失；例如 UINT64 默认值可为 `["18446744073709551615"]`。
+- STRING 默认值是普通 JSON 字符串；BYTES 默认值是字节数值数组。
+- 未定义的上下限、模长边界使用 `null`，名称、单位和说明是 UTF-8 字符串。
+
+构建产物 `hammer_paramgen/<namespace>/parameters.metadata.json.gz` 与固件提供的 gzip
+数据相同，可供上位机离线预置。不要将带生成器内部字段的 `parameters.json` 当作此格式。
+
+### 3. SNAPSHOT / VALUES：下载一致的当前值
+
+选择一个新的 `request_id`，发送 `operation=5`、`offset=0`。飞控在一个注册表锁下
+复制全部当前值，并直接返回前至多 224 字节；`total_size` 是完整快照长度。
+
+之后发送 `operation=6`，使用**同一个 request_id**，按 offset 读取剩余块。
+应答长度、边界和补传规则与 METADATA 相同。所有块都来自同一次采集，即使下载期间
+参数被其他模块或 shell 修改，也不会混入新的数值。数值编码与下文单项协议一致。
+按元数据中的 `offset` 和 `value_size` 提取每个参数；数组元素连续排列。
+批量快照可包含 225～256 字节的参数，即使其单项整值读写返回 TOO_LARGE。
+
+每条链路保存一份快照，并绑定发送者 system/component 和 request_id：
+
+- 重发同一 SNAPSHOT 请求会返回原快照的首块，不会重新采集，避免丢失首个应答后混用数据。
+- VALUES 可读取任意 offset，包括 offset=0，用于补传。
+- 刷新当前值时，使用**新的 request_id** 发起 SNAPSHOT；这会替换该链路的旧快照。
+- 其他链路的快照互不影响。同链路另一个发送者创建新快照会替换原快照。
+- 不匹配的发送者或 request_id 返回 STALE_SNAPSHOT。此时丢弃未完成的数据，使用新编号
+  重新开始，不把新旧快照拼在一起。
+- 快照保留到被替换或服务关闭；无需定时续期或显式释放。USB 断连本身不清除它。
+
+通常全表刷新只需一次 INFO、首次的元数据块以及每次的快照块。首连的元数据可以预先
+缓存，但当前值必须从本次连接的飞控读取。
+
+目前 Flying Hammer 的 234 个参数生成 5,487 字节压缩元数据和 1,037 字节当前值，
+分别需要 25 块和 5 块。包含 INFO，首次下载共 31 次请求，缓存命中后刷新共 6 次。
+这是当前定义的构建统计，不是协议中的固定长度或 USB 实测耗时。
 
 ## 读取字段和数值编码
 
@@ -88,7 +192,7 @@ LIST/READ 可将目标地址填 0 进行广播。SET 必须明确指定非零 sy
 参数库支持的 225～256 字节数值仍可本地使用，但本服务对其整值读写返回 TOO_LARGE。
 这个限制是固定消息容量，没有增加配置项或分片写入状态。
 
-## 上位机流程
+## 单项读写流程
 
 1. 等待 HEARTBEAT，取得飞控 system/component。
 2. 发送 LIST，parameter=0、field=NAME。取得 param_count、稳定 ID、类型和长度。
@@ -97,10 +201,12 @@ LIST/READ 可将目标地址填 0 进行广播。SET 必须明确指定非零 sy
 5. 收到 SET 的 OK 才显示“已保存”。应答 data 是这次提交的精确数值。
 
 索引只用于当前固件的目录遍历；收藏或配置文件中保存稳定参数 ID，不能保存索引。
-每条链路保持一个未完成请求。使用递增的 request_id，重新连接时继续之前的编号，
+每条链路保持一个未完成请求。除同一 SNAPSHOT 的分块读取外，不同事务使用递增的
+request_id。重新连接时继续之前的编号，
 或选择新的编号起点，避免复用本次飞控运行中最近的 SET 编号。
 
-若应答超时，可从 2 秒开始设置上位机重试间隔，重发同一 request_id 和相同内容。
+读取的超时应按链路往返时间设置；USB CDC 可以从 200 ms 开始实测调整。
+SET 包含 FRAM 保存，可从 2 秒开始设置重试间隔。超时均重发同一 request_id 和相同内容。
 BUSY 也重试原请求。不同请求必须使用新编号。
 服务保留每条链路最后一次已执行 SET 的结果，并校验发送者 system/component：
 丢失应答后的重试只重发结果，不重新设置或写存储。同一编号换成其他 SET 内容会被拒绝。
@@ -126,6 +232,7 @@ BUSY 也重试原请求。不同请求必须使用新编号。
 | 8 | BUSY | 请求队列已满，稍后重试 |
 | 9 | UNSUPPORTED | 不支持的操作码 |
 | 10 | NO_FIELD | 未定义所请求的边界 |
+| 11 | STALE_SNAPSHOT | 丢弃未完成的值表，使用新 request_id 发起 SNAPSHOT |
 
 ## 固件实现
 
@@ -133,6 +240,16 @@ BUSY 也重试原请求。不同请求必须使用新编号。
 是一个 `WorkItem`，实现集中在同名 `.cpp`。`Mavlink` 负责地址过滤和收发分发，
 为参数服务提供独立的 4096 字节栈工作队列。接收回调只排队，存储 I/O 不占用
 同时处理遥控输入的 normal 队列。请求队列固定容纳 4 条，无动态分配。
+
+参数生成器额外提供 `<namespace/parameter_metadata.hpp>`，其中的压缩数据和哈希是只读
+Flash 数据。只有使用该头文件的组件才会链接它；固件不执行压缩或解压。
+`Mavlink` 显式持有每条链路一份完整值表的缓冲，大小由 `ValueStorageBytes` 决定，
+无需为每个参数分配最大容量。快照和所有快照身份信息只由参数工作队列访问。
+
+普通应答遇到本机 TX 队列忙时，在参数工作队列中保留同一应答，最多等待 100 ms，
+每隔 1 ms 再尝试入队。不会重新执行 SET 或存储操作；关闭服务会结束等待。
+永久链路错误或等待到期仍通过日志报告，线上丢包由上位机按原请求补传。
+接收队列满时的 BUSY 应答保持不等待，接收回调不会被 TX 等待阻塞。
 
 `ParameterRuntime` 提供已绑定 FRAM 的 `Persistence`，其生命周期覆盖 `Mavlink`。
 `Persistence::SetAndCommit()` 在同一注册表锁下校验、修改并捕获待保存值，

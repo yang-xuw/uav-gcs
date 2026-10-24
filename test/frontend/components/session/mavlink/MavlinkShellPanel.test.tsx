@@ -88,11 +88,17 @@ describe('PX4 Shell panel', () => {
   });
   it('opens from Overview and hides the live-only entry for files', () => {
     const open = vi.fn();
-    const { rerender } = render(<OverviewToolActions showShell onOpenPanel={open} />);
+    const { rerender } = render(<OverviewToolActions showLiveTools onOpenPanel={open} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Parameters' }));
+    expect(open).toHaveBeenCalledWith('mavlink-params');
+    fireEvent.click(screen.getByRole('button', { name: 'Actuator' }));
+    expect(open).toHaveBeenCalledWith('mavlink-actuator');
     fireEvent.click(screen.getByRole('button', { name: 'Shell' }));
     expect(open).toHaveBeenCalledWith('mavlink-shell');
-    rerender(<OverviewToolActions showShell={false} onOpenPanel={open} />);
+    rerender(<OverviewToolActions showLiveTools={false} onOpenPanel={open} />);
     expect(screen.queryByRole('button', { name: 'Shell' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Actuator' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Parameters' })).toBeTruthy();
   });
 
   it('waits for PX4, opens once under StrictMode, renders every output chunk and sends Enter as LF', async () => {

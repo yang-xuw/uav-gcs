@@ -51,3 +51,17 @@ it('a connection loss leaves an in-flight save explicitly unconfirmed', () => {
   useSessionStore.getState().applySessionStatus({ sessionId: 's', status: 'error', message: 'Link closed' });
   expect(useSessionStore.getState().parameterActivityBySession.s['p:1/1'].state).toBe('unconfirmed');
 });
+
+it('a peer disconnect interrupts its parameter operations without stopping other peers', () => {
+  const peer = { peerId: 'p', peerAddr: '127.0.0.1:6000', connected: true, connectedAtMs: 1, rxBytes: 0, txBytes: 0 };
+  useSessionStore.getState().applySessionPeers('s', [peer, { ...peer, peerId: 'other' }]);
+  pending();
+  useSessionStore.getState().applyParameterActivity([
+    activity({ state: 'writing' }), activity({ state: 'loading', peerId: 'other', requestId: null }),
+  ]);
+  useSessionStore.getState().applySessionPeers('s', [{ ...peer, connected: false }, { ...peer, peerId: 'other' }]);
+  const state = useSessionStore.getState();
+  expect(state.parameterActivityBySession.s['p:1/1'].state).toBe('unconfirmed');
+  expect(state.parameterActivityBySession.s['other:1/1'].state).toBe('loading');
+  expect(state.pendingMavlinkParamWritesBySession.s[mavlinkParamKey(param)]).toBeUndefined();
+});

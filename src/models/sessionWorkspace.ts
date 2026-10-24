@@ -5,7 +5,7 @@ export type BaseSessionPanelTabId =
   | 'plot'
   | 'protocol'
   | 'logs';
-export type MavlinkToolPanelTabId = 'mavlink-params' | 'mavlink-sdlogs' | 'mavlink-shell';
+export type MavlinkToolPanelTabId = 'mavlink-params' | 'mavlink-actuator' | 'mavlink-sdlogs' | 'mavlink-shell';
 export type SessionPanelTabId = BaseSessionPanelTabId | MavlinkToolPanelTabId;
 
 export const EMPTY_DYNAMIC_SESSION_PANELS: MavlinkToolPanelTabId[] = [];

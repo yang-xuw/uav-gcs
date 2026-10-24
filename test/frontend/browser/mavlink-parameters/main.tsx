@@ -19,6 +19,8 @@ const data = [...hammerParameters, ...px4Parameters,
   { ...px4Parameters[0], name: 'MC_ROLLRATE_P', value: 0.15 },
 ];
 let lastWrite: MavlinkParameterSetRequest | null = null;
+let refreshRequests = 0;
+let bulkProgressVerified = false;
 const base = { sessionId: 'params', generation: 0 };
 const deliver = (event: SessionEvent) => emit('session-event', event);
 async function activity(patch: Partial<ParameterActivity>) {
@@ -31,8 +33,17 @@ mockIPC(async (command, args) => {
   if (command !== 'send_session_protocol_command') throw new Error(`Unexpected preview command ${command}`);
   const { request } = args as { request: ProtocolCommandRequest };
   if (request.commandId === 'mavlink.params.refresh') {
+    refreshRequests++;
     const system = Number(request.payload?.systemId ?? 1), values = data.filter(param => param.systemId === system);
     await activity({ systemId: system, protocol: system === 1 ? 'standard' : 'hammer', state: 'loading', received: 0, total: values.length });
+    if (system === 2) {
+      await activity({ state: 'loading', received: 0, transfer: { phase: 'metadata', receivedBytes: 224, totalBytes: 448 } });
+      await settle();
+      const definitions = document.body.textContent?.includes('Reading definitions…') && document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') === '50';
+      await activity({ state: 'loading', received: 0, transfer: { phase: 'values', receivedBytes: 100, totalBytes: 1000 } });
+      await settle();
+      bulkProgressVerified = Boolean(definitions && document.body.textContent?.includes('Reading values…') && document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') === '10');
+    }
     await deliver({ ...base, name: 'session-mavlink-params', payload: values.map((param, index) => ({ ...param, paramIndex: index, paramCount: values.length, timestampMs: Date.now() })) });
     await activity({ systemId: system, protocol: system === 1 ? 'standard' : 'hammer', state: 'ready', received: values.length, total: values.length });
   } else if (request.commandId === 'mavlink.params.set') {
@@ -48,7 +59,7 @@ mockIPC(async (command, args) => {
 applyTheme('dark');
 const store = useSessionStore.getState();
 store.addSession({ id: 'params', name: 'Flight controller', parser: { id: 'mavlink' }, transport: { kind: 'tcp-client', host: '127.0.0.1', port: 5760 } });
-store.setActiveSession('params'); store.setSessionStatusLocally('params', 'connected');
+store.setActiveSession('params');
 for (const systemId of [1, 2]) store.applyDecodedMessages([{ sessionId: 'params', messageName: 'HEARTBEAT', messageKey: `HEARTBEAT/${systemId}/1`, timestampMs: Date.now(),
   fields: [{ kind: 'string', key: 'autopilot', value: systemId === 1 ? 'MAV_AUTOPILOT_PX4' : 'MAV_AUTOPILOT_GENERIC' }],
   meta: { systemId, componentId: 1, messageId: 0, packetSequence: 1 } }]);
@@ -90,8 +101,10 @@ async function run() {
   const result: Record<string, unknown> = {};
   const assert = (condition: boolean, message: string) => { if (!condition) throw new Error(message); };
   try {
-    await until(() => Boolean(button('Refresh') && !button('Refresh').disabled));
-    button('Refresh').click(); await until(() => Boolean(button('Edit'))); await settle();
+    await settle();
+    useSessionStore.getState().setSessionStatusLocally('params', 'connected');
+    await until(() => Boolean(button('Edit') && !button('Edit').disabled)); await settle();
+    assert(refreshRequests === 1, 'Entering Parameters did not request exactly once');
     await until(() => Boolean(document.querySelector('button[title="Mixer Output"]')));
     assert(Boolean(document.querySelector('button[title="Multicopter Rate Control"]')), 'PX4 parameters sharing a prefix did not use defined groups');
     document.querySelector<HTMLButtonElement>('button[title="MC_AIRMODE"]')!.click(); await settle();
@@ -111,7 +124,9 @@ async function run() {
     await submit();
     assert(lastWrite?.value === 15 && lastWrite.systemId === 1, 'PX4 numeric SET changed type or target'); result.px4 = true;
     change(document.querySelector<HTMLSelectElement>('[aria-label="Parameter device"]')!, 'local:2/1'); await settle();
-    button('Refresh').click(); await until(() => Boolean(document.querySelector('button[title="system.serial"]'))); await settle();
+    await until(() => Boolean(document.querySelector('button[title="system.serial"]'))); await settle();
+    assert(refreshRequests === 2, 'Changing devices did not request exactly once'); result.automaticRefresh = true;
+    assert(bulkProgressVerified, 'Bulk metadata/value progress was not rendered'); result.bulkProgress = true;
     assert(Boolean(document.querySelector('button[title="control/rate/roll"]')), 'Nested parameter groups are missing'); result.groups = true;
     search('serial'); await settle(); button('Edit').click(); await settle();
     change(document.querySelector<HTMLTextAreaElement>('#parameter-draft')!, '18446744073709551614');

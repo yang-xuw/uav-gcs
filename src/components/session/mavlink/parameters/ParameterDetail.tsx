@@ -72,7 +72,7 @@ export default function ParameterDetail({ param, metadata, disabled, pending, ac
     <dl className="space-y-2 text-xs">
       {([['Default', metadata.defaultValue], ['Minimum', metadata.min], ['Maximum', metadata.max]] as const)
         .filter(([, value]) => value !== undefined && value !== null).map(([label, value]) => <div key={label} className="flex items-start justify-between gap-4"><dt className="text-slate-500">{label}</dt><dd className="break-all text-right font-mono text-slate-300">{formatMavlinkParamValue(value!)}</dd></div>)}
-      {metadata.normLimits && <div className="flex justify-between gap-4"><dt className="text-slate-500">Vector norm</dt><dd className="font-mono text-slate-300">{metadata.normLimits.join(' – ')}</dd></div>}
+      {metadata.normLimits && <div className="flex justify-between gap-4"><dt className="text-slate-500">Vector norm</dt><dd className="font-mono text-slate-300">{metadata.normLimits.map(value => value ?? '—').join(' – ')}</dd></div>}
     </dl>
     {metadata.rebootRequired && <p className="mt-3 text-xs text-amber-400">Reboot required to apply this parameter.</p>}
   </aside>;

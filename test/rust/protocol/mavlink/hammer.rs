@@ -2,6 +2,9 @@ use super::super::codec::{extract_packet, Packet};
 use super::*;
 use std::collections::VecDeque;
 
+#[path = "hammer/bulk.rs"]
+mod bulk;
+
 fn request(frame: &[u8]) -> Request {
     let length = frame.len();
     let (Some(Packet::Hammer(frame)), consumed) = extract_packet(frame) else {
@@ -86,6 +89,11 @@ fn fetch(definitions: &[Definition]) -> (MavlinkAdapter, Vec<MavlinkParameterVal
         turns += 1;
         assert!(turns < 200, "Download failed to converge");
         let request = request(&frame);
+        if request.operation as u8 == 3 {
+            let output = receive(&mut adapter, answer(&request, 0, 0, 9, &[], 0, 0));
+            queue.extend(output.pending_tx);
+            continue;
+        }
         let definition = if request.operation as u8 == 0 {
             &definitions[request.parameter as usize]
         } else {
@@ -139,6 +147,66 @@ fn one() -> Definition {
         count: 1,
         bytes: 1.5f32.to_le_bytes().to_vec(),
     }
+}
+
+#[test]
+fn reads_and_writes_complete_48_element_motor_geometry_arrays() {
+    let mut values = (0..48)
+        .map(|index| index as f32 * 0.25 - 6.0)
+        .collect::<Vec<_>>();
+    let definitions = [
+        Definition {
+            id: 0x850,
+            name: "motor.output[0].tilt_axes".into(),
+            kind: 6,
+            count: 48,
+            bytes: values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect(),
+        },
+        Definition {
+            id: 0x860,
+            name: "motor.output[0].tilt_origins".into(),
+            kind: 6,
+            count: 48,
+            bytes: values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect(),
+        },
+    ];
+    let (mut adapter, records) = fetch(&definitions);
+    for id in [0x850, 0x860] {
+        let record = records
+            .iter()
+            .rev()
+            .find(|record| record.parameter_id == Some(id))
+            .unwrap();
+        assert_eq!(record.element_count, Some(48));
+        assert_eq!(record.value_size, Some(192));
+        assert_eq!(record.value, json!(values));
+    }
+    values[47] = -12.5;
+    let frames = adapter
+        .handle_param_set(Some(&json!({
+            "protocol": "hammer", "parameterId": 0x860, "systemId": 1, "componentId": 1,
+            "value": values, "requestId": "motor-origins"
+        })))
+        .unwrap();
+    assert_eq!(frames.len(), 1);
+    let pending = request(&frames[0]);
+    let bytes = values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect::<Vec<_>>();
+    assert_eq!(pending.length, 192);
+    assert_eq!(&pending.data[..192], bytes.as_slice());
+    let output = receive(&mut adapter, answer(&pending, 6, 48, 0, &bytes, 0x860, 2));
+    assert!(output.protocol_events.iter().any(|event| matches!(event,
+        ProtocolEvent::MavlinkParameter(record) if record.parameter_id == Some(0x860) && record.value == json!(values))));
+    assert!(output.protocol_events.iter().any(|event| matches!(event,
+        ProtocolEvent::MavlinkParameterActivity(activity) if activity.state == "saved")));
 }
 
 #[test]
@@ -317,6 +385,11 @@ fn empty_directory_and_auto_fallback_to_standard_are_explicit() {
             &json!({ "protocol": "hammer", "systemId": 1, "componentId": 1 }),
         ))
         .unwrap();
+    let frames = receive(
+        &mut adapter,
+        answer(&request(&frames[0]), 0, 0, 9, &[], 0, 0),
+    )
+    .pending_tx;
     let output = receive(
         &mut adapter,
         answer(&request(&frames[0]), 0, 0, 1, &[], 0, 0),
@@ -327,7 +400,18 @@ fn empty_directory_and_auto_fallback_to_standard_are_explicit() {
     adapter
         .start_parameter_refresh(Some(&json!({ "systemId": 1, "componentId": 1 })))
         .unwrap();
-    let output = adapter.on_idle(now_millis() + 2001);
+    for _ in 0..5 {
+        let pending = adapter.parameters.hammer.pending.as_ref().unwrap();
+        let deadline = pending.sent_at + 2001;
+        let output = adapter.on_idle(deadline);
+        assert_eq!(output.pending_tx.len(), 1);
+        assert!(matches!(
+            extract_packet(&output.pending_tx[0]).0,
+            Some(Packet::Hammer(_))
+        ));
+    }
+    let deadline = adapter.parameters.hammer.pending.as_ref().unwrap().sent_at + 2001;
+    let output = adapter.on_idle(deadline);
     assert_eq!(output.pending_tx.len(), 1);
     assert!(matches!(
         super::super::codec::extract_frame(&output.pending_tx[0])

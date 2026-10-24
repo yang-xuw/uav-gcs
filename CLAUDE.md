@@ -50,6 +50,8 @@ MAVLink command generation, and the PX4 bootloader protocol.
   slider and record stepping; original fields are read from disk on demand.
 - Shared MAVLink parameter browser/editor for PX4 standard parameters and the
   Flying Hammer extension, with nested name groups and device/PX4 metadata.
+- Flying Hammer actuator configuration with arbitrary FLU geometry, ordered
+  per-motor servo chains, local kinematic preview and board-specific output maps.
 - MAVLink SD-log catalog, resumable missing-range retries, local persistence,
   and reopening downloaded ULG/HLOG files.
 - Multi-chart uPlot dashboard with WebGL 2 curves and Canvas fallback, cross-topic series, custom X fields, live
@@ -118,6 +120,11 @@ See [README.md](README.md) for development commands and code entry points,
   missing-index retries. `hammer/` handles private transactions, metadata paging
   and whole typed values. `build.rs` generates its codec from
   `md/param_mavlink/development.xml`; do not duplicate field layouts or CRC extras.
+  `hammer/bulk.rs` prefers INFO/METADATA/SNAPSHOT/VALUES, falling back to legacy
+  LIST/READ for unsupported or unanswered INFO. `metadata.rs` validates gzip,
+  SHA-256, types and contiguous snapshot offsets; `metadata_cache.rs` stores only
+  static JSON under the app cache directory, keyed by format version and hash.
+  The cache is optional: an unwritable directory does not prevent downloads.
 - `src/models/` holds IPC and plot contracts without React/Tauri dependencies.
 - `src/store/session/` contains runtime, telemetry, parameter, remote-log and
   workspace reducers. `useSessionStore.ts` composes them and enforces cache budgets
@@ -149,8 +156,8 @@ See [README.md](README.md) for development commands and code entry points,
   complete numeric cache as 2D plots, with no per-view disk queries. `frames` joins
   same-timestamp components in Float64 blocks; `pose` converts NED/ENU and FRD/FLU,
   interpolates position and uses quaternion slerp. `SpatialPlayback` owns time,
-  `SpatialScene` owns camera and geometry, and `SceneSurface` shares a Three.js
-  WebGL context across 3D charts. Playback frames update the scene/timeline without
+  `SpatialScene` owns camera and geometry, and `session/scene/SceneSurface` shares a Three.js
+  WebGL context across 3D charts and actuator configuration. Playback frames update the scene/timeline without
   writing the session store each frame. References, cursor, speed and camera are
   saved in `PlotChartConfig.spatial`; playback activity itself is not persisted.
 - `protocol/hlog/` separates schema decoding and original-message queries;
@@ -317,6 +324,10 @@ for budget scope, defaults, queue sizes and failure behavior.
   metadata adds groups, descriptions, units, ranges, and enum options. Hammer
   records carry device metadata; never replace it with PX4 metadata. Both use
   `models/parameters.ts`, the parameter store slice and one browser/editor.
+- The Parameters and Actuator pages request once when each opens or its target/connection changes,
+  after a live target is available. Reuse in-flight downloads; publish loading
+  before invoking IPC so navigation cannot submit duplicate requests. Failures
+  stay visible for manual Refresh rather than triggering an automatic loop.
 - Hammer names form parent/child groups; PX4 uses metadata groups and puts missing
   definitions in Uncategorized, with no prefix-based inference. Parameter
   rows are virtualized, with a separate detail/editor that stays mounted while
@@ -324,6 +335,36 @@ for budget scope, defaults, queue sizes and failure behavior.
 - Enum editors synchronize a current-option dropdown with direct numeric input.
   Save validates and writes directly without a confirmation dialog; device
   acknowledgement handling still determines the resulting status.
+- Parameters (`mavlink-params`) and Actuator (`mavlink-actuator`) are separate dynamic
+  tabs, each using `useParameterDevice`. Preserve in-flight downloads and batch saves
+  when navigating; entering either page must not interrupt an ongoing transaction.
+- Actuator bindings require the documented stable ID, full name, type and shape.
+  `services/actuators` owns configuration, validation and pure kinematics;
+  `actuators/` owns editors and scene interaction. Do not hardcode airframe layouts.
+  FLU zero-pose axes/origins are body-frame values. Compose transforms in each
+  motor's tilt_servos list order, body to motor, with the matching tilt_ratios slot.
+  Each motor owns float32[48] tilt_axes/tilt_origins; joint k uses elements 3*k..3*k+2.
+  Keep these triples together with the servo and ratio during reordering/removal.
+  Ignore inactive joints in kinematics, axis-norm checks and camera fitting. Do not
+  restore global servo geometry: one servo can drive distinct axes/pivots on different motors.
+  Geometry IDs use bases 0x0800 through 0x0860 in steps of 0x10; check names and shapes
+  before binding reused IDs. The 192-byte arrays use existing whole-value Hammer reads/writes.
+  Preview geometry uses the applied logical angle; reverse affects PWM only.
+- Actuator layout uses one orbit camera, initially at negative X/negative Y/positive Z
+  (rear right). Set Z-up before constructing OrbitControls, which caches the up axis.
+  Label body XYZ axes and draw motor spin arrows in the thrust-normal plane; positive
+  km is clockwise when viewed toward the rotor from +thrust. Raycast only explicit
+  rotor/servo surfaces; decorative lines and arrows must not become selection targets.
+  Reject drag, cancellation and non-primary-button gestures when selecting.
+- The board profile must be selected explicitly. Validate timer resources and
+  all enabled actuator values before saving. Geometry remains editable regardless
+  of current firmware allocator support. Local previews never send actuator commands.
+- Actuator drafts, conflicts and batch results live in `configurationSlice`, scoped
+  by session and device. `hammer/batch.rs` performs a fresh baseline read, sequential
+  SET acknowledgements and final readback. Count reductions precede other writes;
+  count increases follow them. Require a fresh disarmed heartbeat before and during
+  writes. A partial batch is not rolled back. Keep storage errors and uncertain
+  writes dirty even if RAM matches; never resume automatically after reconnect.
 - Hammer values include booleans, strings and whole arrays. Preserve INT64/UINT64
   as decimal strings in IPC and editors. Cache keys include peer, system/component
   and stable parameter ID; LIST ordinals are never parameter identities.
@@ -332,8 +373,15 @@ for budget scope, defaults, queue sizes and failure behavior.
   new save attempts after STORAGE_ERROR use a new ID. Only SET OK confirms saved;
   STORAGE_ERROR updates RAM but reports persistence failure, and lost acknowledgements
   remain unconfirmed. Flush parameter batches before applying activity confirmations.
-- XML type value 0 is `HAMMER_PARAM_TYPE_UNSPECIFIED`, used by LIST/READ requests
-  and unresolved error responses. This enum entry changes no message layout or CRC.
+- A bulk snapshot uses one request ID for SNAPSHOT and every VALUES offset; validate
+  source, operation and offset as well as the ID. STALE_SNAPSHOT discards incomplete
+  bytes and starts a new capture. Publish values only after the complete snapshot
+  validates, and bound parameter IPC batches by serialized size. Current values are
+  never read from disk cache. Read retry timing adapts to observed replies (200–2000 ms,
+  initially 500 ms); SET retains its 2-second timeout. Send the next block immediately
+  after each valid reply, with no fixed request count or inter-block delay.
+- XML type value 0 is `HAMMER_PARAM_TYPE_UNSPECIFIED`, used by read requests,
+  bulk replies and unresolved error responses. This enum entry changes no message layout or CRC.
 - Regenerate metadata with:
 
 ```bash

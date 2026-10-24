@@ -15,12 +15,14 @@ pub(in crate::protocol::mavlink) struct ParameterState {
     pub hammer: hammer::HammerClient,
     standard: Option<StandardFetch>,
     pub events: Vec<ProtocolEvent>,
+    pub batch: Option<hammer::ParameterBatch>,
+    pub heartbeats: HashMap<(u8, u8), (bool, u64)>,
     probe_target: Option<(u8, u8)>,
 }
 
 impl ParameterState {
     pub(in crate::protocol::mavlink) fn busy(&self) -> bool {
-        self.hammer.busy() || self.standard.is_some()
+        self.hammer.busy() || self.standard.is_some() || self.batch.is_some()
     }
     fn standard_status(&self, state: &str, message: Option<String>) -> Option<ProtocolEvent> {
         let fetch = self.standard.as_ref()?;
@@ -39,6 +41,7 @@ impl ParameterState {
                 request_id: None,
                 parameter_id: None,
                 timestamp_ms: now_millis(),
+                transfer: None,
             },
         ))
     }
@@ -121,6 +124,9 @@ impl MavlinkAdapter {
     pub(in crate::protocol::mavlink) fn cancel_parameter_refresh(
         &mut self,
     ) -> Result<Vec<Vec<u8>>, String> {
+        if self.parameters.batch.is_some() {
+            return Err("Use Cancel save to stop the active parameter batch".into());
+        }
         self.parameters.hammer.cancel();
         if let Some(event) = self
             .parameters
@@ -173,6 +179,7 @@ impl MavlinkAdapter {
         output: &mut ProtocolOutput,
     ) {
         output.protocol_events.append(&mut self.parameters.events);
+        self.guard_parameter_batch(now, output);
         if self.parameters.hammer.idle(now, output) {
             if let Some(target) = self.parameters.probe_target.take() {
                 output
@@ -181,6 +188,7 @@ impl MavlinkAdapter {
                 return;
             }
         }
+        self.advance_parameter_batch(output);
         let Some(fetch) = &mut self.parameters.standard else {
             return;
         };
@@ -227,6 +235,7 @@ impl MavlinkAdapter {
         let header = frame.header();
         if let hammer::dialect::MavMessage::HAMMER_PARAM_RESPONSE(response) = &frame.msg {
             self.parameters.hammer.response(response, &header, output);
+            self.advance_parameter_batch(output);
             output.decoded_messages.push(DecodedMessage {
                 session_id: String::new(), peer_id: None, peer_addr: None, message_name: "HAMMER_PARAM_RESPONSE".into(),
                 message_key: format!("HAMMER_PARAM_RESPONSE/{}/{}", header.system_id, header.component_id), timestamp_ms: now_millis(),

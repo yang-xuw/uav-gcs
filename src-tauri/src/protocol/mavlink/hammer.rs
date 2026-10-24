@@ -1,6 +1,11 @@
 //! Generated product dialect and the sequential parameter client.
 include!(concat!(env!("OUT_DIR"), "/hammer_module.rs"));
+mod batch;
+mod bulk;
+pub(super) use batch::ParameterBatch;
 mod download;
+mod metadata;
+mod metadata_cache;
 mod values;
 mod write;
 
@@ -17,6 +22,7 @@ use std::sync::{
 const HOST_SYSTEM: u8 = 255;
 const HOST_COMPONENT: u8 = 190;
 const TIMEOUT_MS: u64 = 2000;
+const INITIAL_READ_TIMEOUT_MS: u64 = 500;
 const FIELDS: [u8; 8] = [1, 0, 4, 2, 3, 5, 6, 7];
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
@@ -48,7 +54,6 @@ struct Download {
     bytes: Vec<u8>,
     total_size: Option<u32>,
     current: Option<MavlinkParameterValueEvent>,
-    cancelled: bool,
 }
 struct Write {
     parameter: u16,
@@ -61,6 +66,11 @@ pub(super) struct HammerClient {
     target: (u8, u8),
     pending: Option<Pending>,
     download: Option<Download>,
+    bulk: Option<bulk::BulkDownload>,
+    cache: metadata_cache::MetadataCache,
+    cancelled: bool,
+    read_timeout_ms: Option<u64>,
+    sequence: u8,
     write: Option<Write>,
     records: BTreeMap<u16, MavlinkParameterValueEvent>,
     count: u16,
@@ -80,6 +90,12 @@ impl HammerClient {
                     + record.metadata.as_ref().map(value_memory).unwrap_or(0)
             })
             .sum::<usize>()
+            + self.cache.retained_bytes()
+            + self
+                .bulk
+                .as_ref()
+                .map(|job| job.bytes.capacity())
+                .unwrap_or(0)
             + self
                 .download
                 .as_ref()
@@ -111,6 +127,7 @@ impl HammerClient {
                     request_id,
                     parameter_id,
                     timestamp_ms: now_millis(),
+                    transfer: self.bulk.as_ref().and_then(bulk::BulkDownload::progress),
                 },
             ));
     }
@@ -137,15 +154,19 @@ impl HammerClient {
             ..Default::default()
         };
         request.data[..data.len()].copy_from_slice(data);
+        self.transmit(request, output);
+    }
+    fn transmit(&mut self, request: Request, output: &mut ProtocolOutput) {
         let mut raw = MAVLinkV2MessageRaw::new();
         raw.serialize_message(
             MavHeader {
                 system_id: HOST_SYSTEM,
                 component_id: HOST_COMPONENT,
-                sequence: request.request_id as u8,
+                sequence: self.sequence,
             },
             &dialect::MavMessage::HAMMER_PARAM_REQUEST(request.clone()),
         );
+        self.sequence = self.sequence.wrapping_add(1);
         let frame = raw.as_slice()[..12 + raw.payload_length() as usize].to_vec();
         output.pending_tx.push(frame.clone());
         self.pending = Some(Pending {
@@ -165,27 +186,67 @@ impl HammerClient {
         if self.busy() {
             return Err("A parameter request is still pending".into());
         }
+        let cache = std::mem::take(&mut self.cache);
+        let read_timeout_ms = if self.target == target {
+            self.read_timeout_ms
+        } else {
+            None
+        };
         *self = Self {
             target,
             probing,
+            cache,
+            read_timeout_ms,
+            sequence: self.sequence,
             ..Self::default()
         };
+        self.bulk = Some(bulk::BulkDownload::default());
+        self.status(
+            "loading",
+            Some("Checking parameter definitions".into()),
+            None,
+            None,
+            output,
+        );
+        self.send(3, 0, 0, 0, &[], 0, output);
+        Ok(())
+    }
+    fn start_legacy(&mut self, output: &mut ProtocolOutput) {
+        self.bulk = None;
         self.download = Some(Download {
             index: 0,
             field: 0,
             bytes: vec![],
             total_size: None,
             current: None,
-            cancelled: false,
         });
-        self.status("loading", None, None, None, output);
+        self.status(
+            "loading",
+            Some("Reading parameters from legacy firmware".into()),
+            None,
+            None,
+            output,
+        );
         self.send(0, 1, 0, 0, &[], 0, output);
-        Ok(())
     }
     pub fn cancel(&mut self) {
-        if let Some(job) = &mut self.download {
-            job.cancelled = true;
+        if self.download.is_some() || self.bulk.is_some() {
+            self.cancelled = true;
         }
+    }
+    fn finish_cancel(&mut self, output: &mut ProtocolOutput) {
+        self.pending = None;
+        self.download = None;
+        self.bulk = None;
+        self.probing = false;
+        self.cancelled = false;
+        self.status(
+            "ready",
+            Some("Parameter download stopped".into()),
+            None,
+            None,
+            output,
+        );
     }
     fn fail(&mut self, message: String, unconfirmed: bool, output: &mut ProtocolOutput) {
         if let Some(write) = self.write.take() {
@@ -201,34 +262,35 @@ impl HammerClient {
         }
         self.pending = None;
         self.download = None;
+        self.bulk = None;
     }
     pub fn idle(&mut self, now: u64, output: &mut ProtocolOutput) -> bool {
         let Some(pending) = &mut self.pending else {
             return false;
         };
-        if now.saturating_sub(pending.sent_at) < TIMEOUT_MS {
+        let timeout = if self.write.is_some() {
+            TIMEOUT_MS
+        } else {
+            self.read_timeout_ms.unwrap_or(INITIAL_READ_TIMEOUT_MS)
+        };
+        if now.saturating_sub(pending.sent_at) < timeout {
             return false;
         }
-        if self.download.as_ref().is_some_and(|job| job.cancelled) {
-            self.pending = None;
-            self.download = None;
-            self.probing = false;
-            self.status(
-                "ready",
-                Some("Parameter download stopped".into()),
-                None,
-                None,
-                output,
-            );
+        if self.cancelled {
+            self.finish_cancel(output);
             return false;
         }
-        if self.probing {
+        if self.probing && self.bulk.is_none() && pending.attempts >= 3 {
             self.pending = None;
             self.download = None;
             self.probing = false;
             return true;
         }
         if pending.attempts >= 3 {
+            if pending.request.operation as u8 == 3 && !pending.busy {
+                self.start_legacy(output);
+                return false;
+            }
             let uncertain = self.write.is_some() && !pending.busy;
             self.fail(if uncertain { "No SET acknowledgement. The value may have been saved; reconnect and read it before retrying.".into() }
                 else { "Parameter request timed out or device remained busy".into() }, uncertain, output);
@@ -256,7 +318,7 @@ impl HammerClient {
             || response.operation != request.operation
             || response.field != request.field
             || response.offset != request.offset
-            || (request.operation as u8 != 0
+            || (matches!(request.operation as u8, 1 | 2)
                 && response.parameter != request.parameter
                 && response.result as u8 == 0)
         {
@@ -264,29 +326,37 @@ impl HammerClient {
         }
         self.probing = false;
         let result = response.result as u8;
+        if self.cancelled {
+            self.finish_cancel(output);
+            return;
+        }
+        if self.write.is_none() && !matches!(result, 5 | 8) {
+            self.read_timeout_ms = Some(if pending.attempts == 1 && !pending.busy {
+                now_millis()
+                    .saturating_sub(pending.sent_at)
+                    .saturating_mul(4)
+                    .saturating_add(50)
+                    .clamp(200, 2000)
+            } else {
+                (self.read_timeout_ms.unwrap_or(INITIAL_READ_TIMEOUT_MS) * 2).min(2000)
+            });
+        }
         if result == 8 || result == 5 && request.operation as u8 != 2 {
             let pending = self.pending.as_mut().unwrap();
             pending.busy = true;
             pending.sent_at = now_millis();
             return;
         }
-        if self.download.as_ref().is_some_and(|job| job.cancelled) {
-            self.pending = None;
-            self.download = None;
-            self.status(
-                "ready",
-                Some("Parameter download stopped".into()),
-                None,
-                None,
-                output,
-            );
-            return;
-        }
         if self.write.is_some() {
             self.write_response(response, result, output);
             return;
         }
-        if let Err(message) = self.read_response(response, result, output) {
+        let result = if self.bulk.is_some() {
+            self.bulk_response(response, result, output)
+        } else {
+            self.read_response(response, result, output)
+        };
+        if let Err(message) = result {
             self.fail(message, false, output);
         }
     }
@@ -304,8 +374,13 @@ fn result_message(result: u8) -> &'static str {
         8 => "BUSY",
         9 => "UNSUPPORTED",
         10 => "NO_FIELD",
+        11 => "STALE_SNAPSHOT",
         _ => "Unknown result",
     }
+}
+
+pub(super) fn configure_cache(root: PathBuf) {
+    metadata_cache::configure(root);
 }
 
 fn value_memory(value: &Value) -> usize {

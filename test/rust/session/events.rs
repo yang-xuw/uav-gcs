@@ -23,6 +23,26 @@ fn direct_connection_empty_catalog_also_identifies_the_session() {
 }
 
 #[test]
+fn bulk_parameters_are_batched_by_serialized_size_without_dropping_records() {
+    let records = (0..3)
+        .map(|index| crate::session::types::MavlinkParameterValueEvent {
+            name: format!("parameter-{index}"),
+            metadata: Some(serde_json::json!({ "description": "中文".repeat(60000) })),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    let batches = parameter_batches(&records);
+    assert_eq!(batches.len(), 3);
+    assert_eq!(
+        batches.iter().map(|batch| batch.len()).sum::<usize>(),
+        records.len()
+    );
+    for batch in batches {
+        assert!(serde_json::to_vec(batch).unwrap().len() <= PARAMETER_BATCH_BYTES);
+    }
+}
+
+#[test]
 fn typescript_session_contract_snapshot_matches_rust_serialization() {
     use crate::session::types::*;
     use serde_json::{json, Value};
@@ -63,6 +83,60 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
             request_id: Some("write-1".into()),
             parameter_id: Some(42),
             timestamp_ms: 7,
+            transfer: None,
+        }]
+    );
+    event!(
+        "session-mavlink-param-batch",
+        vec![ParameterBatchEvent {
+            session_id: "s".into(),
+            peer_id: Some("p".into()),
+            peer_addr: None,
+            system_id: 1,
+            component_id: 1,
+            batch_id: "batch-1".into(),
+            state: "failed".into(),
+            timestamp_ms: 10,
+            message: Some("Storage failed".into()),
+            items: vec![
+                ParameterBatchItem {
+                    parameter_id: 0x800,
+                    name: "motor.output[0].position".into(),
+                    value: json!([0.1, 0.2, 0.3]),
+                    state: "saved".into(),
+                    message: None
+                },
+                ParameterBatchItem {
+                    parameter_id: 0x620,
+                    name: "servo.output[0].reverse".into(),
+                    value: json!(true),
+                    state: "storage-error".into(),
+                    message: Some("RAM updated".into())
+                }
+            ],
+        }]
+    );
+    event!(
+        "session-mavlink-param-activity",
+        vec![MavlinkParameterActivityEvent {
+            session_id: "s".into(),
+            peer_id: Some("p".into()),
+            peer_addr: None,
+            system_id: 1,
+            component_id: 1,
+            protocol: "hammer".into(),
+            state: "loading".into(),
+            received: 0,
+            total: 234,
+            message: None,
+            request_id: None,
+            parameter_id: None,
+            timestamp_ms: 8,
+            transfer: Some(MavlinkParameterTransferProgress {
+                phase: "values".into(),
+                received_bytes: 448,
+                total_bytes: 1037
+            }),
         }]
     );
     for status in [

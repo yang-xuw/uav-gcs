@@ -81,6 +81,7 @@ version = "1.0.0"
 dependencies = [
  "bitflags 2.11.1",
  "crc32fast",
+ "flate2",
  "log",
  "mavlink",
  "mavlink-bindgen",

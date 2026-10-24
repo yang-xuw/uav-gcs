@@ -1,7 +1,8 @@
 //! Explicit protocol business events, separate from generic decoded telemetry.
 use crate::session::types::{
     MavlinkAutopilotVersionEvent, MavlinkParameterActivityEvent, MavlinkParameterValueEvent,
-    MavlinkShellOutputEvent, RemoteLogDeleteProgress, RemoteLogDownloadProgress, RemoteLogEntry,
+    MavlinkShellOutputEvent, ParameterBatchEvent, RemoteLogDeleteProgress,
+    RemoteLogDownloadProgress, RemoteLogEntry,
 };
 
 #[derive(Debug)]
@@ -9,6 +10,7 @@ pub enum ProtocolEvent {
     MavlinkAutopilotVersion(MavlinkAutopilotVersionEvent),
     MavlinkParameter(MavlinkParameterValueEvent),
     MavlinkParameterActivity(MavlinkParameterActivityEvent),
+    MavlinkParameterBatch(ParameterBatchEvent),
     MavlinkShellOutput(MavlinkShellOutputEvent),
     /// A snapshot is meaningful even when it contains zero entries.
     RemoteLogCatalog(Vec<RemoteLogEntry>),

@@ -10,7 +10,7 @@ import type { SpatialData } from './data';
 import type { FrameTrack } from './frames';
 import { positionScale, sampleAttitude, samplePosition, worldPosition } from './pose';
 import { AIRFRAME_SIDE_METERS, axisLabel, createAirframe, createMeterGrid, disposeSceneObject } from './sceneObjects';
-import { SceneSurface } from './SceneSurface';
+import { SceneSurface } from '../scene/SceneSurface';
 
 interface Callbacks {
   camera: (state: SpatialCameraState | null) => void;

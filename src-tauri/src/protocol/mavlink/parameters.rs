@@ -73,6 +73,15 @@ impl MavlinkAdapter {
         }
 
         let target = (header.system_id, header.component_id);
+        self.parameters.heartbeats.insert(
+            target,
+            (
+                msg.base_mode.contains(
+                    mavlink::dialects::ardupilotmega::MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED,
+                ),
+                now_millis(),
+            ),
+        );
         if msg.autopilot == MavAutopilot::MAV_AUTOPILOT_PX4
             && self.discovered_px4_targets.insert(target)
         {

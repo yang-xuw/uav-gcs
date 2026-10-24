@@ -1,12 +1,12 @@
-import { FileClock, SlidersHorizontal, SquareTerminal } from 'lucide-react';
+import { Fan, FileClock, SlidersHorizontal, SquareTerminal } from 'lucide-react';
 import type { MavlinkToolPanelTabId } from '../../../../models/sessionWorkspace';
 
 interface Props {
   onOpenPanel?: (tab: MavlinkToolPanelTabId) => void;
-  showShell: boolean;
+  showLiveTools: boolean;
 }
 
-export default function OverviewToolActions({ onOpenPanel, showShell }: Props) {
+export default function OverviewToolActions({ onOpenPanel, showLiveTools }: Props) {
   return (
     <nav
       aria-label="Vehicle management"
@@ -16,12 +16,17 @@ export default function OverviewToolActions({ onOpenPanel, showShell }: Props) {
         type="button"
         onClick={() => onOpenPanel?.('mavlink-params')}
         aria-label="Parameters"
-        title="Open vehicle parameters in a separate session tab"
+        title="Open vehicle parameters"
         className="inline-flex h-9 items-center gap-2 rounded-md px-2.5 text-[12px] text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-emerald-400"
       >
         <SlidersHorizontal size={14} />
         <span className="overview-tool-label">Parameters</span>
       </button>
+      {showLiveTools && <button type="button" onClick={() => onOpenPanel?.('mavlink-actuator')}
+        title="Open actuator configuration" aria-label="Actuator"
+        className="inline-flex h-9 items-center gap-2 rounded-md px-2.5 text-[12px] text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-emerald-400">
+        <Fan size={14} /><span className="overview-tool-label">Actuator</span>
+      </button>}
       <button
         type="button"
         onClick={() => onOpenPanel?.('mavlink-sdlogs')}
@@ -32,7 +37,7 @@ export default function OverviewToolActions({ onOpenPanel, showShell }: Props) {
         <FileClock size={14} />
         <span className="overview-tool-label">Vehicle logs</span>
       </button>
-      {showShell && <button type="button" onClick={() => onOpenPanel?.('mavlink-shell')}
+      {showLiveTools && <button type="button" onClick={() => onOpenPanel?.('mavlink-shell')}
         title="Open PX4 NSH over MAVLink" aria-label="Shell"
         className="inline-flex h-9 items-center gap-2 rounded-md px-2.5 text-[12px] text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-emerald-400">
         <SquareTerminal size={14} /><span className="overview-tool-label">Shell</span>

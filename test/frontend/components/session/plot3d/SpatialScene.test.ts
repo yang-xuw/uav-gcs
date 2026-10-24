@@ -7,7 +7,7 @@ import { defaultSpatialConfig } from '@src/components/session/plot3d/config';
 import type { SpatialPlotConfig } from '@src/models/spatialPlot';
 
 const surface = vi.hoisted(() => ({ draw: vi.fn(), release: vi.fn() }));
-vi.mock('@src/components/session/plot3d/SceneSurface', () => ({ SceneSurface: { acquire: () => ({ surface, release: surface.release }) } }));
+vi.mock('@src/components/session/scene/SceneSurface', () => ({ SceneSurface: { acquire: () => ({ surface, release: surface.release }) } }));
 
 beforeEach(() => {
   vi.useFakeTimers();

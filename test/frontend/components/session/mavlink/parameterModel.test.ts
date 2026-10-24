@@ -40,6 +40,12 @@ describe('shared parameter model', () => {
     expect(parseParameterDraft(param, {}, '')).toBe('');
     expect(parseParameterDraft(parameter({ paramType: 'HAMMER_PARAM_TYPE_1', elementCount: 1 }), {}, 'false')).toBe(false);
   });
+  it('handles optional norm bounds from bulk metadata without treating null as zero', () => {
+    expect(parseParameterDraft(parameter(), { normLimits: [0.5, null] }, '[0, 0, 2]')).toEqual([0, 0, 2]);
+    expect(parseParameterDraft(parameter(), { normLimits: [null, 2] }, '[0, 0, 1]')).toEqual([0, 0, 1]);
+    expect(() => parseParameterDraft(parameter(), { normLimits: [0.5, null] }, '[0, 0, 0]')).toThrow('at least');
+    expect(() => parseParameterDraft(parameter(), { normLimits: [null, 2] }, '[0, 0, 3]')).toThrow('at most');
+  });
   it('supports PX4 scalar ranges and rejects fractional integer writes', () => {
     const param = parameter({ protocol: undefined, name: 'SYS_AUTOSTART', paramType: 'MAV_PARAM_TYPE_INT32', elementCount: undefined });
     expect(parseParameterDraft(param, { min: 0, max: 2000 }, '1001')).toBe(1001);

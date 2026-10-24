@@ -12,6 +12,32 @@ use crate::protocol::ProtocolOutput;
 use crate::transport::TransportPeer;
 
 const CHANNEL_SAMPLE_BATCH_LIMIT: usize = 5000;
+const PARAMETER_BATCH_BYTES: usize = 512 * 1024;
+
+fn parameter_batches(
+    parameters: &[super::types::MavlinkParameterValueEvent],
+) -> Vec<&[super::types::MavlinkParameterValueEvent]> {
+    let mut batches = Vec::new();
+    let mut start = 0;
+    let mut bytes = 2usize;
+    for (index, parameter) in parameters.iter().enumerate() {
+        let size = serde_json::to_vec(parameter)
+            .map(|bytes| bytes.len() + 1)
+            .unwrap_or(PARAMETER_BATCH_BYTES);
+        if index > start
+            && (bytes.saturating_add(size) > PARAMETER_BATCH_BYTES || index - start >= 256)
+        {
+            batches.push(&parameters[start..index]);
+            start = index;
+            bytes = 2;
+        }
+        bytes = bytes.saturating_add(size);
+    }
+    if start < parameters.len() {
+        batches.push(&parameters[start..]);
+    }
+    batches
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +181,7 @@ pub(super) fn emit_protocol_output(
     }
     let mut parameters = Vec::new();
     let mut parameter_activity = Vec::new();
+    let mut parameter_batches_progress = Vec::new();
     let mut versions = Vec::new();
     let mut downloads = Vec::new();
     let mut deletions = Vec::new();
@@ -163,6 +190,7 @@ pub(super) fn emit_protocol_output(
         match event {
             ProtocolEvent::MavlinkParameter(value) => parameters.push(value),
             ProtocolEvent::MavlinkParameterActivity(value) => parameter_activity.push(value),
+            ProtocolEvent::MavlinkParameterBatch(value) => parameter_batches_progress.push(value),
             ProtocolEvent::MavlinkAutopilotVersion(value) => versions.push(value),
             ProtocolEvent::MavlinkShellOutput(value) => shell_output.push(value),
             ProtocolEvent::RemoteLogDownload(value) => downloads.push(value),
@@ -179,6 +207,7 @@ pub(super) fn emit_protocol_output(
     }
     scope!(parameters);
     scope!(parameter_activity);
+    scope!(parameter_batches_progress);
     scope!(versions);
     scope!(downloads);
     scope!(deletions);
@@ -186,11 +215,18 @@ pub(super) fn emit_protocol_output(
     if !shell_output.is_empty() {
         emit(app, "session-mavlink-shell-output", shell_output);
     }
-    if !parameters.is_empty() {
-        emit(app, "session-mavlink-params", parameters);
+    for batch in parameter_batches(&parameters) {
+        emit(app, "session-mavlink-params", batch);
     }
     if !parameter_activity.is_empty() {
         emit(app, "session-mavlink-param-activity", parameter_activity);
+    }
+    if !parameter_batches_progress.is_empty() {
+        emit(
+            app,
+            "session-mavlink-param-batch",
+            parameter_batches_progress,
+        );
     }
     if !versions.is_empty() {
         emit(app, "session-mavlink-autopilot-versions", versions);

@@ -415,6 +415,14 @@ pub struct MavlinkParameterValueEvent {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MavlinkParameterTransferProgress {
+    pub phase: String,
+    pub received_bytes: usize,
+    pub total_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MavlinkParameterActivityEvent {
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -430,6 +438,35 @@ pub struct MavlinkParameterActivityEvent {
     pub message: Option<String>,
     pub request_id: Option<String>,
     pub parameter_id: Option<u16>,
+    pub timestamp_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<MavlinkParameterTransferProgress>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParameterBatchItem {
+    pub parameter_id: u16,
+    pub name: String,
+    pub value: serde_json::Value,
+    pub state: String,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParameterBatchEvent {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
+    pub system_id: u8,
+    pub component_id: u8,
+    pub batch_id: String,
+    pub state: String,
+    pub items: Vec<ParameterBatchItem>,
+    pub message: Option<String>,
     pub timestamp_ms: u64,
 }
 

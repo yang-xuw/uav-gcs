@@ -9,6 +9,7 @@ import { createShellSlice } from './session/shellSlice';
 import { createTelemetrySlice } from './session/telemetrySlice';
 import type { SessionState } from './session/types';
 import { createWorkspaceSlice } from './session/workspaceSlice';
+import { createConfigurationSlice } from './session/configurationSlice';
 
 export const useSessionStore = create<SessionState>((set, get, api) => {
   const boundedSet: typeof set = (update, replace) => {
@@ -28,5 +29,6 @@ export const useSessionStore = create<SessionState>((set, get, api) => {
     ...createParameterSlice(...args),
     ...createRemoteLogSlice(...args),
     ...createWorkspaceSlice(...args),
+    ...createConfigurationSlice(...args),
   };
 });

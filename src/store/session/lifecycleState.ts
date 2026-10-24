@@ -1,9 +1,17 @@
 import type { SessionStatusEvent } from '../../models/session';
+import type { ParameterActivity } from '../../models/parameters';
 import { withoutKey } from './buffers';
 import { EMPTY_MAVLINK_PROTOCOL_STATS } from './defaults';
 import { sessionScopedDefaults } from './initialState';
 import { pausePlotUiCharts } from './plotState';
 import type { SessionState } from './types';
+import { interruptParameterBatch } from './configurationSlice';
+
+export function interruptParameterActivity(activity: ParameterActivity): ParameterActivity {
+  if (activity.state === 'writing') return { ...activity, state: 'unconfirmed', message: 'Connection closed before save confirmation. Read the value after reconnecting.' };
+  if (activity.state === 'loading') return { ...activity, state: 'error', message: 'Parameter download interrupted by disconnection.' };
+  return activity;
+}
 
 /** Enumerated from the same defaults used to create the store, so cleanup cannot omit a map. */
 export function removeSessionData(state: SessionState, sessionId: string): Partial<SessionState> {
@@ -47,10 +55,14 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     patch.repeatSendBySession = withoutKey(state.repeatSendBySession, id);
   }
   if (stopped && state.parameterActivityBySession[id]) {
-    patch.parameterActivityBySession = { ...state.parameterActivityBySession, [id]: Object.fromEntries(Object.entries(state.parameterActivityBySession[id]).map(([key, activity]) => [key,
-      activity.state === 'writing' ? { ...activity, state: 'unconfirmed' as const, message: 'Connection closed before save confirmation. Read the value after reconnecting.' }
-        : activity.state === 'loading' ? { ...activity, state: 'error' as const, message: 'Parameter download interrupted by disconnection.' } : activity,
-    ])) };
+    patch.parameterActivityBySession = { ...state.parameterActivityBySession, [id]: Object.fromEntries(
+      Object.entries(state.parameterActivityBySession[id]).map(([key, activity]) => [key, interruptParameterActivity(activity)]),
+    ) };
+  }
+  if ((starting || stopped) && state.parameterBatchesBySession[id]) {
+    patch.parameterBatchesBySession = { ...state.parameterBatchesBySession, [id]: Object.fromEntries(
+      Object.entries(state.parameterBatchesBySession[id]).map(([key, batch]) => [key, interruptParameterBatch(batch)]),
+    ) };
   }
   if (stopped && state.peersBySession[id]?.some(peer => peer.connected)) {
     patch.peersBySession = {

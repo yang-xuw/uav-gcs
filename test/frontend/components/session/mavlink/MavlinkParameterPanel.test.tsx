@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import MavlinkParameterPanel from '@src/components/session/mavlink/MavlinkParameterPanel';
 import ConfirmDialogHost from '@src/components/ui/ConfirmDialogHost';
 import { useSessionStore } from '@src/store/useSessionStore';
@@ -10,8 +11,8 @@ const bridge = vi.hoisted(() => ({ refresh: vi.fn(), set: vi.fn(), stop: vi.fn()
 vi.mock('@src/services/SessionBridge', () => ({ refreshMavlinkParams: bridge.refresh, setMavlinkParam: bridge.set, cancelMavlinkParameterRefresh: bridge.stop }));
 vi.mock('@src/data/px4ParameterMetadata', async importOriginal => ({ ...await importOriginal<object>(), loadPx4ParameterMetadataPacks: bridge.metadata }));
 
-function heartbeat(systemId: number, px4 = false) {
-  useSessionStore.getState().applyDecodedMessages([{ sessionId: 'params', messageName: 'HEARTBEAT', messageKey: `HEARTBEAT/${systemId}/1`, timestampMs: 100,
+function heartbeat(systemId: number, px4 = false, peerId?: string) {
+  useSessionStore.getState().applyDecodedMessages([{ sessionId: 'params', peerId, messageName: 'HEARTBEAT', messageKey: `HEARTBEAT/${systemId}/1`, timestampMs: 100,
     fields: [{ kind: 'string', key: 'autopilot', value: px4 ? 'MAV_AUTOPILOT_PX4' : 'MAV_AUTOPILOT_GENERIC' }],
     meta: { systemId, componentId: 1, messageId: 0, packetSequence: 1 } }]);
 }
@@ -30,15 +31,25 @@ beforeEach(() => {
   useSessionStore.getState().addSession({ id: 'params', name: 'Flight controller', parser: { id: 'mavlink' }, transport: { kind: 'tcp-client', host: '127.0.0.1', port: 5760 } });
   useSessionStore.getState().setSessionStatusLocally('params', 'connected');
 });
-function hammer() {
+async function hammer() {
   heartbeat(2); useSessionStore.getState().applyMavlinkParams(hammerParameters);
-  return renderPanel();
+  return renderLoadedPanel();
 }
 function renderPanel() {
-  return render(<><MavlinkParameterPanel sessionId="params" /><ConfirmDialogHost /></>);
+  return render(<StrictMode><MavlinkParameterPanel sessionId="params" /><ConfirmDialogHost /></StrictMode>);
+}
+async function renderLoadedPanel() {
+  const deviceValues = Object.values(useSessionStore.getState().mavlinkParamsBySession.params ?? {});
+  bridge.refresh.mockImplementation(async (_session, peerId, target) => {
+    const values = deviceValues.filter(param => param.peerId === peerId && param.systemId === target.systemId && param.componentId === target.componentId);
+    useSessionStore.getState().applyMavlinkParams(values);
+    useSessionStore.getState().applyParameterActivity([{ sessionId: 'params', peerId, systemId: target.systemId, componentId: target.componentId,
+      protocol: values[0]?.protocol ?? 'standard', state: 'ready', received: values.length, total: values.length, timestampMs: Date.now() }]);
+  });
+  await act(async () => { renderPanel(); });
 }
 it('groups named parents and children, searches descriptions, and keeps metadata out of the toolbar', async () => {
-  hammer();
+  await hammer();
   const nav = screen.getByRole('navigation', { name: 'Parameter groups' });
   expect(within(nav).getByRole('button', { name: /^control/ })).toBeTruthy();
   expect(within(nav).getByRole('button', { name: /^roll/ })).toBeTruthy();
@@ -51,7 +62,7 @@ it('groups named parents and children, searches descriptions, and keeps metadata
   expect(screen.getByLabelText('Parameter protocol')).toBeTruthy();
 });
 it('edits and transmits an exact uint64 string and waits for explicit save acknowledgement', async () => {
-  hammer();
+  await hammer();
   fireEvent.change(screen.getByRole('textbox', { name: 'Search parameters' }), { target: { value: 'serial' } });
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
   fireEvent.change(screen.getByLabelText('New value'), { target: { value: '18446744073709551614' } });
@@ -65,14 +76,14 @@ it('edits and transmits an exact uint64 string and waits for explicit save ackno
   expect(screen.getByText('Waiting for confirmation…')).toBeTruthy();
   expect(screen.queryByText('Saved to device')).toBeNull();
   act(() => useSessionStore.getState().applyParameterActivity([{ sessionId: 'params', systemId: 2, componentId: 1, protocol: 'hammer', state: 'saved',
-    received: 8, total: 8, parameterId: 120, requestId: payload.requestId, timestampMs: 121 }]));
+    received: 8, total: 8, parameterId: 120, requestId: payload.requestId, timestampMs: Date.now() }]));
   await screen.findByText('Saved to device');
 });
 it('shows storage failure separately and can save the same RAM value using a new request', async () => {
-  hammer();
+  await hammer();
   fireEvent.click(screen.getByRole('button', { name: /control.rate.roll.kp/ }));
   act(() => useSessionStore.getState().applyParameterActivity([{ sessionId: 'params', systemId: 2, componentId: 1, protocol: 'hammer', state: 'storage-error',
-    received: 8, total: 8, parameterId: 42, requestId: 'old-write', timestampMs: 120, message: 'FRAM failed' }]));
+    received: 8, total: 8, parameterId: 42, requestId: 'old-write', timestampMs: Date.now(), message: 'FRAM failed' }]));
   expect(screen.getByText('RAM updated · save failed')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -81,7 +92,7 @@ it('shows storage failure separately and can save the same RAM value using a new
   expect(bridge.set.mock.calls[0][1].value).toBe(0.15);
 });
 it('prevents incomplete arrays and norm violations before sending a write', async () => {
-  hammer();
+  await hammer();
   fireEvent.change(screen.getByRole('textbox', { name: 'Search parameters' }), { target: { value: 'orientation' } });
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
   fireEvent.change(screen.getByLabelText('New value'), { target: { value: '[0,0,0]' } });
@@ -91,7 +102,7 @@ it('prevents incomplete arrays and norm violations before sending a write', asyn
 });
 it('uses the same view for PX4 with metadata and keeps the write numeric', async () => {
   heartbeat(1, true); useSessionStore.getState().applyMavlinkParams(px4Parameters);
-  renderPanel();
+  await renderLoadedPanel();
   await within(screen.getByRole('navigation', { name: 'Parameter groups' })).findByRole('button', { name: /^Position Control/ });
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
   fireEvent.change(screen.getByLabelText('New value'), { target: { value: '15' } });
@@ -107,7 +118,7 @@ it('uses defined PX4 groups even for a shared name prefix and leaves unknown par
     { ...px4Parameters[0], name: 'MC_ROLLRATE_P', value: 0.15 },
     { ...px4Parameters[0], name: 'MC_UNKNOWN_PARAM', value: 0 },
   ]);
-  renderPanel();
+  await renderLoadedPanel();
   const nav = screen.getByRole('navigation', { name: 'Parameter groups' });
   await within(nav).findByRole('button', { name: /^Mixer Output/ });
   expect(within(nav).getByRole('button', { name: /^Multicopter Rate Control/ })).toBeTruthy();
@@ -120,7 +131,7 @@ it('keeps enum selection and numeric input in sync and saves either directly', a
   heartbeat(1, true);
   const param = { ...px4Parameters[1], name: 'MC_AIRMODE', value: 1 };
   useSessionStore.getState().applyMavlinkParams([param]);
-  renderPanel();
+  await renderLoadedPanel();
   await within(screen.getByRole('navigation', { name: 'Parameter groups' })).findByRole('button', { name: /^Mixer Output/ });
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
   const option = screen.getByRole('combobox', { name: 'Option' }) as HTMLSelectElement;
@@ -147,11 +158,109 @@ it('keeps enum selection and numeric input in sync and saves either directly', a
   await waitFor(() => expect(bridge.set).toHaveBeenCalledTimes(2));
   expect(bridge.set.mock.calls[1][1].value).toBe(3);
 });
-it('refreshes the selected device and preserves cached parameters from other sources', async () => {
+it('automatically refreshes the selected device and preserves cached parameters from other sources', async () => {
   heartbeat(1, true); heartbeat(2); useSessionStore.getState().applyMavlinkParams([...px4Parameters, ...hammerParameters]);
+  await renderLoadedPanel();
+  expect(bridge.refresh).toHaveBeenCalledOnce();
+  fireEvent.change(screen.getByLabelText('Parameter device'), { target: { value: 'local:2/1' } });
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledWith('params', undefined, { systemId: 2, componentId: 1, protocol: 'auto' }));
+  expect(bridge.refresh).toHaveBeenCalledTimes(2);
+  expect(useSessionStore.getState().mavlinkParamsBySession.params[mavlinkParamKey(px4Parameters[0])]).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Parameter device'), { target: { value: 'local:1/1' } });
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledTimes(3));
+});
+it.each([false, true])('waits for a heartbeat, then reads once even in StrictMode (PX4=%s)', async px4 => {
+  renderPanel();
+  expect(bridge.refresh).not.toHaveBeenCalled();
+  act(() => heartbeat(1, px4));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledOnce());
+  expect(bridge.refresh).toHaveBeenCalledWith('params', undefined, { systemId: 1, componentId: 1, protocol: 'auto' });
+  act(() => heartbeat(1, px4));
+  fireEvent.change(screen.getByLabelText('Search parameters'), { target: { value: 'test' } });
+  expect(bridge.refresh).toHaveBeenCalledOnce();
+});
+it('waits for a live connection and requests again after reconnecting', async () => {
+  useSessionStore.getState().setSessionStatusLocally('params', 'idle');
+  heartbeat(1, true);
+  renderPanel();
+  expect(bridge.refresh).not.toHaveBeenCalled();
+  act(() => useSessionStore.getState().setSessionStatusLocally('params', 'connected'));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledOnce());
+  act(() => useSessionStore.getState().applySessionStatus({ sessionId: 'params', status: 'connecting' }));
+  act(() => useSessionStore.getState().applySessionStatus({ sessionId: 'params', status: 'connected' }));
+  expect(bridge.refresh).toHaveBeenCalledOnce();
+  act(() => heartbeat(1, true));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledTimes(2));
+});
+it('uses an existing download when entering and does not start it again on completion', async () => {
+  heartbeat(1, true);
+  const activity = { sessionId: 'params', systemId: 1, componentId: 1, protocol: 'standard' as const, received: 0, total: 2, timestampMs: 100 };
+  useSessionStore.getState().applyParameterActivity([{ ...activity, state: 'loading' }]);
+  const panel = renderPanel();
+  expect(bridge.refresh).not.toHaveBeenCalled();
+  act(() => useSessionStore.getState().applyParameterActivity([{ ...activity, state: 'ready', received: 2, timestampMs: 101 }]));
+  expect(bridge.refresh).not.toHaveBeenCalled();
+  panel.unmount();
+  renderPanel();
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledOnce());
+});
+it('waits for another device on the same link to finish before requesting the selected device', async () => {
+  heartbeat(1, true); heartbeat(2);
+  const activity = { sessionId: 'params', systemId: 1, componentId: 1, protocol: 'standard' as const, received: 0, total: 2, timestampMs: 100 };
+  useSessionStore.getState().applyParameterActivity([{ ...activity, state: 'loading' }]);
   renderPanel();
   fireEvent.change(screen.getByLabelText('Parameter device'), { target: { value: 'local:2/1' } });
+  expect(bridge.refresh).not.toHaveBeenCalled();
+  act(() => useSessionStore.getState().applyParameterActivity([{ ...activity, state: 'ready', received: 2, timestampMs: 101 }]));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledOnce());
+  expect(bridge.refresh.mock.calls[0][2].systemId).toBe(2);
+});
+it('does not loop after a failed request and still supports manual refresh', async () => {
+  bridge.refresh.mockRejectedValueOnce(new Error('Device unavailable'));
+  heartbeat(1, true); renderPanel();
+  await waitFor(() => expect(useSessionStore.getState().workspaceErrorsBySession.params).toContain('Device unavailable'));
+  act(() => heartbeat(1, true));
+  expect(bridge.refresh).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledWith('params', undefined, { systemId: 2, componentId: 1, protocol: 'auto' }));
-  expect(useSessionStore.getState().mavlinkParamsBySession.params[mavlinkParamKey(px4Parameters[0])]).toBeTruthy();
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledTimes(2));
+});
+it('does not duplicate the command if the panel reopens before native progress arrives', async () => {
+  let finish!: () => void;
+  bridge.refresh.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  heartbeat(1, true);
+  const panel = renderPanel();
+  expect(bridge.refresh).toHaveBeenCalledOnce();
+  panel.unmount();
+  renderPanel();
+  expect(bridge.refresh).toHaveBeenCalledOnce();
+  await act(async () => { finish(); });
+  expect(bridge.refresh).toHaveBeenCalledOnce();
+});
+it('waits for a disconnected peer and targets that peer when it returns', async () => {
+  const peer = { peerId: 'device-a', peerAddr: '127.0.0.1:6000', connected: false, connectedAtMs: 1, rxBytes: 0, txBytes: 0 };
+  useSessionStore.getState().applySessionPeers('params', [peer]);
+  heartbeat(2, false, peer.peerId);
+  renderPanel();
+  expect(bridge.refresh).not.toHaveBeenCalled();
+  act(() => useSessionStore.getState().applySessionPeers('params', [{ ...peer, connected: true }]));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledOnce());
+  expect(bridge.refresh).toHaveBeenCalledWith('params', peer.peerId, { systemId: 2, componentId: 1, protocol: 'auto' });
+  act(() => useSessionStore.getState().applySessionPeers('params', [peer]));
+  expect(useSessionStore.getState().parameterActivityBySession.params['device-a:2/1'].state).toBe('error');
+  act(() => useSessionStore.getState().applySessionPeers('params', [{ ...peer, connected: true }]));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledTimes(2));
+});
+
+it('shows metadata and snapshot byte progress while complete parameters are still pending', () => {
+  heartbeat(2);
+  const activity = { sessionId: 'params', systemId: 2, componentId: 1, protocol: 'hammer' as const,
+    state: 'loading' as const, received: 0, total: 234, timestampMs: 100 };
+  useSessionStore.getState().applyParameterActivity([{ ...activity, transfer: { phase: 'metadata', receivedBytes: 224, totalBytes: 448 } }]);
+  renderPanel();
+  expect(screen.getByText('Reading definitions…')).toBeTruthy();
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+  act(() => useSessionStore.getState().applyParameterActivity([{ ...activity, timestampMs: 101, transfer: { phase: 'values', receivedBytes: 100, totalBytes: 1000 } }]));
+  expect(screen.getByText('Reading values…')).toBeTruthy();
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('10');
+  expect(bridge.refresh).not.toHaveBeenCalled();
 });
