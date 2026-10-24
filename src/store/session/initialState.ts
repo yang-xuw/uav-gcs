@@ -15,6 +15,8 @@ export const sessionScopedDefaults = {
   parameterBatchesBySession: {},
   configurationBySession: {},
   radioConfigurationBySession: {},
+  tuningConfigurationBySession: {},
+  tuningTelemetryBySession: {},
   mavlinkShellOutputBySession: {},
   mavlinkProtocolStatsBySession: {},
   channelDescriptorsBySession: {},

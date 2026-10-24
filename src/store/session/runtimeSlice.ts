@@ -5,7 +5,7 @@ import { withoutKey } from './buffers';
 import { interruptParameterActivity, removeSessionData, sessionStatusPatch } from './lifecycleState';
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
-import { applyRadioBatch } from './radioSlice';
+import { applyNamedConfigurationBatch } from '../../services/parameters/configurationDraft';
 
 type Actions = Pick<SessionState,
   'setParserDescriptors'
@@ -135,7 +135,8 @@ export const createRuntimeSlice: StateCreator<SessionState, [], [], Actions> = (
       ]));
       if (Object.keys(batches).some(key => batches[key] !== nextBatches[key])) {
         patch.parameterBatchesBySession = { ...s.parameterBatchesBySession, [sessionId]: nextBatches };
-        patch.radioConfigurationBySession = Object.values(nextBatches).reduce(applyRadioBatch, s.radioConfigurationBySession);
+        patch.radioConfigurationBySession = Object.values(nextBatches).reduce(applyNamedConfigurationBatch, s.radioConfigurationBySession);
+        patch.tuningConfigurationBySession = Object.values(nextBatches).reduce(applyNamedConfigurationBatch, s.tuningConfigurationBySession);
       }
       const activity = s.parameterActivityBySession[sessionId] ?? {};
       const interrupted = Object.fromEntries(Object.entries(activity).map(([key, value]) => {

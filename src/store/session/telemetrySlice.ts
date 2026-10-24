@@ -17,6 +17,7 @@ import { EMPTY_MAVLINK_PROTOCOL_STATS, RATE_WINDOW_MS } from './defaults';
 import { clearMavlinkProtocolStats, updateMavlinkProtocolStatsBatch } from './mavlinkStats';
 import { matchesPeerFilter } from './peerFilters';
 import type { SessionState } from './types';
+import { appendTuningTelemetry, clearTuningTelemetry } from '../../services/tuning/telemetry';
 
 type Actions = Pick<SessionState,
   'applyRawFrames'
@@ -57,6 +58,7 @@ export const createTelemetrySlice: StateCreator<SessionState, [], [], Actions> =
 
       const next = { ...s.decodedGroupsBySession };
       let nextMavlinkStats = s.mavlinkProtocolStatsBySession;
+      let tuningTelemetry = s.tuningTelemetryBySession;
       let mavlinkStatsChanged = false;
       for (const [sid, messages] of Object.entries(bySession)) {
         const groups = { ...(next[sid] ?? {}) };
@@ -109,6 +111,11 @@ export const createTelemetrySlice: StateCreator<SessionState, [], [], Actions> =
 
         next[sid] = groups;
 
+        if (s.sessionsById[sid].parser.id === 'mavlink' && s.sessionsById[sid].transport.kind !== 'file') {
+          const response = appendTuningTelemetry(tuningTelemetry[sid], messages);
+          if (response && response !== tuningTelemetry[sid]) tuningTelemetry = { ...tuningTelemetry, [sid]: response };
+        }
+
         const currentStats = nextMavlinkStats[sid] ?? EMPTY_MAVLINK_PROTOCOL_STATS;
         const updatedStats = updateMavlinkProtocolStatsBatch(currentStats, messages);
         if (updatedStats !== currentStats) {
@@ -121,6 +128,7 @@ export const createTelemetrySlice: StateCreator<SessionState, [], [], Actions> =
       }
       return {
         decodedGroupsBySession: next,
+        tuningTelemetryBySession: tuningTelemetry,
         ...(mavlinkStatsChanged
           ? { mavlinkProtocolStatsBySession: nextMavlinkStats }
           : {}),
@@ -218,6 +226,7 @@ export const createTelemetrySlice: StateCreator<SessionState, [], [], Actions> =
       if (!peerId) {
         return {
           channelSamplesBySession: { ...s.channelSamplesBySession, [sessionId]: {} },
+          tuningTelemetryBySession: { ...s.tuningTelemetryBySession, [sessionId]: clearTuningTelemetry(s.tuningTelemetryBySession[sessionId], null) },
         };
       }
 
@@ -233,6 +242,7 @@ export const createTelemetrySlice: StateCreator<SessionState, [], [], Actions> =
           ...s.channelSamplesBySession,
           [sessionId]: nextSamples,
         },
+        tuningTelemetryBySession: { ...s.tuningTelemetryBySession, [sessionId]: clearTuningTelemetry(s.tuningTelemetryBySession[sessionId], peerId) },
       };
     }),
   setRawFrameLimit: (sessionId, maxFrames) =>

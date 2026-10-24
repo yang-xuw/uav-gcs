@@ -45,6 +45,7 @@ describe('session panel registry', () => {
       'mavlink-radio',
       'mavlink-sdlogs',
       'mavlink-shell',
+      'mavlink-tuning',
       'plot',
       'protocol',
       'terminal',
@@ -125,6 +126,13 @@ describe('session panel registry', () => {
     expect(parameters.Component).not.toBe(actuator.Component);
     expect(actuator.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' } }), capabilities: fullCapabilities })).toBe(true);
     expect(actuator.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' }, transport: { kind: 'file', path: 'flight.ulg', readOnly: true } }), capabilities: fullCapabilities })).toBe(false);
+  });
+
+  it('opens Tuning independently for live MAVLink devices', () => {
+    const tuning = getSessionPanelDescriptor('mavlink-tuning');
+    expect(tuning.label).toBe('Tuning');
+    expect(tuning.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' } }), capabilities: fullCapabilities })).toBe(true);
+    expect(tuning.isAvailable({ config: sessionConfig({ parser: { id: 'mavlink' }, transport: { kind: 'file', path: '/log.ugs', readOnly: true } }), capabilities: fullCapabilities })).toBe(false);
   });
 
   it('offers Shell only for live MAVLink connections', () => {

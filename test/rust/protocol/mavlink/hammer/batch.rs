@@ -7,6 +7,7 @@ struct Firmware {
     sets: Vec<u16>,
     storage_failure: Option<u16>,
     tamper_readback: bool,
+    float_array: Option<Vec<u8>>,
 }
 impl Firmware {
     fn new() -> Self {
@@ -19,6 +20,7 @@ impl Firmware {
             sets: vec![],
             storage_failure: None,
             tamper_readback: false,
+            float_array: None,
         }
     }
     fn request(frame: &[u8]) -> Request {
@@ -61,6 +63,34 @@ impl Firmware {
         };
         let (id, name, value) = &mut self.fields[index];
         response.parameter = *id;
+        if let Some(array) = self.float_array.as_mut().filter(|_| index == 0) {
+            response.mavtype = FromPrimitive::from_u8(6).unwrap();
+            response.element_count = 3;
+            response.value_size = 12;
+            let bytes = if operation == 2 {
+                self.sets.push(*id);
+                *array = request.data[..12].to_vec();
+                if self.storage_failure == Some(*id) {
+                    response.result = FromPrimitive::from_u8(6).unwrap();
+                }
+                array.clone()
+            } else {
+                match request.field as u8 {
+                    0 => array.clone(),
+                    1 => name.as_bytes().to_vec(),
+                    4 => vec![0; 12],
+                    2 | 3 => vec![],
+                    _ => {
+                        response.result = FromPrimitive::from_u8(10).unwrap();
+                        vec![]
+                    }
+                }
+            };
+            response.total_size = bytes.len() as u32;
+            response.length = bytes.len() as u8;
+            response.data[..bytes.len()].copy_from_slice(&bytes);
+            return response;
+        }
         response.mavtype = FromPrimitive::from_u8(3).unwrap();
         response.element_count = 1;
         response.value_size = 4;
@@ -300,4 +330,133 @@ fn armed_or_stale_devices_cannot_start_and_arming_stops_further_writes() {
     assert_eq!(status(&output).unwrap().items[0].state, "saved");
     assert_eq!(status(&output).unwrap().state, "failed");
     assert!(output.pending_tx.is_empty());
+}
+
+fn setup_tuning() -> (MavlinkAdapter, Firmware, Value) {
+    let (mut adapter, mut firmware, mut request) = setup();
+    firmware.fields[0].1 = "control.pid.rate_kp";
+    firmware.float_array = Some(
+        [1.0f32, 2.0, 3.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+    );
+    let record = adapter.parameters.hammer.records.get_mut(&0x304).unwrap();
+    record.name = "control.pid.rate_kp".into();
+    record.value = json!([1.0, 2.0, 3.0]);
+    record.param_type = "HAMMER_PARAM_TYPE_6".into();
+    record.element_count = Some(3);
+    record.value_size = Some(12);
+    record.metadata =
+        Some(json!({ "unit": "", "description": "", "defaultValue": [0.0, 0.0, 0.0] }));
+    request["baseline"][0]["value"] = json!([1.0, 2.0, 3.0]);
+    request["writes"] = json!([{ "parameterId": 0x304, "value": [1.5, 2.0, 3.0] }]);
+    request["purpose"] = json!("tuning");
+    adapter
+        .parameters
+        .heartbeats
+        .insert((1, 1), (true, now_millis()));
+    (adapter, firmware, request)
+}
+
+#[test]
+fn tuning_can_save_and_verify_full_gain_arrays_while_armed() {
+    let (mut adapter, mut firmware, request) = setup_tuning();
+    let frames = adapter.start_parameter_batch(Some(&request)).unwrap();
+    let done = finish(&mut adapter, &mut firmware, frames);
+    assert_eq!(done.state, "complete");
+    assert_eq!(done.items[0].state, "verified");
+    assert_eq!(firmware.sets, vec![0x304]);
+    assert_eq!(
+        firmware.float_array.unwrap(),
+        [1.5f32, 2.0, 3.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn tuning_rejects_non_runtime_settings_and_unknown_purposes() {
+    for name in [
+        "motor.output[0].position",
+        "control.attitude.takeover_branch",
+        "control.trajectory.circle_radius",
+        "control.pid.unknown",
+    ] {
+        let (mut adapter, _, request) = setup_tuning();
+        adapter
+            .parameters
+            .heartbeats
+            .insert((1, 1), (false, now_millis()));
+        adapter
+            .parameters
+            .hammer
+            .records
+            .get_mut(&0x304)
+            .unwrap()
+            .name = name.into();
+        assert!(
+            adapter.start_parameter_batch(Some(&request)).is_err(),
+            "{name}"
+        );
+    }
+    let (mut adapter, _, mut request) = setup();
+    request["purpose"] = json!("allowAnything");
+    assert!(adapter.start_parameter_batch(Some(&request)).is_err());
+}
+
+#[test]
+fn tuning_rejects_mixed_actuator_writes_and_incompatible_gain_shapes() {
+    let (mut adapter, _, mut request) = setup_tuning();
+    request["writes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"parameterId":0x640,"value":1}));
+    assert!(adapter.start_parameter_batch(Some(&request)).is_err());
+    let (mut adapter, _, mut request) = setup_tuning();
+    let record = adapter.parameters.hammer.records.get_mut(&0x304).unwrap();
+    record.element_count = Some(1);
+    record.value_size = Some(4);
+    record.value = json!(1.0);
+    request["baseline"][0]["value"] = json!(1.0);
+    request["writes"][0]["value"] = json!(2.0);
+    assert!(adapter.start_parameter_batch(Some(&request)).is_err());
+}
+
+#[test]
+fn tuning_still_stops_on_stale_heartbeats_conflicts_and_storage_failures() {
+    let (mut adapter, mut firmware, request) = setup_tuning();
+    adapter
+        .parameters
+        .heartbeats
+        .insert((1, 1), (true, now_millis().saturating_sub(4000)));
+    assert!(adapter.start_parameter_batch(Some(&request)).is_err());
+    adapter
+        .parameters
+        .heartbeats
+        .insert((1, 1), (true, now_millis()));
+    let frames = adapter.start_parameter_batch(Some(&request)).unwrap();
+    let _write = reach_write(&mut adapter, &mut firmware, frames);
+    let output = adapter.on_idle(now_millis() + 4000);
+    assert_eq!(status(&output).unwrap().items[0].state, "unconfirmed");
+    assert!(output.pending_tx.is_empty());
+
+    let (mut adapter, mut firmware, request) = setup_tuning();
+    firmware.float_array = Some(
+        [9.0f32, 2.0, 3.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+    );
+    let frames = adapter.start_parameter_batch(Some(&request)).unwrap();
+    assert_eq!(finish(&mut adapter, &mut firmware, frames).state, "failed");
+    assert!(firmware.sets.is_empty());
+
+    let (mut adapter, mut firmware, request) = setup_tuning();
+    firmware.storage_failure = Some(0x304);
+    let frames = adapter.start_parameter_batch(Some(&request)).unwrap();
+    let done = finish(&mut adapter, &mut firmware, frames);
+    assert_eq!(done.state, "failed");
+    assert_eq!(done.items[0].state, "storage-error");
 }

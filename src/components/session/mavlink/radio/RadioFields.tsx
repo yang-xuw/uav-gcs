@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import { RADIO_KEYS, radioField, type RadioKey, type RadioSnapshot } from '../../../../models/radio';
 import type { ParameterValue } from '../../../../models/parameters';
 import type { ParameterValues } from '../../../../models/parameterConfiguration';
-import { channelOptions, normalizeRadioChannel, radioBound, radioEnumOptions, radioValue } from '../../../../services/radio/configuration';
+import { channelOptions, normalizeRadioChannel, radioEnumOptions } from '../../../../services/radio/configuration';
+import { configurationBound, configurationValue } from '../../../../services/parameters/numericConfiguration';
 import ConfigurationNumberInput from '../parameters/ConfigurationNumberInput';
 
 export interface RadioControls {
@@ -20,9 +21,9 @@ export function InputBar({ value, label }: { value: number | null; label: string
 }
 export function ChannelRow({ fieldKey, channels, ...controls }: RadioControls & { fieldKey: RadioKey; channels: Array<number | null> }) {
   const field = radioField(fieldKey), { param, error } = controls.snapshot.bindings[fieldKey];
-  const value = radioValue(controls.snapshot, controls.values, fieldKey), options = channelOptions(controls.snapshot, fieldKey);
+  const value = configurationValue(controls.snapshot, controls.values, fieldKey), options = channelOptions(controls.snapshot, fieldKey);
   const channel = typeof value === 'number' ? value : null;
-  const shared = channel !== null && channel > 0 ? RADIO_KEYS.filter(key => key !== fieldKey && radioField(key).channel && radioValue(controls.snapshot, controls.values, key) === channel).map(key => radioField(key).label) : [];
+  const shared = channel !== null && channel > 0 ? RADIO_KEYS.filter(key => key !== fieldKey && radioField(key).channel && configurationValue(controls.snapshot, controls.values, key) === channel).map(key => radioField(key).label) : [];
   return <div className="radio-mapping-row">
     <label htmlFor={`radio-${fieldKey}`} className="min-w-0 text-xs text-slate-200" title={field.name}>{field.label}
       {shared.length > 0 && <span className="ml-1.5 text-amber-400" title={`Shared with ${shared.join(', ')}. Shared channels are allowed.`} aria-label={`${field.label} shares its channel`}>·</span>}</label>
@@ -39,9 +40,9 @@ export function ChannelRow({ fieldKey, channels, ...controls }: RadioControls & 
 export function RadioNumber({ fieldKey, label, index, unit, scale = 1, ...controls }: RadioControls & {
   fieldKey: RadioKey; label: string; index?: number; unit: string; scale?: number;
 }) {
-  const { param, error } = controls.snapshot.bindings[fieldKey], raw = radioValue(controls.snapshot, controls.values, fieldKey);
+  const { param, error } = controls.snapshot.bindings[fieldKey], raw = configurationValue(controls.snapshot, controls.values, fieldKey);
   const value = index === undefined ? raw : Array.isArray(raw) ? raw[index] : undefined;
-  const minimum = radioBound(param, 'min', index), maximum = radioBound(param, 'max', index);
+  const minimum = configurationBound(param, 'min', index), maximum = configurationBound(param, 'max', index);
   const title = error ?? `${radioField(fieldKey).name}${minimum !== undefined ? ` · Min ${minimum * scale} ${unit}` : ''}${maximum !== undefined ? ` · Max ${maximum * scale} ${unit}` : ''}`;
   return <div className="min-w-0"><ConfigurationNumberInput label={label} value={value} unit={unit} scale={scale} title={title}
     disabled={controls.disabled || Boolean(error) || param?.metadata?.readOnly} onChange={value => {
@@ -50,8 +51,8 @@ export function RadioNumber({ fieldKey, label, index, unit, scale = 1, ...contro
     }} />{error && <p className="mt-1 text-2xs text-slate-500">{error}</p>}</div>;
 }
 export function ReceiverSettings(controls: RadioControls) {
-  const { param, error } = controls.snapshot.bindings.port, value = radioValue(controls.snapshot, controls.values, 'port');
-  const enums = radioEnumOptions(param), min = radioBound(param, 'min'), max = radioBound(param, 'max');
+  const { param, error } = controls.snapshot.bindings.port, value = configurationValue(controls.snapshot, controls.values, 'port');
+  const enums = radioEnumOptions(param), min = configurationBound(param, 'min'), max = configurationBound(param, 'max');
   const options = enums.length ? enums : min !== undefined && max !== undefined && min >= 0 && max <= 256 && max >= min
     ? Array.from({ length: Math.floor(max) - Math.ceil(min) + 1 }, (_, i) => ({ value: i + Math.ceil(min), label: i + Math.ceil(min) === 0 ? 'Disabled' : `Port ${i + Math.ceil(min)}` })) : [];
   return <div className="space-y-4 text-xs"><p className="font-medium text-slate-200">Receiver settings</p>

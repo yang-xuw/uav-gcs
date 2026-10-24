@@ -5,9 +5,9 @@ function makeId() {
   return `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function defaultConfig(paused = false): PlotChartConfig {
+export function defaultConfig(paused = false, id = makeId()): PlotChartConfig {
   return {
-    id: makeId(),
+    id,
     selectedMessageName: '',
     selectedChannelKeys: [],
     xAxisChannelKey: '',

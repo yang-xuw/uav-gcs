@@ -2,6 +2,102 @@ use super::files::detect_remote_log_extension;
 use super::parameters::{decode_param_value, encode_param_value};
 use super::*;
 
+#[test]
+fn tuning_telemetry_fixture_matches_wire_decoding() {
+    use mavlink::dialects::ardupilotmega as common;
+    let messages = [
+        MavMessage::ATTITUDE(common::ATTITUDE_DATA {
+            time_boot_ms: 1000,
+            roll: 0.1,
+            pitch: -0.2,
+            yaw: 3.12,
+            rollspeed: 0.3,
+            pitchspeed: -0.4,
+            yawspeed: 0.5,
+        }),
+        MavMessage::ATTITUDE_QUATERNION(common::ATTITUDE_QUATERNION_DATA {
+            time_boot_ms: 1001,
+            q1: 1.0,
+            q2: 0.0,
+            q3: 0.0,
+            q4: 0.0,
+            rollspeed: 0.2,
+            pitchspeed: 0.3,
+            yawspeed: -0.4,
+            ..Default::default()
+        }),
+        MavMessage::ATTITUDE_TARGET(common::ATTITUDE_TARGET_DATA {
+            time_boot_ms: 1002,
+            q: [1.0, 0.0, 0.0, 0.0],
+            body_roll_rate: 0.1,
+            body_pitch_rate: 0.2,
+            body_yaw_rate: 0.3,
+            thrust: 0.5,
+            type_mask: common::AttitudeTargetTypemask::empty(),
+        }),
+        MavMessage::LOCAL_POSITION_NED(common::LOCAL_POSITION_NED_DATA {
+            time_boot_ms: 1003,
+            x: 1.0,
+            y: 2.0,
+            z: -3.0,
+            vx: 0.1,
+            vy: 0.2,
+            vz: -0.3,
+        }),
+        MavMessage::POSITION_TARGET_LOCAL_NED(common::POSITION_TARGET_LOCAL_NED_DATA {
+            time_boot_ms: 1004,
+            x: 1.5,
+            y: 2.5,
+            z: -3.5,
+            vx: 0.2,
+            vy: 0.3,
+            vz: -0.4,
+            coordinate_frame: common::MavFrame::MAV_FRAME_LOCAL_NED,
+            type_mask: common::PositionTargetTypemask::POSITION_TARGET_TYPEMASK_Y_IGNORE
+                | common::PositionTargetTypemask::POSITION_TARGET_TYPEMASK_VZ_IGNORE,
+            ..Default::default()
+        }),
+        MavMessage::ATTITUDE_TARGET(common::ATTITUDE_TARGET_DATA {
+            time_boot_ms: 1005,
+            q: [1.0, 0.0, 0.0, 0.0],
+            body_roll_rate: 0.2,
+            type_mask:
+                common::AttitudeTargetTypemask::ATTITUDE_TARGET_TYPEMASK_BODY_PITCH_RATE_IGNORE
+                    | common::AttitudeTargetTypemask::ATTITUDE_TARGET_TYPEMASK_ATTITUDE_IGNORE,
+            ..Default::default()
+        }),
+    ];
+    let mut adapter = MavlinkAdapter::new();
+    let mut decoded = Vec::new();
+    for (index, message) in messages.into_iter().enumerate() {
+        let mut raw = MAVLinkV2MessageRaw::new();
+        raw.serialize_message(
+            MavHeader {
+                system_id: 2,
+                component_id: 1,
+                sequence: index as u8,
+            },
+            &message,
+        );
+        let output = adapter.on_rx(raw.as_slice(), 0);
+        assert_eq!(output.decoded_messages.len(), 1);
+        let mut message = output.decoded_messages.into_iter().next().unwrap();
+        message.session_id = "tuning".into();
+        message.timestamp_ms = 100_000 + index as u64;
+        decoded.push(message);
+    }
+    let rendered = format!("// Generated from MAVLink wire decoding. Update with UPDATE_TUNING_TELEMETRY=1 cargo test tuning_telemetry_fixture.\nimport type {{ DecodedMessage }} from '@src/models/session';\n\nexport const tuningTelemetryMessages = {} satisfies DecodedMessage[];\n", serde_json::to_string_pretty(&decoded).unwrap());
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../test/frontend/fixtures/tuningTelemetry.generated.ts");
+    if std::env::var_os("UPDATE_TUNING_TELEMETRY").is_some() {
+        std::fs::write(&path, &rendered).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).expect("Generate the tuning telemetry fixture"),
+        rendered
+    );
+}
+
 fn catalog(output: &ProtocolOutput) -> Option<&Vec<RemoteLogEntry>> {
     output.protocol_events.iter().find_map(|event| match event {
         ProtocolEvent::RemoteLogCatalog(entries) => Some(entries),

@@ -18,14 +18,16 @@ const telemetryMaps = [
   'mavlinkShellOutputBySession',
   'parameterActivityBySession',
   'parameterDefinitionsBySession',
-  'parameterBatchesBySession', 'configurationBySession', 'radioConfigurationBySession',
+  'parameterBatchesBySession', 'configurationBySession', 'radioConfigurationBySession', 'tuningConfigurationBySession', 'tuningTelemetryBySession',
 ] as const;
 
 function usage(state: SessionState, id: string): CacheUsage {
-  const buffers = Object.values(state.channelSamplesBySession[id] ?? {});
+  const tuning = state.tuningTelemetryBySession[id];
+  const buffers = [...Object.values(state.channelSamplesBySession[id] ?? {}), ...Object.values(tuning?.samples ?? {})];
   return {
     estimatedBytes: buffers.reduce((sum, buffer) => sum + buffer.estimatedBytes, 0)
-      + telemetryMaps.filter(key => key !== 'channelSamplesBySession')
+      + (tuning ? estimatedBytes(tuning.angles) + estimatedBytes(tuning.timing) + Object.keys(tuning.samples).reduce((sum, key) => sum + 32 + key.length * 2, 0) : 0)
+      + telemetryMaps.filter(key => key !== 'channelSamplesBySession' && key !== 'tuningTelemetryBySession')
         .reduce((sum, key) => sum + (state[key][id] === undefined ? 0 : estimatedBytes(state[key][id])), 0),
     samples: buffers.reduce((sum, buffer) => sum + buffer.length, 0),
     rawFrames: state.rawFramesBySession[id]?.length ?? 0,
@@ -47,16 +49,25 @@ function trimLiveHistory(state: SessionState, id: string, excess: number): Sessi
     mavlinkShellOutputBySession: { ...state.mavlinkShellOutputBySession, [id]: shell.slice(droppedShell) },
   };
   let samples = state.channelSamplesBySession[id] ?? {};
+  const tuning = state.tuningTelemetryBySession[id];
+  let responseSamples = tuning?.samples ?? {};
   let evictedSamples = 0;
   // Trim the oldest channel history first; retain current data when possible.
-  const ordered = Object.entries(samples).sort(([, a], [, b]) => (a.at(0)?.timestampMs ?? Infinity) - (b.at(0)?.timestampMs ?? Infinity));
-  for (const [key, buffer] of ordered) {
+  const ordered = [...Object.entries(samples).map(([key, buffer]) => ({ key, buffer, response: false })),
+    ...Object.entries(responseSamples).map(([key, buffer]) => ({ key, buffer, response: true }))]
+    .sort((a, b) => (a.buffer.at(0)?.timestampMs ?? Infinity) - (b.buffer.at(0)?.timestampMs ?? Infinity));
+  for (const { key, buffer, response } of ordered) {
     if (excess <= 0) break;
     // Retained buffers share chunks; release whole chunks to free actual backing arrays.
     const count = Math.min(buffer.length, (Math.ceil(excess / buffer.bytesPerSample / 1024) + 1) * 1024);
     const next = buffer.retainLast(buffer.length - count);
-    if (!evictedSamples) samples = { ...samples };
-    samples[key] = next;
+    if (response) {
+      if (responseSamples === tuning?.samples) responseSamples = { ...responseSamples };
+      responseSamples[key] = next;
+    } else {
+      if (samples === state.channelSamplesBySession[id]) samples = { ...samples };
+      samples[key] = next;
+    }
     evictedSamples += count;
     excess -= buffer.estimatedBytes - next.estimatedBytes;
   }
@@ -65,6 +76,7 @@ function trimLiveHistory(state: SessionState, id: string, excess: number): Sessi
     ...state,
     rawFramesBySession: trimmed.frames === frames ? state.rawFramesBySession : { ...state.rawFramesBySession, [id]: trimmed.frames },
     channelSamplesBySession: samples === state.channelSamplesBySession[id] ? state.channelSamplesBySession : { ...state.channelSamplesBySession, [id]: samples },
+    tuningTelemetryBySession: !tuning || responseSamples === tuning.samples ? state.tuningTelemetryBySession : { ...state.tuningTelemetryBySession, [id]: { ...tuning, samples: responseSamples } },
     cacheUsageBySession: {
       ...state.cacheUsageBySession, [id]: {
         ...old,

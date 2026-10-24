@@ -82,7 +82,7 @@ export function createPlotSeriesOptions(
     width: 1.6,
     points: { show: false },
     spanGaps: true,
-    ...(field.channelKey.startsWith('$derived/') ? { paths: unorderedXYPathBuilder } : {}),
+    ...(field.channelKey.startsWith('$derived/') || field.channelKey.startsWith('$tuning/') ? { paths: unorderedXYPathBuilder } : {}),
     ...(faceted
       ? {
         paths: unorderedXYPathBuilder,

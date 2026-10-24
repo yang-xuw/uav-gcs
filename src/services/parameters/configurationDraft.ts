@@ -1,5 +1,18 @@
-import type { ConfigurationField, ParameterConfigurationDraft, ParameterValueEquals, ParameterValues } from '../../models/parameterConfiguration';
-import { parameterBatchActive, type ParameterBatchProgress } from '../../models/parameters';
+import { sameConfigurationValue, type ConfigurationField, type NamedConfigurationDraft, type ParameterConfigurationDraft, type ParameterValueEquals, type ParameterValues } from '../../models/parameterConfiguration';
+import { parameterBatchActive, parameterSourceKey, type ParameterBatchProgress } from '../../models/parameters';
+
+export function namedConfigurationEqual(draft: NamedConfigurationDraft): ParameterValueEquals {
+  return (id, a, b) => sameConfigurationValue(a, b, draft.fields[id]?.float32);
+}
+export function namedConfigurationFields(draft: NamedConfigurationDraft): ReadonlyMap<number, ConfigurationField> {
+  return new Map(Object.entries(draft.fields).map(([id, field]) => [Number(id), field]));
+}
+export function applyNamedConfigurationBatch<D extends NamedConfigurationDraft>(state: Record<string, { targets: Record<string, D> }>, event: ParameterBatchProgress): typeof state {
+  const target = parameterSourceKey(event), config = state[event.sessionId], draft = config?.targets[target];
+  if (!draft || !event.items.some(item => draft.fields[item.parameterId]?.name === item.name)) return state;
+  const next = settleConfigurationDraft(draft, event, namedConfigurationFields(draft), namedConfigurationEqual(draft));
+  return { ...state, [event.sessionId]: { targets: { ...config.targets, [target]: { ...next, lastBatch: event } } } };
+}
 
 export function settleConfigurationDraft<D extends ParameterConfigurationDraft>(draft: D, batch: ParameterBatchProgress | undefined,
   fields: ReadonlyMap<number, Pick<ConfigurationField, 'name' | 'restart'>>, equal: ParameterValueEquals, current?: ParameterValues): D {

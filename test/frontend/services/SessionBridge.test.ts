@@ -1,4 +1,4 @@
-import { querySessionMessage, refreshMavlinkParams, setMavlinkParam } from '@src/services/SessionBridge';
+import { querySessionMessage, refreshMavlinkParams, saveParameterBatch, setMavlinkParam } from '@src/services/SessionBridge';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -20,6 +20,14 @@ describe('MAVLink parameter routing', () => {
     expect(invoke).toHaveBeenCalledWith('send_session_protocol_command', {
       request: { sessionId: 'session', peerId: 'peer-b', commandId: 'mavlink.params.set', payload },
     });
+  });
+
+  it('passes an explicit tuning purpose to native batch validation without changing ordinary saves', async () => {
+    const target = { peerId: 'peer-b', systemId: 2, componentId: 1 }, baseline = [{ parameterId: 123, value: [1, 2, 3] }], writes = [{ parameterId: 123, value: [1.5, 2, 3] }];
+    await saveParameterBatch('session', target, 'live-save', baseline, writes, 'hash', 'tuning');
+    expect(invoke).toHaveBeenLastCalledWith('send_session_protocol_command', { request: { sessionId: 'session', peerId: 'peer-b', commandId: 'mavlink.params.batch', payload: { batchId: 'live-save', systemId: 2, componentId: 1, baseline, writes, metadataHash: 'hash', purpose: 'tuning' } } });
+    await saveParameterBatch('session', target, 'ordinary-save', baseline, writes, 'hash');
+    expect(invoke.mock.calls.at(-1)![1].request.payload.purpose).toBeUndefined();
   });
 });
 

@@ -3,7 +3,7 @@ import { ACTUATOR_FIELD_BY_ID, sameActuatorValue, type ActuatorDraft, type Vehic
 import { parameterBatchActive, parameterSourceKey, type ParameterBatchProgress } from '../../models/parameters';
 import type { SessionState } from './types';
 import { editConfigurationDraft, settleConfigurationDraft, syncConfigurationDraft } from '../../services/parameters/configurationDraft';
-import { applyRadioBatch } from './radioSlice';
+import { applyNamedConfigurationBatch } from '../../services/parameters/configurationDraft';
 
 type Actions = Pick<SessionState, 'applyParameterBatches' | 'applyParameterDefinitions' | 'syncActuatorDraft' | 'editActuatorDraft'
   | 'updateActuatorView' | 'resetActuatorDraft' | 'resolveActuatorConflict'>;
@@ -44,19 +44,20 @@ export const createConfigurationSlice: StateCreator<SessionState, [], [], Action
   })),
   applyParameterBatches: events => set(state => {
     const batches = { ...state.parameterBatchesBySession }, configurations = { ...state.configurationBySession };
-    let radioConfigurations = state.radioConfigurationBySession;
+    let radioConfigurations = state.radioConfigurationBySession, tuningConfigurations = state.tuningConfigurationBySession;
     for (const event of events) {
       if (!state.sessionsById[event.sessionId]) continue;
       const target = parameterSourceKey(event), previous = batches[event.sessionId]?.[target];
       if (previous && previous.timestampMs > event.timestampMs) continue;
       batches[event.sessionId] = { ...batches[event.sessionId], [target]: event };
-      radioConfigurations = applyRadioBatch(radioConfigurations, event);
+      radioConfigurations = applyNamedConfigurationBatch(radioConfigurations, event);
+      tuningConfigurations = applyNamedConfigurationBatch(tuningConfigurations, event);
       if (parameterBatchActive(event)) continue;
       const config: VehicleConfigurationState | undefined = configurations[event.sessionId], draft = config?.targets[target];
       if (!draft) continue;
       const next = settleConfigurationDraft(draft, event, ACTUATOR_FIELD_BY_ID, sameActuatorValue);
       if (next !== draft) configurations[event.sessionId] = { ...config, targets: { ...config.targets, [target]: next } };
     }
-    return { parameterBatchesBySession: batches, configurationBySession: configurations, radioConfigurationBySession: radioConfigurations };
+    return { parameterBatchesBySession: batches, configurationBySession: configurations, radioConfigurationBySession: radioConfigurations, tuningConfigurationBySession: tuningConfigurations };
   }),
 });

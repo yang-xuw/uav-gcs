@@ -6,7 +6,7 @@ import { sessionScopedDefaults } from './initialState';
 import { pausePlotUiCharts } from './plotState';
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
-import { applyRadioBatch } from './radioSlice';
+import { applyNamedConfigurationBatch } from '../../services/parameters/configurationDraft';
 
 export function interruptParameterActivity(activity: ParameterActivity): ParameterActivity {
   if (activity.state === 'writing') return { ...activity, state: 'unconfirmed', message: 'Connection closed before save confirmation. Read the value after reconnecting.' };
@@ -37,6 +37,7 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     messageInspectorBySession: withoutKey(state.messageInspectorBySession, id),
     cacheErrorsBySession: withoutKey(state.cacheErrorsBySession, id),
     channelSamplesBySession: { ...state.channelSamplesBySession, [id]: {} },
+    tuningTelemetryBySession: withoutKey(state.tuningTelemetryBySession, id),
     decodedGroupsBySession: { ...state.decodedGroupsBySession, [id]: {} },
     channelDescriptorsBySession: { ...state.channelDescriptorsBySession, [id]: [] },
     mavlinkProtocolStatsBySession: { ...state.mavlinkProtocolStatsBySession, [id]: EMPTY_MAVLINK_PROTOCOL_STATS },
@@ -65,7 +66,8 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     patch.parameterBatchesBySession = { ...state.parameterBatchesBySession, [id]: Object.fromEntries(
       Object.entries(state.parameterBatchesBySession[id]).map(([key, batch]) => [key, interruptParameterBatch(batch)]),
     ) };
-    patch.radioConfigurationBySession = Object.values(patch.parameterBatchesBySession[id]).reduce(applyRadioBatch, state.radioConfigurationBySession);
+    patch.radioConfigurationBySession = Object.values(patch.parameterBatchesBySession[id]).reduce(applyNamedConfigurationBatch, state.radioConfigurationBySession);
+    patch.tuningConfigurationBySession = Object.values(patch.parameterBatchesBySession[id]).reduce(applyNamedConfigurationBatch, state.tuningConfigurationBySession);
   }
   if (stopped && state.peersBySession[id]?.some(peer => peer.connected)) {
     patch.peersBySession = {

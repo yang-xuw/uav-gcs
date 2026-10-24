@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { normalizeRadioChannel, nominalModeBin, radioEnumOptions, radioValue, setModeBins, THREE_POSITION_BINS } from '../../../../services/radio/configuration';
+import { normalizeRadioChannel, nominalModeBin, radioEnumOptions, setModeBins, THREE_POSITION_BINS } from '../../../../services/radio/configuration';
+import { configurationValue } from '../../../../services/parameters/numericConfiguration';
 import ConfigurationNumberInput from '../parameters/ConfigurationNumberInput';
 import type { RadioControls } from './RadioFields';
 
@@ -8,8 +9,8 @@ export default function RadioModes({ channels, editor, setEditor, ...controls }:
 }) {
   const [preview, setPreview] = useState<number | null>(null);
   const { param, error } = controls.snapshot.bindings.modeMap;
-  const raw = radioValue(controls.snapshot, controls.values, 'modeMap'), modes = Array.isArray(raw) && raw.length === 6 ? raw : null;
-  const channel = radioValue(controls.snapshot, controls.values, 'mode');
+  const raw = configurationValue(controls.snapshot, controls.values, 'modeMap'), modes = Array.isArray(raw) && raw.length === 6 ? raw : null;
+  const channel = configurationValue(controls.snapshot, controls.values, 'mode');
   const live = typeof channel === 'number' ? channels[channel - 1] ?? null : null;
   const position = preview ?? (live !== null ? normalizeRadioChannel(live) : null), bin = position !== null ? nominalModeBin(position) : null;
   const rows = editor === 'three' ? THREE_POSITION_BINS : Array.from({ length: 6 }, (_, i) => [i]);

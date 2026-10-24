@@ -11,6 +11,7 @@ import type { SessionState } from './session/types';
 import { createWorkspaceSlice } from './session/workspaceSlice';
 import { createConfigurationSlice } from './session/configurationSlice';
 import { createRadioSlice } from './session/radioSlice';
+import { createTuningSlice } from './session/tuningSlice';
 
 export const useSessionStore = create<SessionState>((set, get, api) => {
   const boundedSet: typeof set = (update, replace) => {
@@ -32,5 +33,6 @@ export const useSessionStore = create<SessionState>((set, get, api) => {
     ...createWorkspaceSlice(...args),
     ...createConfigurationSlice(...args),
     ...createRadioSlice(...args),
+    ...createTuningSlice(...args),
   };
 });

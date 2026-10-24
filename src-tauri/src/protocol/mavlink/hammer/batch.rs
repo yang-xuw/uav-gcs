@@ -6,6 +6,22 @@ use serde::Deserialize;
 const HEARTBEAT_MAX_AGE_MS: u64 = 3000;
 const MAX_FIELDS: usize = 512;
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum BatchPurpose {
+    #[default]
+    Configuration,
+    Tuning,
+}
+impl BatchPurpose {
+    fn heartbeat_error(self) -> &'static str {
+        match self {
+            Self::Configuration => "A fresh disarmed heartbeat is required to save configuration",
+            Self::Tuning => "A fresh heartbeat is required to save tuning parameters",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
@@ -22,6 +38,8 @@ struct BatchRequest {
     writes: Vec<Entry>,
     #[serde(default)]
     metadata_hash: Option<String>,
+    #[serde(default)]
+    purpose: BatchPurpose,
 }
 struct Expected {
     id: u16,
@@ -33,6 +51,29 @@ struct Expected {
     metadata: Option<Value>,
 }
 impl Expected {
+    fn runtime_tuning(&self) -> bool {
+        let count = match self.name.as_str() {
+            "control.pid.rate_kp"
+            | "control.pid.rate_ki"
+            | "control.pid.rate_kd"
+            | "control.pid.attitude_kp"
+            | "control.pid.position_kp"
+            | "control.pid.velocity_kp"
+            | "control.pid.velocity_ki"
+            | "control.pid.velocity_kd" => 3,
+            "control.pid.derivative_hz"
+            | "control.hover_thrust"
+            | "control.limit.max_rate"
+            | "control.limit.max_torque"
+            | "control.limit.integral_limit"
+            | "control.limit.max_thrust"
+            | "control.limit.max_tilt"
+            | "control.limit.max_velocity"
+            | "control.limit.max_acceleration" => 1,
+            _ => return false,
+        };
+        self.kind == 6 && self.count == count && self.size == count * 4
+    }
     fn prepare(client: &HammerClient, entry: &Entry) -> Result<Self, String> {
         let record = client
             .records
@@ -96,6 +137,7 @@ pub(in crate::protocol::mavlink) struct ParameterBatch {
     index: usize,
     cancelled: bool,
     metadata_hash: Option<String>,
+    purpose: BatchPurpose,
 }
 impl ParameterBatch {
     pub fn retained_bytes(&self) -> usize {
@@ -154,12 +196,18 @@ impl ParameterBatch {
 }
 
 impl MavlinkAdapter {
-    fn parameter_target_disarmed(&self, target: (u8, u8), now: u64) -> bool {
+    fn parameter_batch_target_ready(
+        &self,
+        target: (u8, u8),
+        purpose: BatchPurpose,
+        now: u64,
+    ) -> bool {
         self.parameters
             .heartbeats
             .get(&target)
             .is_some_and(|(armed, seen)| {
-                !armed && now.saturating_sub(*seen) <= HEARTBEAT_MAX_AGE_MS
+                (!armed || purpose == BatchPurpose::Tuning)
+                    && now.saturating_sub(*seen) <= HEARTBEAT_MAX_AGE_MS
             })
     }
     pub(in crate::protocol::mavlink) fn start_parameter_batch(
@@ -176,8 +224,8 @@ impl MavlinkAdapter {
         if target.0 == 0 || target.1 == 0 || self.parameters.hammer.target != target {
             return Err("Read the selected device before saving".into());
         }
-        if !self.parameter_target_disarmed(target, now_millis()) {
-            return Err("A fresh disarmed heartbeat is required to save configuration".into());
+        if !self.parameter_batch_target_ready(target, request.purpose, now_millis()) {
+            return Err(request.purpose.heartbeat_error().into());
         }
         if request.batch_id.is_empty()
             || request.batch_id.len() > 128
@@ -207,6 +255,14 @@ impl MavlinkAdapter {
             .iter()
             .map(|entry| Expected::prepare(client, entry))
             .collect::<Result<Vec<_>, _>>()?;
+        if request.purpose == BatchPurpose::Tuning {
+            if let Some(entry) = writes.iter().find(|entry| !entry.runtime_tuning()) {
+                return Err(format!(
+                    "{} is not a supported runtime tuning parameter",
+                    entry.name
+                ));
+            }
+        }
         let write_ids: HashSet<_> = writes.iter().map(|entry| entry.id).collect();
         if write_ids.len() != writes.len() || !write_ids.is_subset(&baseline_ids) {
             return Err("Each write must have one baseline value".into());
@@ -249,6 +305,7 @@ impl MavlinkAdapter {
             index: 0,
             cancelled: false,
             metadata_hash: client.definition_hash.clone(),
+            purpose: request.purpose,
         };
         let mut output = ProtocolOutput::new();
         self.parameters.hammer.start(target, false, &mut output)?;
@@ -285,13 +342,17 @@ impl MavlinkAdapter {
         output: &mut ProtocolOutput,
     ) {
         let stop = self.parameters.batch.as_ref().is_some_and(|batch| {
-            batch.phase != "verifying" && !self.parameter_target_disarmed(batch.target, now)
+            batch.phase != "verifying"
+                && !self.parameter_batch_target_ready(batch.target, batch.purpose, now)
         });
         if !stop {
             return;
         }
         let mut batch = self.parameters.batch.take().unwrap();
-        let message = "Saving stopped: the device is armed or its heartbeat is stale. Read current values before continuing.".to_string();
+        let message = format!(
+            "Saving stopped: {}. Read current values before continuing.",
+            batch.purpose.heartbeat_error()
+        );
         if batch.phase == "writing" {
             batch.items[batch.index].state = "unconfirmed".into();
             batch.items[batch.index].message = Some(message.clone());
@@ -407,11 +468,14 @@ impl MavlinkAdapter {
         }
         if !terminal
             && batch.index < batch.items.len()
-            && !self.parameter_target_disarmed(batch.target, now_millis())
+            && !self.parameter_batch_target_ready(batch.target, batch.purpose, now_millis())
         {
             terminal = true;
             batch.phase = "failed".into();
-            message = Some("Saving stopped: a fresh disarmed heartbeat is required.".into());
+            message = Some(format!(
+                "Saving stopped: {}.",
+                batch.purpose.heartbeat_error()
+            ));
         }
         if terminal {
             batch.emit(message, output);

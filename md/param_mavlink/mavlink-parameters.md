@@ -6,6 +6,7 @@ CDC 接口或已启用的 MAVLink 串口。参数设置成功后立即保存 FRA
 
 执行器可视化配置的参数表、端口限制和界面校验规则见
 [执行器配置说明](../actuator-configuration.md)。
+控制增益、限幅及运行时生效规则见 [控制调参说明](../control-parameters.md)。
 
 协议定义在
 [`development.xml`](development.xml)。

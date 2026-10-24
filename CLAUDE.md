@@ -324,7 +324,7 @@ for budget scope, defaults, queue sizes and failure behavior.
   metadata adds groups, descriptions, units, ranges, and enum options. Hammer
   records carry device metadata; never replace it with PX4 metadata. Both use
   `models/parameters.ts`, the parameter store slice and one browser/editor.
-- The Parameters, Actuator and Radio pages request once when each opens or its target/connection changes,
+- The Parameters, Actuator, Radio and Tuning pages request once when each opens or its target/connection changes,
   after a live target is available. Reuse in-flight downloads; publish loading
   before invoking IPC so navigation cannot submit duplicate requests. Failures
   stay visible for manual Refresh rather than triggering an automatic loop.
@@ -341,7 +341,7 @@ for budget scope, defaults, queue sizes and failure behavior.
   SET still writes the entire array. Preserve incomplete drafts and exact 64-bit
   strings. Invalid optional enums attach enumError to that parameter and fall back
   to numeric editing; they must not abort otherwise valid metadata/value downloads.
-- Parameters (`mavlink-params`), Actuator (`mavlink-actuator`) and Radio (`mavlink-radio`) are separate dynamic
+- Parameters (`mavlink-params`), Actuator (`mavlink-actuator`), Radio (`mavlink-radio`) and Tuning (`mavlink-tuning`) are separate dynamic
   tabs, each using `useParameterDevice`. Preserve in-flight downloads and batch saves
   when navigating; entering any configuration page must not interrupt an ongoing transaction.
 - Radio binds the documented `rc.*` and `control.attitude.tilt_rate` names to the
@@ -356,6 +356,36 @@ for budget scope, defaults, queue sizes and failure behavior.
   unconfirmed writes dirty. Radio drafts, views and last saves live in `radioSlice`,
   including interruptions while the page is unmounted. Metadata changes block dirty
   drafts from rebinding to different IDs. Radio reuses native batch preflight/readback.
+- Radio and Tuning share `numericConfiguration` metadata binding/validation,
+  `useConfigurationEditor` save orchestration and `ConfigurationChanges`. Preserve
+  module-specific view state and validation without copying the transaction controller.
+- Tuning currently contains the 8 gain arrays, rate derivative cutoff and 8 scalar
+  thrust/limit settings from `md/control-parameters.md`. Combine attitude P with rate
+  PID, and position P with velocity PID. Body axes are Roll/Pitch/Yaw; local axes are
+  X/Y/Z with Z up, not geographic N/E. Never synthesize absent I/D terms. Gains are
+  unchanged numeric values; convert only physical rad/rad/s to degrees and normalized
+  thrust to percent in controls and displayed bounds. Integral output limit is shared;
+  max_torque is a rate-controller output scale, never a calibrated N·m quantity.
+- Tuning saves use native batch `purpose: "tuning"`, allowing armed vehicles with a
+  fresh heartbeat. The native layer checks exact supported runtime parameter names
+  and FLOAT32 counts/sizes; do not replace this with a global allow-armed flag or a
+  `control.*` prefix match. Default batches remain disarmed-only. Keep preflight and
+  per-write heartbeat guards, definition/value checks and final readback in both modes.
+  Draft edits do not transmit until Save. Advanced settings are deferred.
+- Tuning response plots consume decoded standard MAVLink messages at store ingestion,
+  scoped by peer/system/component. `ATTITUDE_TARGET` supplies attitude/rate targets;
+  `ATTITUDE` or `ATTITUDE_QUATERNION` supplies feedback. Convert FRD/NED angles and rates
+  to FLU/NWU degrees consistently. Position/velocity compare `POSITION_TARGET_LOCAL_NED`
+  in absolute LOCAL_NED only with `LOCAL_POSITION_NED`, retaining geographic N/E/Down
+  labels rather than equating them with the controller's local XYZ axes.
+- Respect decoded bitflag strings and numeric masks, invalid values and telemetry gaps.
+  Normalize WXYZ quaternions and unwrap continuous roll/yaw; do not apply the display-only
+  repr_offset_q to control feedback. A Rust-generated fixture verifies the decoded shape.
+  `$tuning/` histories use ChannelSampleBuffer and the shared adaptive budget, clear with
+  session lifecycle, and do not enter archives. Never mix devices using unscoped raw
+  channel keys. Reuse PlotController/WebGL with explicit NaN gaps in either renderer.
+  Persist per-axis view settings within generation/time-origin/clear scope; paused plots
+  pin their source and samples. Response plots do not request additional telemetry.
 - Radio input monitoring reads only `RC_CHANNELS` from the selected peer/system/component.
   Respect chancount and UINT16_MAX; missing, invalid, disconnected and >1-second-old
   telemetry is not zero input. Keep raw yaw unchanged. Nominal mode bins and manual

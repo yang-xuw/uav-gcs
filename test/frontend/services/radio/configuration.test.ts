@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { channelOptions, nominalModeBin, normalizeRadioChannel, radioEnumOptions, radioSnapshot, radioValue, setModeBins, supportsThreePositions, validateRadio } from '@src/services/radio/configuration';
+import { channelOptions, nominalModeBin, normalizeRadioChannel, radioEnumOptions, radioSnapshot, setModeBins, supportsThreePositions, validateRadio } from '@src/services/radio/configuration';
+import { configurationValue } from '@src/services/parameters/numericConfiguration';
 import { radioMessage, radioTelemetry } from '@src/services/radio/telemetry';
 import { radioChannels, radioParameters } from '../../fixtures/radio';
 
@@ -8,12 +9,12 @@ it('binds device-assigned IDs by name without substituting defaults or the legac
   const roll = records.find(record => record.name === 'rc.roll')!; roll.value = 12;
   const snapshot = radioSnapshot(records, 'schema');
   expect(snapshot.bindings.roll.param?.parameterId).toBe(roll.parameterId);
-  expect(radioValue(snapshot, snapshot.values, 'roll')).toBe(12);
+  expect(configurationValue(snapshot, snapshot.values, 'roll')).toBe(12);
   records.splice(records.indexOf(roll), 1);
   records.push({ ...roll, name: 'control.rc_map.rc_channels', value: [1, 2, 3, 4, 5, 6, 7], elementCount: 7, valueSize: 28 });
   const missing = radioSnapshot(records);
   expect(missing.bindings.roll.error).toContain('Not supported');
-  expect(radioValue(missing, missing.values, 'roll')).toBeUndefined();
+  expect(configurationValue(missing, missing.values, 'roll')).toBeUndefined();
   expect(missing.values[roll.parameterId!]).toBeUndefined();
 });
 it('isolates missing, unreadable and incompatible settings instead of blocking other settings', () => {

@@ -1,4 +1,4 @@
-import { FileClock, Gamepad2, SlidersHorizontal, SquareTerminal, Waypoints } from 'lucide-react';
+import { FileClock, Gamepad2, SlidersHorizontal, SlidersVertical, SquareTerminal, Waypoints } from 'lucide-react';
 import type { MavlinkToolPanelTabId } from '../../../../models/sessionWorkspace';
 
 interface Props {
@@ -31,6 +31,11 @@ export default function OverviewToolActions({ onOpenPanel, showLiveTools }: Prop
         title="Open radio configuration" aria-label="Radio"
         className="inline-flex h-9 items-center gap-2 rounded-md px-2.5 text-[12px] text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-emerald-400">
         <Gamepad2 size={14} /><span className="overview-tool-label">Radio</span>
+      </button>}
+      {showLiveTools && <button type="button" onClick={() => onOpenPanel?.('mavlink-tuning')}
+        title="Open controller tuning" aria-label="Tuning"
+        className="inline-flex h-9 items-center gap-2 rounded-md px-2.5 text-[12px] text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-emerald-400">
+        <SlidersVertical size={14} /><span className="overview-tool-label">Tuning</span>
       </button>}
       <button
         type="button"
