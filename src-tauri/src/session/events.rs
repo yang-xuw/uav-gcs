@@ -181,6 +181,7 @@ pub(super) fn emit_protocol_output(
     }
     let mut parameters = Vec::new();
     let mut parameter_activity = Vec::new();
+    let mut parameter_definitions = Vec::new();
     let mut parameter_batches_progress = Vec::new();
     let mut versions = Vec::new();
     let mut downloads = Vec::new();
@@ -190,6 +191,7 @@ pub(super) fn emit_protocol_output(
         match event {
             ProtocolEvent::MavlinkParameter(value) => parameters.push(value),
             ProtocolEvent::MavlinkParameterActivity(value) => parameter_activity.push(value),
+            ProtocolEvent::MavlinkParameterDefinitions(value) => parameter_definitions.push(value),
             ProtocolEvent::MavlinkParameterBatch(value) => parameter_batches_progress.push(value),
             ProtocolEvent::MavlinkAutopilotVersion(value) => versions.push(value),
             ProtocolEvent::MavlinkShellOutput(value) => shell_output.push(value),
@@ -207,6 +209,7 @@ pub(super) fn emit_protocol_output(
     }
     scope!(parameters);
     scope!(parameter_activity);
+    scope!(parameter_definitions);
     scope!(parameter_batches_progress);
     scope!(versions);
     scope!(downloads);
@@ -217,6 +220,13 @@ pub(super) fn emit_protocol_output(
     }
     for batch in parameter_batches(&parameters) {
         emit(app, "session-mavlink-params", batch);
+    }
+    if !parameter_definitions.is_empty() {
+        emit(
+            app,
+            "session-mavlink-param-definitions",
+            parameter_definitions,
+        );
     }
     if !parameter_activity.is_empty() {
         emit(app, "session-mavlink-param-activity", parameter_activity);

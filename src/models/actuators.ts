@@ -7,19 +7,19 @@ export type Vec3 = [number, number, number];
 export type ActuatorValues = Record<number, ParameterValue>;
 export interface ActuatorField {
   id: number; name: string; label: string; type: 1 | 3 | 6; count: number;
-  min?: number; max?: number; unit?: string; normalized?: boolean; choices?: number[];
+  min?: number; max?: number; unit?: string; normalized?: boolean;
   restart: boolean; owner?: ActuatorSelection;
 }
 type FieldDefinition = Omit<ActuatorField, 'name' | 'owner' | 'count'> & { count?: number };
 export const COMMON_FIELDS = {
   motorCount: { id: 0x0320, name: 'motor.count', label: 'Motors', type: 3, count: 1, min: 0, max: 16, restart: true },
   servoCount: { id: 0x0321, name: 'servo.count', label: 'Servos', type: 3, count: 1, min: 0, max: 16, restart: true },
-  dshot: { id: 0x0302, name: 'motor.dshot_rate', label: 'DShot rate', type: 3, count: 1, choices: [150, 300, 600, 1200], restart: true },
+  dshot: { id: 0x0302, name: 'motor.dshot_rate', label: 'DShot rate', type: 3, count: 1, unit: 'kbit/s', restart: true },
   updateRate: { id: 0x0303, name: 'actuator.update_rate_hz', label: 'Output processing rate', type: 3, count: 1, min: 50, max: 2000, unit: 'Hz', restart: true },
   timeout: { id: 0x0304, name: 'actuator.timeout_ms', label: 'Command timeout', type: 3, count: 1, min: 5, max: 1000, unit: 'ms', restart: true },
 } satisfies Record<string, ActuatorField>;
 export const MOTOR_FIELDS = {
-  port: { id: 0x0640, label: 'Output port', type: 3, min: 0, max: 32, restart: true },
+  port: { id: 0x0640, label: 'Output port', type: 3, min: 0, restart: true },
   position: { id: 0x0800, label: 'Position', type: 6, count: 3, unit: 'm', restart: false },
   direction: { id: 0x0810, label: 'Thrust direction', type: 6, count: 3, normalized: true, restart: false },
   km: { id: 0x0820, label: 'Reaction torque / thrust', type: 6, unit: 'm', restart: false },
@@ -29,8 +29,8 @@ export const MOTOR_FIELDS = {
   tilt_origins: { id: 0x0860, label: 'Tilt origins', type: 6, count: 48, unit: 'm', restart: false },
 } satisfies Record<string, FieldDefinition>;
 export const SERVO_FIELDS = {
-  port: { id: 0x0660, label: 'Output port', type: 3, min: 0, max: 32, restart: true },
-  frequency_hz: { id: 0x0540, label: 'PWM frequency', type: 3, min: 20, max: 500, unit: 'Hz', restart: true },
+  port: { id: 0x0660, label: 'Output port', type: 3, min: 0, restart: true },
+  frequency_hz: { id: 0x0540, label: 'PWM frequency', type: 3, unit: 'Hz', restart: true },
   angle_min_deg: { id: 0x0560, label: 'Minimum angle', type: 6, min: -360, max: 0, unit: '°', restart: true },
   angle_max_deg: { id: 0x0580, label: 'Maximum angle', type: 6, min: 0, max: 360, unit: '°', restart: true },
   pulse_min_us: { id: 0x05a0, label: 'Minimum pulse', type: 3, min: 500, max: 2500, unit: 'μs', restart: true },
@@ -68,18 +68,14 @@ export function sameActuatorValue(id: number, a: ParameterValue | undefined, b: 
   if (typeof a === 'number' && typeof b === 'number' && ACTUATOR_FIELD_BY_ID.get(id)?.type === 6) return Math.fround(a) === Math.fround(b);
   return a === b;
 }
-export interface BoardProfile {
-  id: string; label: string; maxMotors: number;
-  groups: Array<{ name: string; ports: number[]; motorPorts: number[] }>;
+export interface ActuatorPortCapability { id: number; name: string; group: number; protocols: string[] }
+export interface ActuatorGroupCapability { id: number; sharedProtocol: boolean; sharedRate: boolean }
+export interface ActuatorCapabilities {
+  formatVersion: number;
+  ports: ActuatorPortCapability[];
+  groups: ActuatorGroupCapability[];
+  limits: { exclusivePorts: boolean; maxDshotChannels: number };
 }
-export const ACTUATOR_BOARDS: BoardProfile[] = [{
-  id: 'h743-v1c', label: 'H743-V1C', maxMotors: 4,
-  groups: [
-    { name: 'TIM1', ports: [1, 2, 3, 4], motorPorts: [1, 2, 3, 4] },
-    { name: 'TIM3', ports: [5, 6, 7, 8], motorPorts: [5, 6, 7, 8] },
-    { name: 'TIM4', ports: [9, 10, 11, 12], motorPorts: [9, 10, 11] },
-  ],
-}];
 export type EditableVec3 = [ParameterScalar, ParameterScalar, ParameterScalar];
 export interface TiltChainEntry { servo: number; ratio: ParameterScalar; axis: EditableVec3; origin: EditableVec3 }
 export interface MotorJoint { servo: number; ratio: number; axis: Vec3; origin: Vec3 }
@@ -91,7 +87,7 @@ export interface ServoConfiguration {
 export interface ActuatorConfiguration { motors: MotorConfiguration[]; servos: ServoConfiguration[]; dshot: number }
 export interface ActuatorIssue { fieldIds: number[]; message: string; owner?: ActuatorSelection }
 export interface ActuatorDraft {
-  base: ActuatorValues; edits: ActuatorValues; signature: string; generation: number; board: string | null;
+  base: ActuatorValues; edits: ActuatorValues; signature: string; generation: number;
   selected: ActuatorSelection | null; view: 'layout' | 'outputs';
   preview: Record<number, number>; needsRestart: boolean;
 }

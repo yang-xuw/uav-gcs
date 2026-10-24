@@ -1,5 +1,5 @@
 use super::{values, Response, MAX_TEXT_BYTES};
-use crate::session::types::MavlinkParameterValueEvent;
+use crate::session::types::{ActuatorCapabilitiesReport, MavlinkParameterValueEvent};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -91,6 +91,8 @@ struct RawMetadata {
     format_version: u16,
     value_size: usize,
     parameters: Vec<RawParameter>,
+    #[serde(default)]
+    actuator_capabilities: Value,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +115,8 @@ struct RawParameter {
     norm_minimum: Option<f64>,
     #[serde(default)]
     norm_maximum: Option<f64>,
+    #[serde(default, rename = "enum")]
+    options: Value,
 }
 
 pub(super) struct Parameter {
@@ -129,6 +133,7 @@ pub(super) struct Metadata {
     pub parameters: Vec<Parameter>,
     pub value_bytes: usize,
     json_bytes: usize,
+    pub actuator_capabilities: ActuatorCapabilitiesReport,
 }
 
 impl Metadata {
@@ -143,6 +148,7 @@ impl Metadata {
             return Err("Parameter directory format, count or layout disagrees with INFO".into());
         }
         let mut ids = HashSet::new();
+        let actuator_capabilities = super::capabilities::parse(&raw.actuator_capabilities);
         let mut offset = 0usize;
         let mut parameters = Vec::with_capacity(raw.parameters.len());
         for entry in raw.parameters {
@@ -175,6 +181,12 @@ impl Metadata {
                 normalize_value(&entry, value).map_err(|error| format!("{}: {error}", entry.name))
             };
             let mut metadata = json!({ "unit": entry.unit, "description": entry.description, "defaultValue": normalize(&entry.default)? });
+            if !entry.options.is_null() {
+                match enum_options(&entry) {
+                    Ok(options) => metadata["values"] = options,
+                    Err(error) => metadata["enumError"] = json!(error),
+                }
+            }
             if !entry.minimum.is_null() {
                 metadata["min"] = normalize(&entry.minimum)?;
             }
@@ -212,6 +224,7 @@ impl Metadata {
             parameters,
             value_bytes: info.value_bytes,
             json_bytes: bytes.len(),
+            actuator_capabilities,
         })
     }
 
@@ -267,12 +280,46 @@ impl Metadata {
 
     pub fn retained_bytes(&self) -> usize {
         self.parameters.capacity() * std::mem::size_of::<Parameter>()
+            + super::capabilities::retained_bytes(&self.actuator_capabilities)
             + self
                 .parameters
                 .iter()
                 .map(|param| param.name.capacity() + super::value_memory(&param.metadata))
                 .sum::<usize>()
     }
+}
+
+fn enum_options(param: &RawParameter) -> Result<Value, String> {
+    let fail = || format!("Invalid integer enum definition: {}", param.name);
+    let map = param.options.as_object().ok_or_else(fail)?;
+    if !matches!(param.kind, 2..=5) {
+        return Err(fail());
+    }
+    // One enum describes each array element, not the complete array value.
+    let element_size = values::width(param.kind).ok_or_else(fail)? as u16;
+    let mut options = Vec::with_capacity(map.len());
+    let mut unique = HashSet::new();
+    for (key, label) in map {
+        let integer = key.parse::<i128>().map_err(|_| fail())?;
+        if key != &integer.to_string() || !unique.insert(integer) {
+            return Err(fail());
+        }
+        let label = label
+            .as_str()
+            .filter(|label| label.len() <= MAX_TEXT_BYTES)
+            .ok_or_else(fail)?;
+        let value = if matches!(param.kind, 4 | 5) {
+            json!(key)
+        } else {
+            serde_json::from_str::<Value>(key).map_err(|_| fail())?
+        };
+        let bytes = values::encode(param.kind, 1, element_size, &value).map_err(|_| fail())?;
+        options.push((integer, json!({ "value": values::decode(param.kind, 1, element_size, &bytes)?, "label": label })));
+    }
+    options.sort_by_key(|(integer, _)| *integer);
+    Ok(Value::Array(
+        options.into_iter().map(|(_, option)| option).collect(),
+    ))
 }
 
 fn normalize_value(param: &RawParameter, value: &Value) -> Result<Value, String> {

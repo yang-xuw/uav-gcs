@@ -17,6 +17,7 @@ const telemetryMaps = [
   'remoteLogDownloadsBySession', 'remoteLogDeletesBySession',
   'mavlinkShellOutputBySession',
   'parameterActivityBySession',
+  'parameterDefinitionsBySession',
   'parameterBatchesBySession', 'configurationBySession',
 ] as const;
 

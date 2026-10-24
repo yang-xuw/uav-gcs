@@ -15,7 +15,7 @@ import { MOTOR_FIELDS, SERVO_FIELDS } from '../../../../src/models/actuators';
 import { useSessionEvents } from '../../../../src/services/useSessionEvents';
 import { applyTheme } from '../../../../src/services/theme';
 import { useSessionStore } from '../../../../src/store/useSessionStore';
-import { actuatorParameters } from '../../fixtures/actuators';
+import { actuatorDefinitions, actuatorParameters } from '../../fixtures/actuators';
 
 type BatchRequest = { batchId: string; systemId: number; componentId: number; baseline: Array<{ parameterId: number; value: ParameterValue }>; writes: Array<{ parameterId: number; value: ParameterValue }> };
 const data = actuatorParameters(), base = { sessionId: 'actuators', generation: 0 };
@@ -45,6 +45,7 @@ mockIPC(async (command, args) => {
     readCount++;
     await deliver({ ...base, name: 'session-mavlink-param-activity', payload: [{ sessionId: 'actuators', systemId: 2, componentId: 1, protocol: 'hammer', state: 'loading', received: 0, total: data.length, timestampMs: Date.now() }] });
     await deliver({ ...base, name: 'session-mavlink-params', payload: data.map(param => ({ ...param, timestampMs: Date.now() })) });
+    await deliver({ ...base, name: 'session-mavlink-param-definitions', payload: [actuatorDefinitions()] });
     await deliver({ ...base, name: 'session-mavlink-param-activity', payload: [{ sessionId: 'actuators', systemId: 2, componentId: 1, protocol: 'hammer', state: 'ready', received: data.length, total: data.length, timestampMs: Date.now() }] });
   } else if (request.commandId === 'mavlink.params.batch') {
     lastBatch = request.payload as unknown as BatchRequest;
@@ -134,7 +135,9 @@ async function run() {
     canvas.setPointerCapture = capture; canvas.releasePointerCapture = release;
     control<HTMLButtonElement>('Fit actuator layout').click(); await settle(); result.pointerInteraction = true;
     control<HTMLButtonElement>('Output settings').click(); await settle();
-    change(document.querySelector<HTMLSelectElement>('#actuator-board')!, 'h743-v1c');
+    assert(!document.querySelector('#actuator-board'), 'Board selection was not removed');
+    const options = document.querySelector<HTMLSelectElement>('#actuator-dshot')!;
+    assert([...options.options].map(option => option.value).join(',') === '150,300,600,1200', 'DShot options were not generated from metadata');
     document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await settle();
     await select('servo:1');
     change(control<HTMLInputElement>('Preview servo angle'), '30');

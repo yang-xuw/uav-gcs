@@ -5,7 +5,7 @@ import MavlinkParameterPanel from '@src/components/session/mavlink/MavlinkParame
 import ConfirmDialogHost from '@src/components/ui/ConfirmDialogHost';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { mavlinkParamKey } from '@src/store/session/mavlinkStats';
-import { hammerParameters, px4Parameters } from '../../../fixtures/parameters';
+import { hammerParameters, px4Parameters, rcModeMapParameter } from '../../../fixtures/parameters';
 
 const bridge = vi.hoisted(() => ({ refresh: vi.fn(), set: vi.fn(), stop: vi.fn(), metadata: vi.fn() }));
 vi.mock('@src/services/SessionBridge', () => ({ refreshMavlinkParams: bridge.refresh, setMavlinkParam: bridge.set, cancelMavlinkParameterRefresh: bridge.stop }));
@@ -157,6 +157,66 @@ it('keeps enum selection and numeric input in sync and saves either directly', a
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(bridge.set).toHaveBeenCalledTimes(2));
   expect(bridge.set.mock.calls[1][1].value).toBe(3);
+});
+it('edits each mode-map element using shared enum choices and saves one complete UINT32 array', async () => {
+  heartbeat(2); useSessionStore.getState().applyMavlinkParams([rcModeMapParameter()]);
+  await renderLoadedPanel();
+  expect(within(screen.getByLabelText('Parameter details')).getByText('[Rate (0), Attitude (1), Altitude (2), Position (3), Onboard (4), Offboard (5)]')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  const numeric = screen.getByLabelText('Numeric values') as HTMLTextAreaElement;
+  expect(screen.getAllByRole('combobox', { name: /^Option \[/ })).toHaveLength(6);
+  fireEvent.change(screen.getByLabelText('Option [3]'), { target: { value: '5' } });
+  expect(JSON.parse(numeric.value)).toEqual([0, 1, 2, 5, 4, 5]);
+  fireEvent.change(numeric, { target: { value: '[5,4,3,2,1,0]' } });
+  expect(screen.getAllByRole('combobox', { name: /^Option \[/ }).map(select => (select as HTMLSelectElement).value)).toEqual(['5', '4', '3', '2', '1', '0']);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(bridge.set).toHaveBeenCalledOnce());
+  expect(bridge.set.mock.calls[0][1]).toMatchObject({ parameterId: 0x702, paramType: 'HAMMER_PARAM_TYPE_3', value: [5, 4, 3, 2, 1, 0] });
+});
+it('preserves incomplete array text, validates length and bounds, and restores enum defaults', async () => {
+  heartbeat(2); useSessionStore.getState().applyMavlinkParams([rcModeMapParameter()]); await renderLoadedPanel();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  const numeric = screen.getByLabelText('Numeric values') as HTMLTextAreaElement;
+  fireEvent.change(numeric, { target: { value: '[0,' } });
+  expect((screen.getByLabelText('Option [0]') as HTMLSelectElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Option [0]'), { target: { value: '5' } });
+  expect(numeric.value).toBe('[0,');
+  fireEvent.change(numeric, { target: { value: '[0,1]' } }); fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Enter exactly 6 elements.');
+  fireEvent.change(numeric, { target: { value: '[6,1,2,3,4,5]' } }); fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Maximum for element 0');
+  expect(bridge.set).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Use default' }));
+  expect(JSON.parse(numeric.value)).toEqual([0, 1, 2, 3, 4, 5]);
+  expect((screen.getByLabelText('Option [0]') as HTMLSelectElement).value).toBe('0');
+});
+it('keeps UINT64 array enum selections as quoted decimal strings', async () => {
+  heartbeat(2);
+  const maximum = '18446744073709551615';
+  useSessionStore.getState().applyMavlinkParams([{ ...rcModeMapParameter(), paramType: 'HAMMER_PARAM_TYPE_5', elementCount: 2, valueSize: 16,
+    value: ['0', maximum], metadata: { values: [{ value: '0', label: 'Disabled' }, { value: maximum, label: 'Maximum' }] } }]);
+  await renderLoadedPanel(); fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  const numeric = screen.getByLabelText('Numeric values') as HTMLTextAreaElement;
+  fireEvent.change(numeric, { target: { value: '["0",18446744073709551615]' } });
+  expect((screen.getByLabelText('Option [1]') as HTMLSelectElement).disabled).toBe(true);
+  fireEvent.change(numeric, { target: { value: JSON.stringify(['0', maximum]) } });
+  fireEvent.change(screen.getByLabelText('Option [0]'), { target: { value: maximum } });
+  fireEvent.change(screen.getByLabelText('Option [1]'), { target: { value: '0' } });
+  expect(JSON.parse(numeric.value)).toEqual([maximum, '0']);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' })); await waitFor(() => expect(bridge.set).toHaveBeenCalledOnce());
+  expect(bridge.set.mock.calls[0][1].value).toEqual([maximum, '0']);
+});
+it('shows invalid enum metadata locally while retaining numeric array editing', async () => {
+  heartbeat(2);
+  const parameter = rcModeMapParameter();
+  parameter.metadata = { ...parameter.metadata, values: undefined, enumError: 'Invalid integer enum definition: control.rc_map.mode_map' };
+  useSessionStore.getState().applyMavlinkParams([parameter]); await renderLoadedPanel();
+  expect(screen.getByText(/Numeric editing remains available/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  expect(screen.queryByLabelText('Option [0]')).toBeNull();
+  fireEvent.change(screen.getByLabelText('New value'), { target: { value: '[1,0,2,3,4,5]' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' })); await waitFor(() => expect(bridge.set).toHaveBeenCalledOnce());
+  expect(bridge.set.mock.calls[0][1].value).toEqual([1, 0, 2, 3, 4, 5]);
 });
 it('automatically refreshes the selected device and preserves cached parameters from other sources', async () => {
   heartbeat(1, true); heartbeat(2); useSessionStore.getState().applyMavlinkParams([...px4Parameters, ...hammerParameters]);

@@ -2,10 +2,11 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { formatMavlinkParamValue } from '../../../../store/session/parameterSlice';
 import { ACTUATOR_FIELD_BY_ID, MOTOR_FIELDS, SERVO_FIELDS, actuatorCode, fieldId,
-  type ActuatorConfiguration, type ActuatorSelection, type ActuatorValues, type BoardProfile, type EditableVec3 } from '../../../../models/actuators';
+  type ActuatorConfiguration, type ActuatorSelection, type ActuatorValues, type ActuatorCapabilities, type EditableVec3 } from '../../../../models/actuators';
 import type { ParameterScalar, ParameterValue } from '../../../../models/parameters';
 import { activeSelections, assignActuatorPort, numeric, setTiltChain, tiltChainEntries, vector } from '../../../../services/actuators/configuration';
 import { normalized } from '../../../../services/actuators/kinematics';
+import { actuatorProtocol } from '../../../../services/actuators/capabilities';
 
 export interface FieldProps { values: ActuatorValues; onChange: (values: ActuatorValues) => void; disabled: boolean }
 const inputValue = (text: string): number | string => text.trim() && Number.isFinite(Number(text)) ? Number(text) : text;
@@ -39,18 +40,16 @@ export function VectorField({ id, ...props }: FieldProps & { id: number }) {
   return <VectorEditor label={field.label} values={Array.isArray(raw) ? raw : []} unit={field.unit} normalize={field.normalized}
     disabled={props.disabled} onChange={value => props.onChange({ [id]: value })} />;
 }
-export function PortField({ owner, config, board, ...props }: FieldProps & { owner: ActuatorSelection; config: ActuatorConfiguration; board?: BoardProfile }) {
-  const id = fieldId(owner, 'port'), options = board?.groups.flatMap(group => group.ports) ?? [];
+export function PortField({ owner, config, capabilities, ...props }: FieldProps & { owner: ActuatorSelection; config: ActuatorConfiguration; capabilities?: ActuatorCapabilities }) {
+  const id = fieldId(owner, 'port'), options = capabilities?.ports.filter(port => port.protocols.includes(actuatorProtocol(owner.kind))) ?? [];
   const owners = activeSelections(config);
   return <div className="actuator-field"><label className="actuator-field-label" htmlFor="actuator-port"><span>Output port</span><span className="text-2xs text-slate-500">{owner.kind === 'motor' ? `DShot${config.dshot}` : `PWM · ${config.servos[owner.index].frequency} Hz`}</span></label>
-    <select id="actuator-port" aria-label="Output port" className="actuator-select" disabled={props.disabled || !board} value={Number(props.values[id])} onChange={event => props.onChange(assignActuatorPort(props.values, owner, Number(event.target.value)))}>
-      <option value="0">{board ? 'Unassigned' : 'Select board profile…'}</option>
-      {!options.includes(Number(props.values[id])) && Number(props.values[id]) > 0 && <option value={Number(props.values[id])}>OUT{String(props.values[id])} · unavailable</option>}
+    <select id="actuator-port" aria-label="Output port" className="actuator-select" disabled={props.disabled || !capabilities} value={Number(props.values[id])} onChange={event => props.onChange(assignActuatorPort(props.values, owner, Number(event.target.value), capabilities?.limits.exclusivePorts))}>
+      <option value="0">{capabilities ? 'Unassigned' : 'Capabilities unavailable'}</option>
+      {!options.some(port => port.id === Number(props.values[id])) && Number(props.values[id]) > 0 && <option value={Number(props.values[id])} disabled>{capabilities?.ports.find(port => port.id === Number(props.values[id]))?.name ?? `Port ${String(props.values[id])}`} · unavailable</option>}
       {options.map(port => {
-        const group = board!.groups.find(group => group.ports.includes(port))!;
-        const occupied = owners.find(other => fieldId(other, 'port') !== id && props.values[fieldId(other, 'port')] === port);
-        const unavailable = owner.kind === 'motor' && !group.motorPorts.includes(port);
-        return <option key={port} value={port} disabled={unavailable}>OUT{port}{unavailable ? ' · PWM only' : occupied ? ` · swap with ${actuatorCode(occupied)}` : ''}</option>;
+        const occupied = owners.find(other => fieldId(other, 'port') !== id && props.values[fieldId(other, 'port')] === port.id);
+        return <option key={port.id} value={port.id}>{port.name}{occupied ? ` · ${capabilities?.limits.exclusivePorts ? 'swap' : 'share'} with ${actuatorCode(occupied)}` : ''}</option>;
       })}
     </select>
   </div>;
@@ -87,8 +86,10 @@ export function TiltChain({ index, servoCount, ...props }: FieldProps & { index:
     <button type="button" disabled={props.disabled || !nextServo || chain.length >= 16} onClick={() => nextServo && update([...chain, { servo: nextServo, ratio: 1, axis: [1, 0, 0], origin: [0, 0, 0] }])} className="mt-2 inline-flex items-center gap-1 text-xs text-slate-400 hover:text-emerald-400 disabled:opacity-40"><Plus size={12} />Add tilt</button>
   </div>;
 }
-export function ServoCalibration({ index, config, board, ...props }: FieldProps & { index: number; config: ActuatorConfiguration; board?: BoardProfile }) {
+export function ServoCalibration({ index, config, capabilities, ...props }: FieldProps & { index: number; config: ActuatorConfiguration; capabilities?: ActuatorCapabilities }) {
   const groups: Array<[string, keyof typeof SERVO_FIELDS, keyof typeof SERVO_FIELDS]> = [['Angle range', 'angle_min_deg', 'angle_max_deg'], ['Pulse range', 'pulse_min_us', 'pulse_max_us']];
+  const groupId = capabilities?.ports.find(port => port.id === config.servos[index].port)?.group;
+  const sharedRate = capabilities?.groups.find(group => group.id === groupId)?.sharedRate;
   return <>
     {groups.map(([label, min, max]) => <div className="actuator-field" key={label}><div className="actuator-field-label">{label}</div><div className="grid grid-cols-2 gap-2">
       {[min, max].map(key => { const field = SERVO_FIELDS[key]; return <NumericInput key={key} label={field.label} value={props.values[field.id + index]} unit={'unit' in field ? field.unit : undefined} disabled={props.disabled} onChange={value => props.onChange({ [field.id + index]: value })} />; })}
@@ -99,11 +100,11 @@ export function ServoCalibration({ index, config, board, ...props }: FieldProps 
       <ScalarField {...props} id={SERVO_FIELDS.frequency_hz.id + index} />
       <ScalarField {...props} id={SERVO_FIELDS.rate_limit_deg_s.id + index} />
       <label className="mt-2 flex items-center gap-2 text-2xs text-slate-500"><input type="checkbox" disabled={props.disabled} checked={props.values[SERVO_FIELDS.rate_limit_deg_s.id + index] === 0} onChange={event => props.onChange({ [SERVO_FIELDS.rate_limit_deg_s.id + index]: event.target.checked ? 0 : 360 })} />Unlimited rate</label>
-      <button type="button" disabled={props.disabled || !board} className="mt-3 text-2xs text-slate-400 hover:text-emerald-400" onClick={() => {
-        const frequency = props.values[SERVO_FIELDS.frequency_hz.id + index], port = config.servos[index].port;
-        const group = board?.groups.find(group => group.ports.includes(port));
-        if (group) props.onChange(Object.fromEntries(config.servos.filter(servo => group.ports.includes(servo.port)).map(servo => [SERVO_FIELDS.frequency_hz.id + servo.index, frequency])));
-      }}>Use this frequency for the timer group</button>
+      {sharedRate && <button type="button" disabled={props.disabled} className="mt-3 text-2xs text-slate-400 hover:text-emerald-400" onClick={() => {
+        const frequency = props.values[SERVO_FIELDS.frequency_hz.id + index];
+        const ports = new Set(capabilities?.ports.filter(port => port.group === groupId).map(port => port.id));
+        props.onChange(Object.fromEntries(config.servos.filter(servo => ports.has(servo.port)).map(servo => [SERVO_FIELDS.frequency_hz.id + servo.index, frequency])));
+      }}>Use this frequency for the group</button>}
     </details>
   </>;
 }

@@ -16,6 +16,13 @@ export const hammerParameters: MavlinkParameterValue[] = [
   hammerParameter({ parameterId: 121, paramIndex: 6, name: 'system.name', value: 'Flying Hammer', paramType: 'HAMMER_PARAM_TYPE_8', elementCount: 32, valueSize: 32, metadata: { description: 'Device display name', defaultValue: 'Flying Hammer' } }),
   hammerParameter({ parameterId: 122, paramIndex: 7, name: 'system.logging.enabled', value: true, paramType: 'HAMMER_PARAM_TYPE_1', valueSize: 1, metadata: { description: 'Enable flight logging', defaultValue: true } }),
 ];
+export const rcModeMapParameter = (): MavlinkParameterValue => hammerParameter({
+  parameterId: 0x702, paramIndex: 0, paramCount: 1, name: 'control.rc_map.mode_map', paramType: 'HAMMER_PARAM_TYPE_3',
+  elementCount: 6, valueSize: 24, value: [0, 1, 2, 3, 4, 5],
+  metadata: { description: 'Six ascending switch bins mapped to rate, attitude, altitude, position, onboard, offboard; applies while disarmed.',
+    defaultValue: [0, 1, 2, 3, 4, 5], min: [0, 0, 0, 0, 0, 0], max: [5, 5, 5, 5, 5, 5],
+    values: ['Rate', 'Attitude', 'Altitude', 'Position', 'Onboard', 'Offboard'].map((label, value) => ({ value, label })) },
+});
 export const px4Parameters: MavlinkParameterValue[] = [
   { sessionId: 'params', systemId: 1, componentId: 1, name: 'MPC_XY_VEL_MAX', value: 12, paramType: 'MAV_PARAM_TYPE_REAL32', paramIndex: 0, paramCount: 2, timestampMs: 100 },
   { sessionId: 'params', systemId: 1, componentId: 1, name: 'SYS_AUTOSTART', value: 4001, paramType: 'MAV_PARAM_TYPE_INT32', paramIndex: 1, paramCount: 2, timestampMs: 100 },

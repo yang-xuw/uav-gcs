@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { ACTUATOR_BOARDS, ACTUATOR_FIELDS, COMMON_FIELDS, MOTOR_FIELDS, SERVO_FIELDS } from '@src/models/actuators';
+import { ACTUATOR_FIELDS, COMMON_FIELDS, MOTOR_FIELDS, SERVO_FIELDS } from '@src/models/actuators';
 import { actuatorSnapshot, assignActuatorPort, setTiltChain, tiltChainEntries } from '@src/services/actuators/configuration';
 import { validateActuators } from '@src/services/actuators/validation';
-import { actuatorParameters, actuatorValues } from '../../fixtures/actuators';
+import { actuatorCapabilities, actuatorParameters, actuatorValues } from '../../fixtures/actuators';
 
 describe('actuator configuration', () => {
-  const board = ACTUATOR_BOARDS[0];
+  const capabilities = actuatorCapabilities();
   it('binds stable IDs only when names, wire types and array shapes agree', () => {
     const params = actuatorParameters();
     expect(actuatorSnapshot(params).missing).toEqual([]);
@@ -52,18 +52,18 @@ describe('actuator configuration', () => {
     const values = actuatorValues();
     values[SERVO_FIELDS.rate_limit_deg_s.id] = 0;
     values[MOTOR_FIELDS.tilt_ratios.id] = [-2, .5, ...Array(14).fill(1)];
-    expect(validateActuators(values, {}, board)).toEqual([]);
+    expect(validateActuators(values, {}, capabilities, actuatorParameters())).toEqual([]);
   });
   it('validates board resources as a whole rather than using parameter capacity', () => {
     const values = actuatorValues();
     values[MOTOR_FIELDS.port.id] = 12;
     values[SERVO_FIELDS.port.id] = 2;
-    const messages = validateActuators(values, {}, board).map(issue => issue.message).join(' ');
+    const messages = validateActuators(values, {}, capabilities, actuatorParameters()).map(issue => issue.message).join(' ');
     expect(messages).toContain('DShot output');
     expect(messages).toContain('assigned to both');
-    expect(messages).toContain('cannot share a timer');
+    expect(messages).toContain('cannot share this group');
     values[COMMON_FIELDS.motorCount.id] = 5;
-    expect(validateActuators(values, {}, board).some(issue => issue.message.includes('4 DShot DMA'))).toBe(true);
+    expect(validateActuators(values, {}, capabilities, actuatorParameters()).some(issue => issue.message.includes('4 DShot channels'))).toBe(true);
   });
   it('checks chain termination, duplicate references, disabled servos, ratios and vector norms', () => {
     const values = actuatorValues();
@@ -72,15 +72,15 @@ describe('actuator configuration', () => {
     values[MOTOR_FIELDS.tilt_servos.id + 2] = [4, ...Array(15).fill(0)];
     values[MOTOR_FIELDS.tilt_ratios.id + 3] = [0, ...Array(15).fill(1)];
     values[MOTOR_FIELDS.tilt_axes.id] = [0, 0, 0, ...(values[MOTOR_FIELDS.tilt_axes.id] as number[]).slice(3)];
-    const ids = validateActuators(values, {}, board).flatMap(issue => issue.fieldIds);
+    const ids = validateActuators(values, {}, capabilities, actuatorParameters()).flatMap(issue => issue.fieldIds);
     for (const id of [MOTOR_FIELDS.tilt_servos.id, MOTOR_FIELDS.tilt_servos.id + 1, MOTOR_FIELDS.tilt_servos.id + 2, MOTOR_FIELDS.tilt_ratios.id + 3, MOTOR_FIELDS.tilt_axes.id]) expect(ids).toContain(id);
   });
   it('checks active XYZ triples separately and ignores zero axes in unused slots', () => {
     const values = actuatorValues();
     values[MOTOR_FIELDS.tilt_axes.id] = [1, 0, 0, 0, 1, 0, ...Array(42).fill(0)];
-    expect(validateActuators(values, {}, board)).toEqual([]);
+    expect(validateActuators(values, {}, capabilities, actuatorParameters())).toEqual([]);
     (values[MOTOR_FIELDS.tilt_axes.id] as number[])[4] = 2;
-    expect(validateActuators(values, {}, board).find(issue => issue.fieldIds.includes(MOTOR_FIELDS.tilt_axes.id))?.message).toContain('tilt 2');
+    expect(validateActuators(values, {}, capabilities, actuatorParameters()).find(issue => issue.fieldIds.includes(MOTOR_FIELDS.tilt_axes.id))?.message).toContain('tilt 2');
   });
   it('checks PWM group frequencies, pulse period and angle endpoints', () => {
     const values = actuatorValues();
@@ -88,13 +88,13 @@ describe('actuator configuration', () => {
     values[SERVO_FIELDS.pulse_max_us.id] = 2500;
     values[SERVO_FIELDS.angle_min_deg.id + 1] = 0;
     values[SERVO_FIELDS.angle_max_deg.id + 1] = 0;
-    const text = validateActuators(values, {}, board).map(issue => issue.message).join(' ');
+    const text = validateActuators(values, {}, capabilities, actuatorParameters()).map(issue => issue.message).join(' ');
     expect(text).toContain('2000 μs'); expect(text).toContain('frequency must match'); expect(text).toContain('minimum angle');
   });
   it('preserves disabled entries until enabled and swaps ports without renumbering outputs', () => {
     const values = actuatorValues();
     values[MOTOR_FIELDS.port.id + 7] = 32;
-    expect(validateActuators(values, {}, board)).toEqual([]);
+    expect(validateActuators(values, {}, capabilities, actuatorParameters())).toEqual([]);
     expect(assignActuatorPort(values, { kind: 'motor', index: 0 }, 3)).toEqual({ [MOTOR_FIELDS.port.id]: 3, [MOTOR_FIELDS.port.id + 2]: 1 });
   });
 });

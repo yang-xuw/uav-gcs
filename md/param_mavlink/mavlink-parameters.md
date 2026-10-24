@@ -127,6 +127,28 @@ INFO、METADATA、SNAPSHOT、VALUES 是批量操作：请求的 `parameter`、`f
   JSON 数值精度丢失；例如 UINT64 默认值可为 `["18446744073709551615"]`。
 - STRING 默认值是普通 JSON 字符串；BYTES 默认值是字节数值数组。
 - 未定义的上下限、模长边界使用 `null`，名称、单位和说明是 UTF-8 字符串。
+- 整型标量或数组参数可带可选 `enum` 对象：键为整数值的十进制字符串，值为显示名称。
+  例如 `motor.dshot_rate` 的定义可以包含：
+
+```json
+"enum": {"150": "DShot150", "300": "DShot300", "600": "DShot600", "1200": "DShot1200"}
+```
+
+选项名称只用于显示；选择 DShot600 时，SET 仍按该参数的 UINT32 类型编码数值 600。
+INT64/UINT64 的选项值在 IPC 和编辑器中仍保留十进制字符串，避免精度丢失。
+此扩展不改变外层格式版本、参数 ID、快照布局或 SET 编码。
+
+数组的每个元素共用同一份枚举。例如 `control.rc_map.mode_map` 为 UINT32[6]，
+`enum` 将 0～5 映射到 Rate、Attitude、Altitude、Position、Onboard、Offboard；
+上位机按元素提供选择，保存时仍一次发送完整的六个 UINT32，共 24 字节。
+选项按单个元素的类型和字节宽度解释，不能要求参数 count=1 或用整个数组长度校验单个选项。
+异常的可选枚举应局部诊断并保留数值读写，不影响其他参数和当前值快照；
+参数类型、数组长度、字节布局和数值边界等必要校验仍然生效。
+
+JSON 顶层可以包含与 `parameters` 同级的 `actuator_capabilities`，详见
+[执行器输出能力](../actuator-configuration.md#6-输出硬件能力)。能力是只读定义，不分配参数 ID，
+不参与参数计数、当前值快照或用户配置保存。能力内容变化会改变整个元数据 SHA-256。
+解析器忽略未知的可选 JSON 字段；能力块缺失、版本不支持或内容无效不妨碍普通参数读写。
 
 构建产物 `hammer_paramgen/<namespace>/parameters.metadata.json.gz` 与固件提供的 gzip
 数据相同，可供上位机离线预置。不要将带生成器内部字段的 `parameters.json` 当作此格式。

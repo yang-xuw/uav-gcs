@@ -12,9 +12,9 @@ import type { SessionEvent } from '../../../../src/models/sessionEvents';
 import { useSessionEvents } from '../../../../src/services/useSessionEvents';
 import { applyTheme } from '../../../../src/services/theme';
 import { useSessionStore } from '../../../../src/store/useSessionStore';
-import { hammerParameter, hammerParameters, px4Parameters } from '../../fixtures/parameters';
+import { hammerParameter, hammerParameters, px4Parameters, rcModeMapParameter } from '../../fixtures/parameters';
 
-const data = [...hammerParameters, ...px4Parameters,
+const data = [...hammerParameters, rcModeMapParameter(), ...px4Parameters,
   { ...px4Parameters[1], name: 'MC_AIRMODE', value: 1 },
   { ...px4Parameters[0], name: 'MC_ROLLRATE_P', value: 0.15 },
 ];
@@ -25,7 +25,7 @@ const base = { sessionId: 'params', generation: 0 };
 const deliver = (event: SessionEvent) => emit('session-event', event);
 async function activity(patch: Partial<ParameterActivity>) {
   await deliver({ ...base, name: 'session-mavlink-param-activity', payload: [{ sessionId: 'params', systemId: 2, componentId: 1,
-    protocol: 'hammer', state: 'ready', received: 8, total: 8, timestampMs: Date.now(), ...patch }] });
+    protocol: 'hammer', state: 'ready', received: data.filter(param => param.systemId === 2).length, total: data.filter(param => param.systemId === 2).length, timestampMs: Date.now(), ...patch }] });
 }
 mockIPC(async (command, args) => {
   if (command === 'list_parsers') return [];
@@ -140,6 +140,19 @@ async function run() {
     assert(lastWrite!.requestId !== firstId, 'Retry reused the failed SET transaction');
     await activity({ state: 'saved', parameterId: 120, requestId: lastWrite!.requestId }); await settle();
     assert(document.body.textContent?.includes('Saved to device') === true, 'Explicit SET success was not shown'); result.exactValuesAndPersistence = true;
+    search('mode_map'); await settle();
+    document.querySelector<HTMLButtonElement>('button[title="control.rc_map.mode_map"]')!.click(); await settle();
+    button('Edit').click(); await settle();
+    const modeOptions = document.querySelectorAll<HTMLSelectElement>('[aria-label="Array enum options"] select');
+    assert(modeOptions.length === 6, 'mode_map did not show six element selectors');
+    change(modeOptions[0], '5'); await settle();
+    const modeValues = document.querySelector<HTMLTextAreaElement>('#parameter-draft')!;
+    assert(modeValues.value === '[5,1,2,3,4,5]', 'Array enum selection did not update the complete numeric array');
+    change(modeValues, '[0,1,2,3,5,4]'); await settle();
+    assert(modeOptions[4].value === '5' && modeOptions[5].value === '4', 'Numeric array input did not update the element selectors');
+    await submit();
+    assert(lastWrite!.parameterId === 0x702 && lastWrite!.paramType === 'HAMMER_PARAM_TYPE_3' && JSON.stringify(lastWrite!.value) === '[0,1,2,3,5,4]', 'mode_map SET did not preserve the full UINT32 array');
+    await activity({ state: 'saved', parameterId: 0x702, requestId: lastWrite!.requestId }); await settle(); result.arrayEnums = true;
     search(''); await settle();
     const extras = Array.from({ length: 5000 }, (_, index) => hammerParameter({ parameterId: 1000 + index, name: `control.rate.roll.test_${index}`, value: index, metadata: {} }));
     await deliver({ ...base, name: 'session-mavlink-params', payload: extras });
@@ -158,10 +171,9 @@ async function run() {
     applyTheme('dark'); preview.style.maxWidth = ''; await settle(); result.theme = true;
     // Restore the small complete example for the final visual review.
     useSessionStore.getState().clearMavlinkParams('params', null, { systemId: 2, componentId: 1 });
-    await deliver({ ...base, name: 'session-mavlink-params', payload: hammerParameters });
+    await deliver({ ...base, name: 'session-mavlink-params', payload: [...hammerParameters, rcModeMapParameter()] });
     search(''); await settle();
-    change(document.querySelector<HTMLSelectElement>('[aria-label="Parameter device"]')!, 'local:1/1'); await settle();
-    document.querySelector<HTMLButtonElement>('button[title="MC_AIRMODE"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('button[title="control.rc_map.mode_map"]')!.click(); await settle();
     button('Edit').click(); await settle();
     result.passed = true;
   } catch (error) { result.passed = false; result.error = String(error); }

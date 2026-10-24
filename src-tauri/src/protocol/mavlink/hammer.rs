@@ -2,6 +2,7 @@
 include!(concat!(env!("OUT_DIR"), "/hammer_module.rs"));
 mod batch;
 mod bulk;
+pub(super) mod capabilities;
 pub(super) use batch::ParameterBatch;
 mod download;
 mod metadata;
@@ -74,6 +75,7 @@ pub(super) struct HammerClient {
     write: Option<Write>,
     records: BTreeMap<u16, MavlinkParameterValueEvent>,
     count: u16,
+    definition_hash: Option<String>,
     pub probing: bool,
 }
 
@@ -212,6 +214,12 @@ impl HammerClient {
         Ok(())
     }
     fn start_legacy(&mut self, output: &mut ProtocolOutput) {
+        self.definition_hash = None;
+        output
+            .protocol_events
+            .push(ProtocolEvent::MavlinkParameterDefinitions(
+                capabilities::missing(self.target),
+            ));
         self.bulk = None;
         self.download = Some(Download {
             index: 0,

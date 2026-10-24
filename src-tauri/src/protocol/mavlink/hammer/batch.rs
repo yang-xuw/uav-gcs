@@ -20,6 +20,8 @@ struct BatchRequest {
     component_id: u8,
     baseline: Vec<Entry>,
     writes: Vec<Entry>,
+    #[serde(default)]
+    metadata_hash: Option<String>,
 }
 struct Expected {
     id: u16,
@@ -93,6 +95,7 @@ pub(in crate::protocol::mavlink) struct ParameterBatch {
     items: Vec<ParameterBatchItem>,
     index: usize,
     cancelled: bool,
+    metadata_hash: Option<String>,
 }
 impl ParameterBatch {
     pub fn retained_bytes(&self) -> usize {
@@ -185,6 +188,11 @@ impl MavlinkAdapter {
             return Err("Invalid parameter batch size or ID".into());
         }
         let client = &self.parameters.hammer;
+        if request.metadata_hash.is_some() && request.metadata_hash != client.definition_hash {
+            return Err(
+                "Parameter definitions changed. Refresh before saving configuration.".into(),
+            );
+        }
         let baseline = request
             .baseline
             .iter()
@@ -240,6 +248,7 @@ impl MavlinkAdapter {
             items,
             index: 0,
             cancelled: false,
+            metadata_hash: client.definition_hash.clone(),
         };
         let mut output = ProtocolOutput::new();
         self.parameters.hammer.start(target, false, &mut output)?;
@@ -345,7 +354,11 @@ impl MavlinkAdapter {
             }
         } else if event.state == "ready" {
             if batch.phase == "checking" {
-                if let Some(changed) = batch
+                if batch.metadata_hash != self.parameters.hammer.definition_hash {
+                    terminal = true;
+                    batch.phase = "failed".into();
+                    message = Some("Parameter definitions or actuator capabilities changed. Review the refreshed configuration before saving.".into());
+                } else if let Some(changed) = batch
                     .baseline
                     .iter()
                     .find(|entry| !entry.agrees(&self.parameters.hammer, &entry.bytes))

@@ -95,6 +95,11 @@ impl MavlinkAdapter {
     }
 
     fn begin_standard_parameters(&mut self, target: (u8, u8)) -> Vec<Vec<u8>> {
+        self.parameters
+            .events
+            .push(ProtocolEvent::MavlinkParameterDefinitions(
+                hammer::capabilities::missing(target),
+            ));
         self.parameters.standard = Some(StandardFetch {
             target,
             seen: HashSet::new(),

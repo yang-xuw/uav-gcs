@@ -41,6 +41,7 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     mavlinkProtocolStatsBySession: { ...state.mavlinkProtocolStatsBySession, [id]: EMPTY_MAVLINK_PROTOCOL_STATS },
     mavlinkParamsBySession: { ...state.mavlinkParamsBySession, [id]: {} },
     parameterActivityBySession: { ...state.parameterActivityBySession, [id]: {} },
+    parameterDefinitionsBySession: { ...state.parameterDefinitionsBySession, [id]: {} },
     mavlinkShellOutputBySession: { ...state.mavlinkShellOutputBySession, [id]: [] },
     mavlinkAutopilotVersionsBySession: { ...state.mavlinkAutopilotVersionsBySession, [id]: {} },
     peersBySession: { ...state.peersBySession, [id]: [] },

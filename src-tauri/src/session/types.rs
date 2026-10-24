@@ -453,6 +453,62 @@ pub struct ParameterBatchItem {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct ActuatorPortCapability {
+    pub id: u32,
+    pub name: String,
+    pub group: u32,
+    pub protocols: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct ActuatorGroupCapability {
+    pub id: u32,
+    pub shared_protocol: bool,
+    pub shared_rate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct ActuatorCapabilityLimits {
+    pub exclusive_ports: bool,
+    pub max_dshot_channels: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct ActuatorCapabilities {
+    pub format_version: u32,
+    pub ports: Vec<ActuatorPortCapability>,
+    pub groups: Vec<ActuatorGroupCapability>,
+    pub limits: ActuatorCapabilityLimits,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActuatorCapabilitiesReport {
+    pub state: String,
+    pub value: Option<ActuatorCapabilities>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MavlinkParameterDefinitionsEvent {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
+    pub system_id: u8,
+    pub component_id: u8,
+    pub metadata_hash: Option<String>,
+    pub actuator_capabilities: ActuatorCapabilitiesReport,
+    pub timestamp_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParameterBatchEvent {

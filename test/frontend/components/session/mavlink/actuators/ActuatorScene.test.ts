@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { Group, Mesh, OrthographicCamera, Raycaster, Scene, Vector2, Vector3 } from 'three';
+import { Group, Mesh, OrthographicCamera, Raycaster, RingGeometry, Scene, ShapeGeometry, Vector2, Vector3 } from 'three';
 import { ActuatorScene } from '@src/components/session/mavlink/actuators/ActuatorScene';
 import { actuatorConfiguration } from '@src/services/actuators/configuration';
 import { resolveActuatorLayout } from '@src/services/actuators/kinematics';
 import { actuatorValues } from '../../../../fixtures/actuators';
 
 const surface = vi.hoisted(() => ({ draw: vi.fn(), release: vi.fn() }));
+const rotationMesh = (motor: Group) => motor.children.find(child => child instanceof Mesh && child.geometry instanceof ShapeGeometry) as Mesh<ShapeGeometry>;
 vi.mock('@src/components/session/scene/SceneSurface', () => ({ SceneSurface: { acquire: () => ({ surface, release: surface.release }) } }));
 
 beforeEach(() => {
@@ -96,14 +97,41 @@ it('draws distinct CW/CCW arrows about the thrust axis and labels the three body
   const v = await setup();
   try {
     expect([...v.labels.querySelectorAll('.actuator-axis-label')].map(label => label.textContent)).toEqual(['X', 'Y', 'Z']);
-    const spin = (motor: Group) => motor.children.find(child => child instanceof Group && child.children.length === 2 && child.children.every(child => child instanceof Mesh))!;
-    expect(spin(v.motors()[0]).scale.y).toBe(-1); // Positive km: clockwise from +thrust.
-    expect(spin(v.motors()[1]).scale.y).toBe(1);
+    expect(rotationMesh(v.motors()[0]).scale.y).toBe(-1); // Positive km: clockwise from +thrust.
+    expect(rotationMesh(v.motors()[1]).scale.y).toBe(1);
     expect(v.labels.querySelectorAll('[data-spin="cw"]')).toHaveLength(2);
     expect(v.labels.querySelectorAll('[data-spin="ccw"]')).toHaveLength(2);
     v.config.motors[0].direction = [1, 0, 0]; v.config.motors[0].km = 0; v.update();
-    expect(spin(v.motors()[0]).visible).toBe(false);
+    expect(rotationMesh(v.motors()[0]).visible).toBe(false);
     expect(new Vector3(0, 0, 1).applyQuaternion(v.motors()[0].quaternion).x).toBeCloseTo(1, 8);
+  } finally { v.dispose(); }
+});
+
+it('centers the arrowhead on the rim and keeps its direction and plane correct on tilted motors', async () => {
+  const v = await setup();
+  try {
+    const normal = new Vector3(1, 2, 3).normalize();
+    for (const motor of v.config.motors) motor.direction = [normal.x, normal.y, normal.z];
+    v.update(); v.scene.updateMatrixWorld(true);
+    for (const motor of v.motors()) {
+      const arrow = rotationMesh(motor);
+      const rim = motor.children.find(child => child instanceof Mesh && child.geometry instanceof RingGeometry) as Mesh<RingGeometry>;
+      const centerRadius = (rim.geometry.parameters.innerRadius + rim.geometry.parameters.outerRadius) / 2;
+      const attribute = arrow.geometry.getAttribute('position');
+      const points = Array.from({ length: attribute.count }, (_, index) => new Vector3().fromBufferAttribute(attribute, index));
+      const sorted = [...points].sort((a, b) => a.length() - b.length());
+      const inner = sorted[0], outer = sorted.at(-1)!;
+      expect((inner.length() + outer.length()) / 2).toBeCloseTo(centerRadius, 7);
+      expect(inner.clone().normalize().distanceTo(outer.clone().normalize())).toBeLessThan(1e-6);
+      const tip = points.find(point => Math.abs(point.y) < 1e-7 && point.x > 0)!;
+      expect(tip.length()).toBeCloseTo(centerRadius, 7);
+      const center = motor.getWorldPosition(new Vector3());
+      for (const point of points) expect(Math.abs(arrow.localToWorld(point.clone()).sub(center).dot(normal))).toBeLessThan(1e-7);
+      const shoulder = arrow.localToWorld(inner.clone().add(outer).multiplyScalar(.5)).sub(center);
+      const worldTip = arrow.localToWorld(tip.clone()).sub(center);
+      const turn = shoulder.clone().cross(worldTip).dot(normal);
+      expect(Math.sign(turn)).toBe(v.config.motors[motor.userData.owner.index].km > 0 ? -1 : 1);
+    }
   } finally { v.dispose(); }
 });
 

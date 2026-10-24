@@ -17,9 +17,14 @@ export function parameterEditable(param: MavlinkParameterValue, metadata: Parame
     && (param.protocol === 'hammer' ? (param.valueSize ?? 0) <= 224 : !['uint64', 'int64', 'float64'].includes(parameterType(param)));
 }
 export function displayParameterValue(param: MavlinkParameterValue, metadata: ParameterMetadata): string {
-  const value = formatMavlinkParamValue(param.value);
-  const option = typeof param.value === 'number' ? metadata.values?.find(item => Math.abs(item.value - Number(param.value)) <= 1e-6) : null;
-  return option ? `${option.label} (${value})` : value;
+  if (!metadata.values?.length) return formatMavlinkParamValue(param.value);
+  const display = (value: ParameterValue): string => {
+    const option = metadata.values?.find(item => typeof item.value === 'number' && typeof value === 'number'
+      ? Math.abs(item.value - value) <= 1e-6 : item.value === value);
+    const text = formatMavlinkParamValue(value);
+    return option ? `${option.label} (${text})` : text;
+  };
+  return Array.isArray(param.value) ? `[${param.value.map(display).join(', ')}]` : display(param.value);
 }
 export function parameterGroupParts(param: MavlinkParameterValue, metadata: ParameterMetadata): string[] {
   if (metadata.group) return [metadata.group];

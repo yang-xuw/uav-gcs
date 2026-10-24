@@ -6,7 +6,7 @@ import MavlinkParameterPanel from '@src/components/session/mavlink/MavlinkParame
 import { ACTUATOR_FIELDS, COMMON_FIELDS, MOTOR_FIELDS, SERVO_FIELDS } from '@src/models/actuators';
 import type { ParameterBatchProgress } from '@src/models/parameters';
 import { useSessionStore } from '@src/store/useSessionStore';
-import { actuatorParameters } from '../../../fixtures/actuators';
+import { actuatorDefinitions, actuatorParameters } from '../../../fixtures/actuators';
 
 const bridge = vi.hoisted(() => ({ refresh: vi.fn(), save: vi.fn(), cancel: vi.fn(), set: vi.fn() }));
 vi.mock('@src/services/SessionBridge', () => ({ refreshMavlinkParams: bridge.refresh, saveParameterBatch: bridge.save, cancelParameterBatch: bridge.cancel,
@@ -14,13 +14,14 @@ vi.mock('@src/services/SessionBridge', () => ({ refreshMavlinkParams: bridge.ref
 vi.mock('@src/components/session/mavlink/actuators/ActuatorCanvas', () => ({ default: () => <div>Geometry preview</div> }));
 const target = 'local:2/1';
 let records = actuatorParameters();
+let definitions = actuatorDefinitions();
 function heartbeat(armed = false) {
   useSessionStore.getState().applyDecodedMessages([{ sessionId: 'actuators', messageName: 'HEARTBEAT', messageKey: 'HEARTBEAT/2/1', timestampMs: Date.now(),
     fields: [{ kind: 'string', key: 'autopilot', value: 'MAV_AUTOPILOT_GENERIC' }, { kind: 'number', key: 'base_mode', value: armed ? 128 : 0 }],
     meta: { systemId: 2, componentId: 1, messageId: 0, packetSequence: 1 } }]);
 }
 beforeEach(() => {
-  vi.clearAllMocks(); records = actuatorParameters();
+  vi.clearAllMocks(); records = actuatorParameters(); definitions = actuatorDefinitions();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   useSessionStore.setState(useSessionStore.getInitialState(), true);
   useSessionStore.getState().addSession({ id: 'actuators', name: 'Flying Hammer', parser: { id: 'mavlink' }, transport: { kind: 'tcp-client', host: '127.0.0.1', port: 5760 } });
@@ -28,6 +29,7 @@ beforeEach(() => {
   bridge.save.mockResolvedValue(undefined); bridge.cancel.mockResolvedValue(undefined);
   bridge.refresh.mockImplementation(async () => {
     useSessionStore.getState().applyMavlinkParams(records);
+    useSessionStore.getState().applyParameterDefinitions([{ ...definitions, timestampMs: Date.now() }]);
     useSessionStore.getState().applyParameterActivity([{ sessionId: 'actuators', systemId: 2, componentId: 1, protocol: 'hammer', state: 'ready', received: records.length, total: records.length, timestampMs: Date.now() }]);
   });
 });
@@ -38,28 +40,22 @@ async function open() {
   await waitFor(() => expect((screen.getByLabelText('Read actuator configuration') as HTMLButtonElement).disabled).toBe(false));
   return result;
 }
-async function board() {
-  fireEvent.click(screen.getByLabelText('Output settings'));
-  fireEvent.change(screen.getByLabelText('Board profile'), { target: { value: 'h743-v1c' } });
-  fireEvent.pointerDown(document.body);
-}
 function select(value: string) { fireEvent.change(screen.getByLabelText('Selected actuator'), { target: { value } }); }
 function position(value: string) { fireEvent.change(screen.getByLabelText('Position X'), { target: { value } }); }
 function progress(patch: Partial<ParameterBatchProgress>) {
   const current = useSessionStore.getState().parameterBatchesBySession.actuators[target];
   act(() => useSessionStore.getState().applyParameterBatches([{ ...current, timestampMs: Date.now(), ...patch }]));
 }
-it('loads compatible parameters automatically, requires an explicit board, and preserves decimal input', async () => {
+it('loads device capabilities automatically and preserves decimal input without board selection', async () => {
   await open(); expect(bridge.refresh).toHaveBeenCalledOnce();
   const input = screen.getByLabelText('Position X');
   await userEvent.clear(input); await userEvent.type(input, '-0.125');
   expect((input as HTMLInputElement).value).toBe('-0.125');
-  expect((screen.getByText('Save changes') as HTMLButtonElement).disabled).toBe(true);
-  await board();
+  expect(screen.queryByLabelText('Board profile')).toBeNull();
   expect((screen.getByText('Save changes') as HTMLButtonElement).disabled).toBe(false);
 });
 it('submits only edits with the complete baseline and retains save progress across independent pages', async () => {
-  const panel = await open(); await board(); position('0.2');
+  const panel = await open(); position('0.2');
   fireEvent.click(screen.getByText('Save changes'));
   await waitFor(() => expect(bridge.save).toHaveBeenCalledOnce());
   const [session, source, id, baseline, writes] = bridge.save.mock.calls[0];
@@ -74,7 +70,7 @@ it('submits only edits with the complete baseline and retains save progress acro
   expect(useSessionStore.getState().configurationBySession.actuators.targets[target].edits[MOTOR_FIELDS.position.id]).toEqual([.2, -.15, .04]);
 });
 it('keeps storage failures retryable even when the new RAM value matches the draft', async () => {
-  await open(); await board(); position('0.2'); select('servo:0');
+  await open(); position('0.2'); select('servo:0');
   fireEvent.change(screen.getByLabelText('Trim'), { target: { value: '6' } });
   fireEvent.click(screen.getByText('Save changes')); await waitFor(() => expect(bridge.save).toHaveBeenCalledOnce());
   const current = useSessionStore.getState().parameterBatchesBySession.actuators[target];
@@ -89,7 +85,7 @@ it('keeps storage failures retryable even when the new RAM value matches the dra
   expect(bridge.save.mock.calls[1][3].find((item: { parameterId: number }) => item.parameterId === SERVO_FIELDS.trim_deg.id).value).toBe(6);
 });
 it('detects external edits and requires resolving the conflict before saving', async () => {
-  await open(); await board(); position('0.2');
+  await open(); position('0.2');
   const original = records.find(record => record.parameterId === MOTOR_FIELDS.position.id)!;
   act(() => useSessionStore.getState().applyMavlinkParams([{ ...original, value: [.3, -.15, .04], timestampMs: Date.now() }]));
   expect((screen.getByText('Save changes') as HTMLButtonElement).disabled).toBe(true);
@@ -97,16 +93,16 @@ it('detects external edits and requires resolving the conflict before saving', a
   expect((screen.getByText('Save changes') as HTMLButtonElement).disabled).toBe(false);
 });
 it('blocks saves for an armed vehicle and for conflicting timer assignments', async () => {
-  await open(); await board(); position('0.2');
+  await open(); position('0.2');
   act(() => heartbeat(true)); expect((screen.getByText('Save changes') as HTMLButtonElement).disabled).toBe(true);
   act(() => heartbeat(false)); select('servo:0');
   fireEvent.change(screen.getByLabelText('Output port'), { target: { value: '2' } });
   expect((screen.getByText('Save changes') as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getAllByText(/cannot share a timer/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/cannot share this group/).length).toBeGreaterThan(0);
   expect(bridge.save).not.toHaveBeenCalled();
 });
 it('reorders paired tilt-chain entries and preserves drafts after leaving the page', async () => {
-  const panel = await open(); await board();
+  const panel = await open();
   fireEvent.change(screen.getByLabelText('Tilt stage 1 ratio'), { target: { value: '.5' } });
   fireEvent.change(screen.getByLabelText('Tilt stage 1 axis X'), { target: { value: '0' } });
   fireEvent.change(screen.getByLabelText('Tilt stage 1 axis Z'), { target: { value: '1' } });
@@ -124,7 +120,7 @@ it('reorders paired tilt-chain entries and preserves drafts after leaving the pa
   expect((screen.getByLabelText('Tilt stage 2 origin Z') as HTMLInputElement).value).toBe('0.25');
 });
 it('saves a complete 48-element geometry array and removes the former servo geometry editor', async () => {
-  await open(); await board();
+  await open();
   fireEvent.change(screen.getByLabelText('Tilt stage 1 origin X'), { target: { value: '.25' } });
   fireEvent.click(screen.getByText('Save changes')); await waitFor(() => expect(bridge.save).toHaveBeenCalledOnce());
   const writes = bridge.save.mock.calls[0][4];
@@ -137,7 +133,7 @@ it('saves a complete 48-element geometry array and removes the former servo geom
   expect(screen.getByLabelText('Trim')).toBeTruthy();
 });
 it('allows zero rate and shows restart reminders only for saved output settings', async () => {
-  await open(); await board(); select('servo:0');
+  await open(); select('servo:0');
   fireEvent.click(screen.getByLabelText('Unlimited rate'));
   expect(useSessionStore.getState().configurationBySession.actuators.targets[target].edits[SERVO_FIELDS.rate_limit_deg_s.id]).toBe(0);
   fireEvent.click(screen.getByText('Save changes')); await waitFor(() => expect(bridge.save).toHaveBeenCalledOnce());
@@ -157,4 +153,39 @@ it('keeps unsupported devices on the Actuator page instead of replacing it with 
   await screen.findByText('This device does not expose compatible Flying Hammer actuator parameters.');
   expect(screen.queryByLabelText('Search parameters')).toBeNull();
   expect(screen.queryByLabelText('Configuration module')).toBeNull();
+});
+
+it('uses enum labels from the device and saves UINT32 600 with the metadata hash', async () => {
+  const parameter = records.find(param => param.parameterId === COMMON_FIELDS.dshot.id)!;
+  parameter.value = 300;
+  parameter.metadata!.values = [{ value: 300, label: 'Device low rate' }, { value: 600, label: 'Device high rate' }];
+  await open(); fireEvent.click(screen.getByLabelText('Output settings'));
+  expect(screen.queryByLabelText('Board profile')).toBeNull();
+  const select = screen.getByLabelText('DShot rate') as HTMLSelectElement;
+  expect([...select.options].map(option => option.textContent)).toEqual(['Device low rate', 'Device high rate']);
+  fireEvent.change(select, { target: { value: '600' } }); fireEvent.pointerDown(document.body);
+  fireEvent.click(screen.getByText('Save changes')); await waitFor(() => expect(bridge.save).toHaveBeenCalledOnce());
+  expect(bridge.save.mock.calls[0][4]).toEqual([{ parameterId: 0x302, value: 600 }]);
+  expect(bridge.save.mock.calls[0][5]).toBe(definitions.metadataHash);
+});
+it.each(['missing', 'unsupported', 'invalid'] as const)('preserves Parameters access when capabilities are %s', async state => {
+  definitions.actuatorCapabilities = { state, value: null, message: 'Device output capabilities unavailable' };
+  const panel = await open(); position('0.2');
+  expect((screen.getByText('Save changes') as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByLabelText('Output port') as HTMLSelectElement).disabled).toBe(true);
+  panel.rerender(<MavlinkParameterPanel sessionId="actuators" />);
+  await screen.findByLabelText('Search parameters');
+  await waitFor(() => expect((screen.getByText('Edit') as HTMLButtonElement).disabled).toBe(false));
+});
+it('offers only reported protocol-compatible ports and uses device names', async () => {
+  definitions.actuatorCapabilities.value = { formatVersion: 1,
+    ports: [{ id: 42, name: 'ESC feed', group: 17, protocols: ['dshot'] }, { id: 9, name: 'Tail servo', group: 17, protocols: ['pwm'] }, { id: 19, name: 'Future port', group: 17, protocols: ['future'] }],
+    groups: [{ id: 17, sharedProtocol: false, sharedRate: false }], limits: { exclusivePorts: true, maxDshotChannels: 6 } };
+  await open();
+  const choices = () => [...(screen.getByLabelText('Output port') as HTMLSelectElement).options].filter(option => !option.disabled && option.value !== '0').map(option => option.textContent);
+  expect(choices()).toEqual(['ESC feed']);
+  select('servo:0'); expect(choices()).toEqual(['Tail servo']);
+  fireEvent.click(screen.getByText('Outputs'));
+  expect(screen.getByText('Group 17')).toBeTruthy();
+  expect(screen.getByText('Future port')).toBeTruthy();
 });

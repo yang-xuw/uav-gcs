@@ -214,9 +214,9 @@ export function setMavlinkParam(
 
 export function saveParameterBatch(sessionId: string, target: { peerId?: string; systemId: number; componentId: number }, batchId: string,
   baseline: Array<{ parameterId: number; value: import('../models/parameters').ParameterValue }>,
-  writes: Array<{ parameterId: number; value: import('../models/parameters').ParameterValue }>): Promise<void> {
+  writes: Array<{ parameterId: number; value: import('../models/parameters').ParameterValue }>, metadataHash?: string): Promise<void> {
   return sendSessionProtocolCommand({ sessionId, peerId: target.peerId, commandId: 'mavlink.params.batch',
-    payload: { batchId, systemId: target.systemId, componentId: target.componentId, baseline, writes } });
+    payload: { batchId, systemId: target.systemId, componentId: target.componentId, baseline, writes, metadataHash } });
 }
 export function cancelParameterBatch(sessionId: string, peerId: string | undefined, batchId: string): Promise<void> {
   return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.params.batch.cancel', payload: { batchId } });

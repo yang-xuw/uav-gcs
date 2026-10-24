@@ -13,27 +13,34 @@ interface MarkerTarget { key: string; owner: ActuatorSelection; joint?: { motor:
 interface Marker extends MarkerTarget {
   root: Group; label: HTMLButtonElement;
   ring: MeshBasicMaterial; fill: MeshBasicMaterial; pickable: Mesh[];
-  rim?: Mesh; spin?: Group; spinMaterial?: MeshBasicMaterial;
+  rim?: Mesh; spin?: Mesh; spinMaterial?: MeshBasicMaterial;
 }
 interface AxisLabel { element: HTMLSpanElement; tip: Vector3 }
 interface ClickStart { pointerId: number; x: number; y: number; dragged: boolean }
 const zAxis = new Vector3(0, 0, 1);
 const defaultPosition = new Vector3(-2.5, -3, 2.2);
 const rotorRadius = .085;
+const rotorRimWidth = .005;
 const color = (name: string) => new Color(`rgb(${getComputedStyle(document.documentElement).getPropertyValue(`--color-${name}`).trim().split(/\s+/).join(',')})`);
 const jointPositionKey = (servo: number, origin: Vec3) => `${servo}:${origin.map(value => value.toPrecision(9)).join(':')}`;
 
-function rotationArrow(material: MeshBasicMaterial): Group {
-  const arrow = new Group(), start = .48, end = Math.PI * 2 - .25;
-  arrow.add(new Mesh(new RingGeometry(rotorRadius - .005, rotorRadius, 64, 1, start, end - start), material));
-  const back = end - .035;
+function rotationArrow(material: MeshBasicMaterial): Mesh<ShapeGeometry> {
+  const centerRadius = rotorRadius - rotorRimWidth / 2;
+  const innerRadius = rotorRadius - rotorRimWidth;
+  const start = .48, shoulder = Math.PI * 2 - .32;
+  const headHalfWidth = rotorRimWidth * 1.8;
+  const x = Math.cos(shoulder), y = Math.sin(shoulder);
   const shape = new Shape();
-  shape.moveTo(rotorRadius - .0025, 0);
-  shape.lineTo(Math.cos(back) * rotorRadius, Math.sin(back) * rotorRadius);
-  shape.lineTo(Math.cos(back) * (rotorRadius - .016), Math.sin(back) * (rotorRadius - .016));
+  shape.moveTo(Math.cos(start) * rotorRadius, Math.sin(start) * rotorRadius);
+  shape.absarc(0, 0, rotorRadius, start, shoulder, false);
+  // Both shoulders straddle the same centerline; the tip lands on that circle.
+  shape.lineTo(x * (centerRadius + headHalfWidth), y * (centerRadius + headHalfWidth));
+  shape.lineTo(centerRadius, 0);
+  shape.lineTo(x * (centerRadius - headHalfWidth), y * (centerRadius - headHalfWidth));
+  shape.lineTo(x * innerRadius, y * innerRadius);
+  shape.absarc(0, 0, innerRadius, shoulder, start, true);
   shape.closePath();
-  arrow.add(new Mesh(new ShapeGeometry(shape), material));
-  return arrow;
+  return new Mesh(new ShapeGeometry(shape, 64), material);
 }
 
 export class ActuatorScene {
@@ -112,10 +119,10 @@ export class ActuatorScene {
     const { owner } = target;
     const root = new Group(), ring = new MeshBasicMaterial({ color: color('slate-500'), side: DoubleSide }), fill = new MeshBasicMaterial({ color: color('slate-900'), side: DoubleSide });
     const pickable: Mesh[] = [];
-    let rim: Mesh | undefined, spin: Group | undefined, spinMaterial: MeshBasicMaterial | undefined;
+    let rim: Mesh | undefined, spin: Mesh | undefined, spinMaterial: MeshBasicMaterial | undefined;
     if (owner.kind === 'motor') {
       const disk = new Mesh(new CircleGeometry(rotorRadius, 64), fill);
-      rim = new Mesh(new RingGeometry(rotorRadius - .005, rotorRadius, 64), ring);
+      rim = new Mesh(new RingGeometry(rotorRadius - rotorRimWidth, rotorRadius, 64), ring);
       root.add(disk, rim);
       const hub = new Mesh(new SphereGeometry(.012, 10, 8), ring); hub.position.z = .005; root.add(hub);
       pickable.push(disk, hub);

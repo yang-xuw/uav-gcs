@@ -63,9 +63,9 @@ export function relevantFields(values: ActuatorValues, edits: ActuatorValues) {
   activeSelections(config).forEach(owner => actuatorFields(owner).forEach(field => ids.add(field.id)));
   return ACTUATOR_FIELDS.filter(field => ids.has(field.id));
 }
-export function assignActuatorPort(values: ActuatorValues, owner: ActuatorSelection, port: number): ActuatorValues {
+export function assignActuatorPort(values: ActuatorValues, owner: ActuatorSelection, port: number, exclusivePorts = true): ActuatorValues {
   const id = fieldId(owner, 'port'), previous = values[id];
-  const occupied = activeSelections(actuatorConfiguration(values)).find(other => fieldId(other, 'port') !== id && values[fieldId(other, 'port')] === port && port > 0);
+  const occupied = exclusivePorts && activeSelections(actuatorConfiguration(values)).find(other => fieldId(other, 'port') !== id && values[fieldId(other, 'port')] === port && port > 0);
   return { [id]: port, ...(occupied ? { [fieldId(occupied, 'port')]: previous } : {}) };
 }
 export function setTiltChain(index: number, chain: TiltChainEntry[]): ActuatorValues {

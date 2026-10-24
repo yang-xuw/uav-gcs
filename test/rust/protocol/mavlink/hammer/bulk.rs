@@ -3,6 +3,12 @@ use flate2::{write::GzEncoder, Compression};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 
+#[path = "capabilities.rs"]
+mod capabilities;
+
+#[path = "enums.rs"]
+mod enums;
+
 struct Device {
     json: Vec<u8>,
     compressed: Vec<u8>,
@@ -13,6 +19,14 @@ struct Device {
 }
 
 impl Device {
+    fn update_metadata(&mut self, edit: impl FnOnce(&mut Value)) {
+        let mut value: Value = serde_json::from_slice(&self.json).unwrap();
+        edit(&mut value);
+        self.json = serde_json::to_vec(&value).unwrap();
+        let mut compressed = GzEncoder::new(vec![], Compression::default());
+        compressed.write_all(&self.json).unwrap();
+        self.compressed = compressed.finish().unwrap();
+    }
     fn new(parameters: Vec<Value>, values: Vec<u8>) -> Self {
         let count = parameters.len() as u16;
         let json = serde_json::to_vec(
@@ -106,8 +120,19 @@ fn start(adapter: &mut MavlinkAdapter) -> Vec<Vec<u8>> {
         .unwrap()
 }
 fn finish(adapter: &mut MavlinkAdapter, device: &mut Device, frames: Vec<Vec<u8>>) -> Vec<Request> {
+    finish_with_definitions(adapter, device, frames).0
+}
+fn finish_with_definitions(
+    adapter: &mut MavlinkAdapter,
+    device: &mut Device,
+    frames: Vec<Vec<u8>>,
+) -> (
+    Vec<Request>,
+    Vec<crate::session::types::MavlinkParameterDefinitionsEvent>,
+) {
     let mut pending: VecDeque<_> = frames.into();
     let mut requests = vec![];
+    let mut definitions = vec![];
     while let Some(frame) = pending.pop_front() {
         assert!(requests.len() < 2000, "Download did not converge");
         let request = request(&frame);
@@ -116,10 +141,15 @@ fn finish(adapter: &mut MavlinkAdapter, device: &mut Device, frames: Vec<Vec<u8>
         let output = receive(adapter, response);
         assert!(output.pending_tx.len() <= 1);
         assert!(!output.protocol_events.iter().any(|event| matches!(event, ProtocolEvent::MavlinkParameterActivity(event) if event.state == "error")), "{:?}", output.protocol_events);
+        for event in &output.protocol_events {
+            if let ProtocolEvent::MavlinkParameterDefinitions(event) = event {
+                definitions.push(event.clone());
+            }
+        }
         pending.extend(output.pending_tx);
     }
     assert!(!adapter.parameters.hammer.busy());
-    requests
+    (requests, definitions)
 }
 fn first_snapshot(adapter: &mut MavlinkAdapter, device: &mut Device) -> Request {
     let mut frames = start(adapter);

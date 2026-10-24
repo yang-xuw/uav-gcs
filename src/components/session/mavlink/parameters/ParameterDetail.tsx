@@ -4,6 +4,7 @@ import type { ParameterActivity, ParameterMetadata, ParameterValue } from '../..
 import type { MavlinkParameterValue } from '../../../../models/session';
 import { formatMavlinkParamValue } from '../../../../store/session/parameterSlice';
 import Button from '../../../ui/Button';
+import ParameterEnumEditor from './ParameterEnumEditor';
 import { displayParameterValue, parameterDraft, parameterEditable, parameterType, parameterTypeLabel, parseParameterDraft } from './parameterModel';
 
 export default function ParameterDetail({ param, metadata, disabled, pending, activity, onClose, onSave }: {
@@ -28,8 +29,8 @@ export default function ParameterDetail({ param, metadata, disabled, pending, ac
   const state = param.protocol === 'hammer' && activity && activity.parameterId === param.parameterId ? activity.state : null;
   const array = Array.isArray(param.value);
   const type = parameterType(param);
-  const options = typeof param.value === 'number' ? metadata.values : undefined;
-  const selectedOption = draft.trim() ? options?.find(option => option.value === Number(draft)) : undefined;
+  const integer64 = type === 'int64' || type === 'uint64';
+  const options = array || typeof param.value === 'number' || integer64 ? metadata.values : undefined;
   const inputDisabled = disabled || sending || pending;
   return <aside className="parameter-detail plot-scrollbar min-h-0 overflow-auto border-t border-slate-800 bg-slate-900/30 p-4" aria-label="Parameter details">
     <div className="mb-3 flex items-start justify-between gap-2">
@@ -41,24 +42,18 @@ export default function ParameterDetail({ param, metadata, disabled, pending, ac
     {metadata.summary && <p className="mb-2 text-sm text-slate-300">{metadata.summary}</p>}
     {metadata.description && metadata.description !== metadata.summary && <p className="mb-4 whitespace-pre-wrap text-xs leading-5 text-slate-400">{metadata.description}</p>}
     <div className="mb-4 flex items-start justify-between gap-3">
-      <div className="min-w-0"><div className="mb-1 text-2xs text-slate-500">Current value</div><div className="select-text break-all font-mono text-sm text-cyan-300">{displayParameterValue(param, metadata)}</div></div>
+      <div className="min-w-0"><div className="mb-1 text-2xs text-slate-500">Current value</div><div className="select-text break-words font-mono text-sm text-cyan-300">{displayParameterValue(param, metadata)}</div></div>
       {!editing && editable && <Button size="sm" icon={<Pencil size={12} />} disabled={disabled || pending} onClick={edit}>Edit</Button>}
     </div>
     {(pending || state === 'saved' || state === 'storage-error' || state === 'unconfirmed') && <div role="status" className={`mb-3 text-xs ${state === 'saved' ? 'text-emerald-400' : 'text-amber-400'}`}>
       {pending ? 'Waiting for confirmation…' : state === 'saved' ? 'Saved to device' : state === 'storage-error' ? 'RAM updated · save failed' : 'Save not confirmed'}
     </div>}
     {param.readError && <p className="mb-3 text-xs text-amber-400">{param.readError}</p>}
+    {metadata.enumError && <p role="status" className="mb-3 text-xs text-amber-400">{metadata.enumError} · Numeric editing remains available.</p>}
     {editing && <form onSubmit={event => { event.preventDefault(); void save(); }} className="mb-4 space-y-2">
-      {Boolean(options?.length) && <>
-        <label className="block text-xs text-slate-400" htmlFor="parameter-option">Option</label>
-        <select id="parameter-option" value={selectedOption === undefined ? '' : String(selectedOption.value)}
-          onChange={event => setDraft(event.target.value)} disabled={inputDisabled} autoFocus
-          className="h-9 w-full rounded-lg border border-emerald-800 bg-slate-950 px-2 text-sm text-slate-200 outline-none focus:border-emerald-500">
-          <option value="" disabled>Custom value</option>
-          {options?.map(option => <option key={option.value} value={option.value}>{option.label} ({option.value})</option>)}
-        </select>
-      </>}
-      <label className="block text-xs text-slate-400" htmlFor="parameter-draft">{options?.length ? 'Numeric value' : 'New value'}</label>
+      {options && options.length > 0 && <ParameterEnumEditor options={options} array={array} count={param.elementCount ?? 1}
+        integer64={integer64} draft={draft} onChange={setDraft} disabled={inputDisabled} />}
+      <label className="block text-xs text-slate-400" htmlFor="parameter-draft">{options?.length ? array ? 'Numeric values' : 'Numeric value' : 'New value'}</label>
       {type === 'bool' && !array ? <select id="parameter-draft" value={draft} onChange={event => setDraft(event.target.value)} disabled={inputDisabled}
         className="h-9 w-full rounded-lg border border-emerald-800 bg-slate-950 px-2 font-mono text-sm text-slate-200"><option value="false">false</option><option value="true">true</option></select>
         : <textarea id="parameter-draft" value={draft} rows={array || type === 'string' ? 3 : 1} onChange={event => setDraft(event.target.value)} autoFocus={!options?.length} disabled={inputDisabled}

@@ -2,7 +2,7 @@ import { beforeEach, expect, it } from 'vitest';
 import { MOTOR_FIELDS, SERVO_FIELDS } from '@src/models/actuators';
 import { useSessionStore } from '@src/store/useSessionStore';
 import type { ParameterBatchProgress } from '@src/models/parameters';
-import { actuatorValues } from '../../fixtures/actuators';
+import { actuatorDefinitions, actuatorValues } from '../../fixtures/actuators';
 
 const sid = 'actuators', target = 'local:2/1';
 const batch = (patch: Partial<ParameterBatchProgress>): ParameterBatchProgress => ({ sessionId: sid, systemId: 2, componentId: 1, batchId: 'save-1', state: 'writing', timestampMs: 100, items: [], ...patch });
@@ -34,8 +34,18 @@ it('retains unconfirmed writes across reconnection while clearing acknowledged p
   expect(draft.edits[trim]).toBeUndefined(); expect(draft.edits[position]).toEqual([.2, 0, 0]); expect(draft.needsRestart).toBe(true);
 });
 it('cleans configuration and batch state when a session is removed', () => {
+  useSessionStore.getState().applyParameterDefinitions([actuatorDefinitions()]);
   useSessionStore.getState().applyParameterBatches([batch({})]);
   useSessionStore.getState().removeSessionDef(sid);
   expect(useSessionStore.getState().configurationBySession[sid]).toBeUndefined();
   expect(useSessionStore.getState().parameterBatchesBySession[sid]).toBeUndefined();
+  expect(useSessionStore.getState().parameterDefinitionsBySession[sid]).toBeUndefined();
+});
+it('scopes capabilities by device and peer and drops them on a new connection', () => {
+  const first = actuatorDefinitions(), second = { ...actuatorDefinitions(), peerId: 'peer-b', metadataHash: 'another-hash' };
+  useSessionStore.getState().applyParameterDefinitions([first, second]);
+  expect(useSessionStore.getState().parameterDefinitionsBySession[sid]['local:2/1'].metadataHash).toBe(first.metadataHash);
+  expect(useSessionStore.getState().parameterDefinitionsBySession[sid]['peer-b:2/1'].metadataHash).toBe(second.metadataHash);
+  useSessionStore.getState().applySessionStatus({ sessionId: sid, status: 'connecting' });
+  expect(useSessionStore.getState().parameterDefinitionsBySession[sid]).toEqual({});
 });

@@ -195,19 +195,43 @@ abs(trim_deg) <= angle_max_deg - angle_min_deg
 目前参数库校验类型、数值范围和定义的模长约束；驱动链及有效比例的结构约束
 尚未由控制分配模块加载验证。
 
-## 6. 物理端口的当前含义
+## 6. 输出硬件能力
 
-`port` 的参数范围 0～32 是通用容量，当前 H743-V1C 的实际端口为：
+启用 STM32 执行器后端时，METADATA JSON 顶层增加可选的 `actuator_capabilities`，
+与 `parameters` 同级。定义来自最终生效的 Devicetree，包含 overlay 的端口和 DMA 资源。
+上位机无需板卡型号或内置表，也不能依据 port 参数的范围推断可用硬件。以下仅展示部分端口：
 
-| 定时器 | OUT 端口 | 协议能力 |
-| --- | --- | --- |
-| TIM1 | OUT1～OUT4 | DShot 或 PWM |
-| TIM3 | OUT5～OUT8 | DShot 或 PWM |
-| TIM4 | OUT9～OUT11 | DShot 或 PWM |
-| TIM4 | OUT12 | 仅 PWM |
+```json
+{
+  "actuator_capabilities": {
+    "format_version": 1,
+    "ports": [
+      {"id": 1, "name": "OUT1", "group": 1, "protocols": ["pwm", "dshot"]},
+      {"id": 2, "name": "OUT2", "group": 1, "protocols": ["pwm", "dshot"]},
+      {"id": 12, "name": "OUT12", "group": 3, "protocols": ["pwm"]}
+    ],
+    "groups": [
+      {"id": 1, "shared_protocol": true, "shared_rate": true},
+      {"id": 3, "shared_protocol": true, "shared_rate": true}
+    ],
+    "limits": {"exclusive_ports": true, "max_dshot_channels": 4}
+  }
+}
+```
 
-同一物理端口只能分配给一个输出。同一定时器的通道共用协议和速率，
-不能混用 DShot 与 PWM；同一定时器内的 PWM 舵机使用同一频率。
-当前固件共提供 4 路 DShot DMA，每个启用的电机占用一路，因此最多启用 4 个电机。
+- `ports[].id` 是非零物理端口编号，与电机/舵机的 port 参数对应；名称用于显示，编号可不连续。
+- `ports[].group` 引用本对象的分组 ID，不要求上位机理解底层定时器。端口和分组 ID 分别唯一。
+- 当前电机使用 DShot、舵机使用 PWM；只有 `protocols` 包含对应协议的端口才能选择。0 只表示未分配，有效输出必须使用报告的非零端口。
+- `shared_protocol` 为 true 时同组必须使用同一协议；`shared_rate` 独立控制同组、同协议的速率是否必须一致。PWM 的 Hz 与 DShot 的 kbit/s 不比较。当前 STM32 各组为 true/true。
+- `exclusive_ports` 决定启用输出是否必须独占端口；`max_dshot_channels` 是整个后端的共享池容量，不是每组容量。检查仅计算小于 motor.count/servo.count 的启用项。
+- DShot 选项来自 `motor.dshot_rate` 的 `enum` 对象映射，键为整数十进制字符串，值为显示名称；SET 仍发送 UINT32 数值。PWM 范围来自各 frequency_hz 参数，最大脉宽不超过 PWM 周期。
+
+能力对象自身格式版本为 1，外层 METADATA 仍为 1，MAVLink 帧格式不变。能力是只读定义，
+不分配参数 ID，不参与 SET、FRAM 保存和用户配置导入导出；内容变化会更新元数据哈希。
+运行占用、当前配置和错误统计另属运行状态。缺少能力对象或不支持其版本时，仍能普通参数读写，
+但不能推断硬件资源。未知可选 JSON 字段应被忽略。
+
+固件在配置输出时仍会检查端口和分组冲突。单项 SET 成功仅表示该值合法且已保存，
+不表示整份跨参数配置通过启动检查或已生效。
 
 所有 float32 参数都要求有限值，表中的范围均包含端点。

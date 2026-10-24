@@ -335,6 +335,12 @@ for budget scope, defaults, queue sizes and failure behavior.
 - Enum editors synchronize a current-option dropdown with direct numeric input.
   Save validates and writes directly without a confirmation dialog; device
   acknowledgement handling still determines the resulting status.
+  Hammer enums apply to an integer element type, including arrays: validate each
+  option using the scalar width, never the full array byte count. Array editors
+  expose zero-based element selectors synchronized with the complete JSON draft;
+  SET still writes the entire array. Preserve incomplete drafts and exact 64-bit
+  strings. Invalid optional enums attach enumError to that parameter and fall back
+  to numeric editing; they must not abort otherwise valid metadata/value downloads.
 - Parameters (`mavlink-params`) and Actuator (`mavlink-actuator`) are separate dynamic
   tabs, each using `useParameterDevice`. Preserve in-flight downloads and batch saves
   when navigating; entering either page must not interrupt an ongoing transaction.
@@ -356,15 +362,26 @@ for budget scope, defaults, queue sizes and failure behavior.
   km is clockwise when viewed toward the rotor from +thrust. Raycast only explicit
   rotor/servo surfaces; decorative lines and arrows must not become selection targets.
   Reject drag, cancellation and non-primary-button gestures when selecting.
-- The board profile must be selected explicitly. Validate timer resources and
-  all enabled actuator values before saving. Geometry remains editable regardless
-  of current firmware allocator support. Local previews never send actuator commands.
+- Read output resources from the optional versioned actuator_capabilities block in
+  Hammer METADATA. Never restore a board selector/table or infer ports from parameter
+  bounds. `capabilities.rs` isolates missing, unsupported and invalid blocks from
+  ordinary parameter reads. `session-mavlink-param-definitions` publishes capabilities
+  and metadata hashes; scope them by session/peer/system/component and clear on reconnect.
+- Respect independent shared_protocol/shared_rate flags; compare rates only within
+  the same protocol. Honor exclusive_ports and the global max_dshot_channels pool,
+  counting enabled outputs only. Get DShot choices from the parameter enum map and PWM
+  ranges from parameter metadata. Enum keys become typed values, with 64-bit keys kept
+  as decimal strings; labels never enter SET payloads. Unknown optional JSON fields are ignored.
+  Geometry remains editable regardless of current firmware allocator support.
+  Local previews never send actuator commands.
 - Actuator drafts, conflicts and batch results live in `configurationSlice`, scoped
   by session and device. `hammer/batch.rs` performs a fresh baseline read, sequential
   SET acknowledgements and final readback. Count reductions precede other writes;
   count increases follow them. Require a fresh disarmed heartbeat before and during
   writes. A partial batch is not rolled back. Keep storage errors and uncertain
   writes dirty even if RAM matches; never resume automatically after reconnect.
+  Include the metadata hash in actuator saves and compare it again after the fresh
+  baseline read so capability-only changes cannot slip through per-parameter checks.
 - Hammer values include booleans, strings and whole arrays. Preserve INT64/UINT64
   as decimal strings in IPC and editors. Cache keys include peer, system/component
   and stable parameter ID; LIST ordinals are never parameter identities.

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parameterBatchActive, parameterSourceKey, type ParameterActivity, type ParameterBatchProgress } from '../../../../models/parameters';
+import { parameterBatchActive, parameterSourceKey, type ParameterActivity, type ParameterBatchProgress, type ParameterDefinitions } from '../../../../models/parameters';
 import { refreshMavlinkParams } from '../../../../services/SessionBridge';
 import { EMPTY_MAVLINK_PARAMS, EMPTY_MAVLINK_PROTOCOL_STATS, EMPTY_PENDING_MAVLINK_PARAM_WRITES } from '../../../../store/session/defaults';
 import type { MavlinkHeartbeatSummary } from '../../../../store/session/mavlinkStats';
@@ -9,6 +9,7 @@ import type { ProtocolChoice } from './ParameterOptions';
 
 const EMPTY_ACTIVITY: Record<string, ParameterActivity> = {};
 const EMPTY_BATCHES: Record<string, ParameterBatchProgress> = {};
+const EMPTY_DEFINITIONS: Record<string, ParameterDefinitions> = {};
 export interface ParameterDeviceSource {
   key: string; systemId: number; componentId: number; peerId?: string; label: string; px4: boolean;
   heartbeat?: MavlinkHeartbeatSummary;
@@ -23,6 +24,7 @@ export function useParameterDevice(sessionId: string) {
   const stats = useSessionStore(state => state.mavlinkProtocolStatsBySession[sessionId] ?? EMPTY_MAVLINK_PROTOCOL_STATS);
   const activities = useSessionStore(state => state.parameterActivityBySession[sessionId] ?? EMPTY_ACTIVITY);
   const batches = useSessionStore(state => state.parameterBatchesBySession[sessionId] ?? EMPTY_BATCHES);
+  const definitionsByTarget = useSessionStore(state => state.parameterDefinitionsBySession[sessionId] ?? EMPTY_DEFINITIONS);
   const writes = useSessionStore(state => state.pendingMavlinkParamWritesBySession[sessionId] ?? EMPTY_PENDING_MAVLINK_PARAM_WRITES);
   const [sourceChoice, setSourceChoice] = useState('');
   const [protocol, setProtocol] = useState<ProtocolChoice>('auto');
@@ -50,6 +52,7 @@ export function useParameterDevice(sessionId: string) {
   const scope = source ? `${generation}:${source.key}` : null;
   const requestProtocol = protocol === 'auto' ? (source?.px4 ? 'standard' : 'hammer') : protocol;
   const activity = source ? activities[source.key] : undefined, batch = source ? batches[source.key] : undefined;
+  const definitions = source ? definitionsByTarget[source.key] : undefined;
   const params = useMemo(() => all.filter(param => parameterSourceKey(param) === source?.key).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), [all, source?.key]);
   const loading = live && activity?.state === 'loading';
   const busy = requesting || live && (Object.values(activities).some(activity => activity.peerId === peerId && ['loading', 'writing'].includes(activity.state))
@@ -79,6 +82,6 @@ export function useParameterDevice(sessionId: string) {
     if (activity?.state === 'loading' || parameterBatchActive(batch)) { attempted.current = scope; return; }
     if (!busy) void refresh();
   }, [activity?.state, batch, busy, live, peerConnected, refresh, scope]);
-  return { sessionId, generation, live, peerConnected, source, sources, setSourceChoice, params, writes, activity, batch,
+  return { sessionId, generation, live, peerConnected, source, sources, setSourceChoice, params, writes, activity, batch, definitions,
     loading, busy, requesting, protocol, setProtocol, refresh };
 }

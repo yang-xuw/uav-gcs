@@ -1,5 +1,18 @@
-import { ACTUATOR_FIELDS, COMMON_FIELDS, MOTOR_FIELDS, SERVO_FIELDS, type ActuatorValues } from '@src/models/actuators';
+import { ACTUATOR_FIELDS, COMMON_FIELDS, MOTOR_FIELDS, SERVO_FIELDS, type ActuatorValues, type ActuatorCapabilities } from '@src/models/actuators';
 import type { MavlinkParameterValue } from '@src/models/session';
+import type { ParameterDefinitions } from '@src/models/parameters';
+
+export function actuatorCapabilities(): ActuatorCapabilities {
+  return { formatVersion: 1,
+    ports: Array.from({ length: 12 }, (_, index) => ({ id: index + 1, name: `OUT${index + 1}`, group: Math.floor(index / 4) + 1, protocols: index === 11 ? ['pwm'] : ['pwm', 'dshot'] })),
+    groups: [1, 2, 3].map(id => ({ id, sharedProtocol: true, sharedRate: true })),
+    limits: { exclusivePorts: true, maxDshotChannels: 4 },
+  };
+}
+export function actuatorDefinitions(): ParameterDefinitions {
+  return { sessionId: 'actuators', systemId: 2, componentId: 1, metadataHash: 'v1-test-device-definitions', timestampMs: Date.now(),
+    actuatorCapabilities: { state: 'ready', value: actuatorCapabilities(), message: null } };
+}
 
 export function actuatorParameters(): MavlinkParameterValue[] {
   const defaults: Record<string, number> = { frequency_hz: 50, angle_min_deg: -90, angle_max_deg: 90, pulse_min_us: 1000, pulse_max_us: 2000,
@@ -26,6 +39,8 @@ export function actuatorParameters(): MavlinkParameterValue[] {
     protocol: 'hammer', parameterId: field.id, name: field.name, value: values[field.id], paramType: `HAMMER_PARAM_TYPE_${field.type}`,
     elementCount: field.count, valueSize: field.count * (field.type === 1 ? 1 : 4), paramIndex, paramCount: ACTUATOR_FIELDS.length,
     timestampMs: 100, metadata: { ...(field.unit ? { unit: field.unit } : {}), min: field.min, max: field.max,
+      ...(field.name === 'motor.dshot_rate' ? { values: [150, 300, 600, 1200].map(value => ({ value, label: `DShot${value}` })) } : {}),
+      ...(field.name.endsWith('.frequency_hz') ? { min: 20, max: 500 } : {}),
       ...(field.normalized ? { normLimits: [.999, 1.001] } : {}) } }));
 }
 export const actuatorValues = () => Object.fromEntries(actuatorParameters().map(param => [param.parameterId!, param.value]));

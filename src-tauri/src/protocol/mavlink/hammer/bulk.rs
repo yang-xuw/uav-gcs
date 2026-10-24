@@ -172,6 +172,16 @@ impl HammerClient {
                     .protocol_events
                     .push(ProtocolEvent::MavlinkParameter(record));
             }
+            self.definition_hash = Some(info.key());
+            output
+                .protocol_events
+                .push(ProtocolEvent::MavlinkParameterDefinitions(
+                    super::capabilities::event(
+                        self.target,
+                        self.definition_hash.clone(),
+                        job.metadata.as_ref().unwrap().actuator_capabilities.clone(),
+                    ),
+                ));
             self.bulk = None;
             self.pending = None;
             self.status("ready", None, None, None, output);

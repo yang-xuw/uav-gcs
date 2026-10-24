@@ -1,5 +1,5 @@
 import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
-import type { ParameterActivity, ParameterBatchProgress, ParameterValue } from '../../models/parameters';
+import type { ParameterActivity, ParameterBatchProgress, ParameterDefinitions, ParameterValue } from '../../models/parameters';
 import type { ActuatorDraft, ActuatorValues, VehicleConfigurationState } from '../../models/actuators';
 import type { PlotPanelUiState, PlotPanelUiUpdater } from '../../models/plot';
 import type { SessionDeliveryStats } from '../../models/resources';
@@ -79,6 +79,7 @@ export interface SessionState {
   >;
   mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
   parameterActivityBySession: Record<string, Record<string, ParameterActivity>>;
+  parameterDefinitionsBySession: Record<string, Record<string, ParameterDefinitions>>;
   parameterBatchesBySession: Record<string, Record<string, ParameterBatchProgress>>;
   configurationBySession: Record<string, VehicleConfigurationState>;
   mavlinkShellOutputBySession: Record<string, MavlinkShellOutput[]>;
@@ -149,9 +150,10 @@ export interface SessionState {
   applyMavlinkParams: (events: MavlinkParameterValue[]) => void;
   applyParameterActivity: (events: ParameterActivity[]) => void;
   applyParameterBatches: (events: ParameterBatchProgress[]) => void;
+  applyParameterDefinitions: (events: ParameterDefinitions[]) => void;
   syncActuatorDraft: (sessionId: string, target: string, values: ActuatorValues, signature: string, generation: number) => void;
   editActuatorDraft: (sessionId: string, target: string, edits: ActuatorValues) => void;
-  updateActuatorView: (sessionId: string, target: string, patch: Partial<Pick<ActuatorDraft, 'board' | 'selected' | 'view' | 'preview' | 'needsRestart'>>) => void;
+  updateActuatorView: (sessionId: string, target: string, patch: Partial<Pick<ActuatorDraft, 'selected' | 'view' | 'preview' | 'needsRestart'>>) => void;
   resetActuatorDraft: (sessionId: string, target: string, values: ActuatorValues) => void;
   resolveActuatorConflict: (sessionId: string, target: string, id: number, deviceValue: ParameterValue, keepEdit: boolean) => void;
   applyMavlinkShellOutput: (events: MavlinkShellOutput[]) => void;

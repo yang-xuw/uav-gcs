@@ -117,6 +117,40 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
         }]
     );
     event!(
+        "session-mavlink-param-definitions",
+        vec![MavlinkParameterDefinitionsEvent {
+            session_id: "s".into(),
+            peer_id: Some("p".into()),
+            peer_addr: None,
+            system_id: 1,
+            component_id: 1,
+            metadata_hash: Some("v1-definition-hash".into()),
+            timestamp_ms: 12,
+            actuator_capabilities: ActuatorCapabilitiesReport {
+                state: "ready".into(),
+                message: None,
+                value: Some(ActuatorCapabilities {
+                    format_version: 1,
+                    ports: vec![ActuatorPortCapability {
+                        id: 12,
+                        name: "OUT12".into(),
+                        group: 3,
+                        protocols: vec!["pwm".into()]
+                    }],
+                    groups: vec![ActuatorGroupCapability {
+                        id: 3,
+                        shared_protocol: true,
+                        shared_rate: true
+                    }],
+                    limits: ActuatorCapabilityLimits {
+                        exclusive_ports: true,
+                        max_dshot_channels: 4
+                    },
+                })
+            },
+        }]
+    );
+    event!(
         "session-mavlink-param-activity",
         vec![MavlinkParameterActivityEvent {
             session_id: "s".into(),

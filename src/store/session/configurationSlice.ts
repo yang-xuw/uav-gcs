@@ -3,7 +3,7 @@ import { ACTUATOR_FIELD_BY_ID, sameActuatorValue, type ActuatorDraft, type Vehic
 import { parameterBatchActive, parameterSourceKey, type ParameterBatchProgress } from '../../models/parameters';
 import type { SessionState } from './types';
 
-type Actions = Pick<SessionState, 'applyParameterBatches' | 'syncActuatorDraft' | 'editActuatorDraft'
+type Actions = Pick<SessionState, 'applyParameterBatches' | 'applyParameterDefinitions' | 'syncActuatorDraft' | 'editActuatorDraft'
   | 'updateActuatorView' | 'resetActuatorDraft' | 'resolveActuatorConflict'>;
 function changeTarget(state: SessionState, sessionId: string, target: string, update: (draft: ActuatorDraft | undefined) => ActuatorDraft | undefined): Partial<SessionState> {
   if (!state.sessionsById[sessionId]) return {};
@@ -16,8 +16,18 @@ export function interruptParameterBatch(batch: ParameterBatchProgress): Paramete
     items: batch.items.map(item => item.state === 'writing' ? { ...item, state: 'unconfirmed' } : item) } : batch;
 }
 export const createConfigurationSlice: StateCreator<SessionState, [], [], Actions> = (set) => ({
+  applyParameterDefinitions: events => set(state => {
+    const definitions = { ...state.parameterDefinitionsBySession };
+    for (const event of events) {
+      if (!state.sessionsById[event.sessionId]) continue;
+      const target = parameterSourceKey(event), previous = definitions[event.sessionId]?.[target];
+      if (previous && previous.timestampMs > event.timestampMs) continue;
+      definitions[event.sessionId] = { ...definitions[event.sessionId], [target]: event };
+    }
+    return { parameterDefinitionsBySession: definitions };
+  }),
   syncActuatorDraft: (sessionId, target, values, signature, generation) => set(state => changeTarget(state, sessionId, target, draft => {
-    if (!draft) return { base: values, edits: {}, signature, generation, board: null, selected: null, view: 'layout', preview: {}, needsRestart: false };
+    if (!draft) return { base: values, edits: {}, signature, generation, selected: null, view: 'layout', preview: {}, needsRestart: false };
     if (draft.signature !== signature && Object.keys(draft.edits).length) return draft;
     const base = { ...values }, edits = { ...draft.edits };
     let needsRestart = draft.needsRestart;

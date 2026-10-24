@@ -1,3 +1,5 @@
+import type { ActuatorCapabilities } from './actuators';
+
 export type ParameterScalar = number | string | boolean;
 export type ParameterValue = ParameterScalar | ParameterScalar[] | null;
 export type ParameterProtocol = 'standard' | 'hammer';
@@ -12,7 +14,14 @@ export interface ParameterMetadata {
   normLimits?: [number | null, number | null];
   rebootRequired?: boolean;
   readOnly?: boolean;
-  values?: Array<{ value: number; label: string }>;
+  values?: Array<{ value: number | string; label: string }>;
+  enumError?: string;
+}
+export interface ParameterDefinitions {
+  sessionId: string; peerId?: string; peerAddr?: string; systemId: number; componentId: number;
+  metadataHash: string | null;
+  actuatorCapabilities: { state: 'ready' | 'missing' | 'unsupported' | 'invalid'; value: ActuatorCapabilities | null; message: string | null };
+  timestampMs: number;
 }
 export interface ParameterActivity {
   sessionId: string; peerId?: string; peerAddr?: string;

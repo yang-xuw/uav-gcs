@@ -1,9 +1,10 @@
 import { ACTUATOR_FIELD_BY_ID, COMMON_FIELDS, MOTOR_FIELDS, SERVO_FIELDS, actuatorCode, fieldId,
-  type ActuatorIssue, type ActuatorValues, type BoardProfile } from '../../models/actuators';
+  type ActuatorIssue, type ActuatorValues, type ActuatorCapabilities } from '../../models/actuators';
 import { actuatorConfiguration, activeSelections, relevantFields } from './configuration';
 import type { MavlinkParameterValue } from '../../models/session';
+import { actuatorProtocol, dshotOptions, groupAssignments, groupConflicts, outputAssignments } from './capabilities';
 
-export function validateActuators(values: ActuatorValues, edits: ActuatorValues, board: BoardProfile | undefined, parameters: MavlinkParameterValue[] = []): ActuatorIssue[] {
+export function validateActuators(values: ActuatorValues, edits: ActuatorValues, capabilities: ActuatorCapabilities | undefined, parameters: MavlinkParameterValue[] = []): ActuatorIssue[] {
   const issues: ActuatorIssue[] = [];
   const metadata = new Map(parameters.map(param => [param.parameterId, param.metadata]));
   const add = (fieldIds: number[], message: string) => issues.push({ fieldIds, message, owner: ACTUATOR_FIELD_BY_ID.get(fieldIds[0])?.owner });
@@ -13,9 +14,8 @@ export function validateActuators(values: ActuatorValues, edits: ActuatorValues,
     const valid = array.every(value => field.type === 1 ? typeof value === 'boolean' : typeof value === 'number' && Number.isFinite(value)
       && (field.type !== 3 || Number.isInteger(value) && value >= 0 && value <= 0xffffffff)
       && (field.type !== 6 || Number.isFinite(Math.fround(value)))
-      && (field.min === undefined || value >= field.min) && (field.max === undefined || value <= field.max)
-      && (!field.choices || field.choices.includes(value)));
-    if (!valid) { add([field.id], `${field.name}: ${field.choices ? `choose ${field.choices.join(', ')}` : `invalid value${field.min !== undefined ? ` (${field.min}–${field.max})` : ''}`}.`); continue; }
+      && (field.min === undefined || value >= field.min) && (field.max === undefined || value <= field.max));
+    if (!valid) { add([field.id], `${field.name}: invalid value.`); continue; }
     const limits = metadata.get(field.id);
     if (field.type !== 1 && limits) {
       for (const [name, limit] of [['minimum', limits.min], ['maximum', limits.max]] as const) {
@@ -32,6 +32,11 @@ export function validateActuators(values: ActuatorValues, edits: ActuatorValues,
     }
   }
   const config = actuatorConfiguration(values);
+  if (config.motors.length || edits[COMMON_FIELDS.dshot.id] !== undefined) {
+    const options = dshotOptions(parameters);
+    if (!options.length) add([COMMON_FIELDS.dshot.id], 'The device did not provide DShot rate options.');
+    else if (!options.some(option => option.value === config.dshot)) add([COMMON_FIELDS.dshot.id], 'Choose a DShot rate reported by the device.');
+  }
   for (const motor of config.motors) {
     const seen = new Set<number>(); let ended = false;
     motor.joints.forEach((joint, slot) => {
@@ -50,29 +55,30 @@ export function validateActuators(values: ActuatorValues, edits: ActuatorValues,
   for (const servo of config.servos) {
     const ids = (keys: Array<keyof typeof SERVO_FIELDS>) => keys.map(key => SERVO_FIELDS[key].id + servo.index);
     const label = `S${servo.index + 1}`;
+    if (!(servo.frequency > 0)) add(ids(['frequency_hz']), `${label}: PWM frequency must be positive.`);
     if (servo.min >= servo.max) add(ids(['angle_min_deg', 'angle_max_deg']), `${label}: minimum angle must be below maximum angle.`);
     if (servo.pulseMin >= servo.pulseMax) add(ids(['pulse_min_us', 'pulse_max_us']), `${label}: minimum pulse must be below maximum pulse.`);
     if (servo.pulseMax > Math.floor(1e6 / servo.frequency)) add(ids(['pulse_max_us', 'frequency_hz']), `${label}: maximum pulse exceeds the ${Math.floor(1e6 / servo.frequency)} μs PWM period.`);
     if (Math.abs(servo.trim) > servo.max - servo.min) add(ids(['trim_deg', 'angle_min_deg', 'angle_max_deg']), `${label}: trim exceeds the angle span.`);
   }
-  if (!board) { add([], 'Select the connected board profile before saving.'); return issues; }
-  if (config.motors.length > board.maxMotors) add([COMMON_FIELDS.motorCount.id], `${board.label} provides ${board.maxMotors} DShot DMA channels.`);
+  if (!capabilities) { add([], 'Device output capabilities are unavailable.'); return issues; }
+  if (config.motors.length > capabilities.limits.maxDshotChannels) add([COMMON_FIELDS.motorCount.id], `The device provides ${capabilities.limits.maxDshotChannels} DShot channels in total.`);
   const owners = activeSelections(config), assigned = new Map<number, typeof owners[number]>();
   for (const owner of owners) {
     const id = fieldId(owner, 'port'), port = values[id];
-    const group = board.groups.find(group => typeof port === 'number' && group.ports.includes(port));
-    if (!group || owner.kind === 'motor' && !group.motorPorts.includes(Number(port))) { add([id], `${actuatorCode(owner)}: select an available ${owner.kind === 'motor' ? 'DShot' : 'PWM'} output.`); continue; }
+    const available = capabilities.ports.find(candidate => candidate.id === port);
+    if (!available?.protocols.includes(actuatorProtocol(owner.kind))) { add([id], `${actuatorCode(owner)}: select an available ${owner.kind === 'motor' ? 'DShot' : 'PWM'} output.`); continue; }
     const other = assigned.get(Number(port));
-    if (other) add([id, fieldId(other, 'port')], `OUT${port} is assigned to both ${actuatorCode(other)} and ${actuatorCode(owner)}.`);
+    if (other && capabilities.limits.exclusivePorts) add([id, fieldId(other, 'port')], `${available.name} is assigned to both ${actuatorCode(other)} and ${actuatorCode(owner)}.`);
     assigned.set(Number(port), owner);
   }
-  for (const group of board.groups) {
-    const occupants = owners.filter(owner => group.ports.includes(Number(values[fieldId(owner, 'port')])));
-    if (occupants.some(owner => owner.kind === 'motor') && occupants.some(owner => owner.kind === 'servo')) {
-      add(occupants.map(owner => fieldId(owner, 'port')), `${group.name}: DShot motors and PWM servos cannot share a timer.`);
+  const assignments = outputAssignments(config);
+  for (const group of capabilities.groups) {
+    const occupants = groupAssignments(capabilities, group, assignments), conflicts = groupConflicts(group, occupants);
+    if (conflicts.mixedProtocol) {
+      add(occupants.map(item => fieldId(item.owner, 'port')), `Group ${group.id}: DShot motors and PWM servos cannot share this group.`);
     }
-    const servos = config.servos.filter(servo => group.ports.includes(servo.port));
-    if (new Set(servos.map(servo => servo.frequency)).size > 1) add(servos.map(servo => SERVO_FIELDS.frequency_hz.id + servo.index), `${group.name}: PWM frequency must match for ${servos.map(servo => `OUT${servo.port}`).join(', ')}.`);
+    if (conflicts.unequalRates.includes('pwm')) add(occupants.filter(item => item.protocol === 'pwm').map(item => SERVO_FIELDS.frequency_hz.id + item.owner.index), `Group ${group.id}: PWM frequency must match.`);
   }
   return issues;
 }
