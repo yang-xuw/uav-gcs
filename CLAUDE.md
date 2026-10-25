@@ -6,41 +6,13 @@ MAVLink command generation, and the PX4 bootloader protocol.
 
 ## Engineering Rules
 
-- Keep transport and binary protocol work in Rust.
-- Keep React components focused on rendering and interaction.
-- Remove superseded implementations and migrate their callers; do not keep unused compatibility exports.
-- Keep tests under root `test/`, not beside production source: frontend tests in
-  `test/frontend/`, Rust tests in `test/rust/`, and manual simulators in
-  `test/simulators/`. Mirror the corresponding source paths. Frontend tests use
-  the test-only `@src/` alias; Rust unit tests are loaded with `#[cfg(test)]` and
-  `#[path]` so private implementation access does not require wider visibility.
-- Use `sessionActions.ts` for session lifecycle operations and `SessionBridge.ts` for session IPC.
-  `TauriBridge.ts` handles PX4 bootloader IPC; `CdcFirmwareBridge.ts` handles FWUP/CDC.
-  Shared contracts live in `models/`.
-- Register every new Tauri command in `src-tauri/src/lib.rs`.
-- Preserve existing session, parser, and store contracts when adding panels.
-- Register session panels through `workspace/sessionPanelRegistry.ts`; keep tab
-  metadata, availability, preloading, and component selection declarative.
-- Do not edit `src/data/px4ParameterMetadata.generated.ts` manually.
-- Do not thin log samples. HLOG, ULG and HLG stream every numeric sample into the shared cache.
-- File sessions are read-only and are opened from the Logs workspace, not
-  through Create Session.
-- Keep global resources (Live, Logs, Tools) separate from session-level views.
-- Workspace errors and active tabs are scoped by session; application errors
-  belong to the app shell.
-- Long-running task state must not depend on a panel remaining mounted. Keep
-  task progress and acknowledgements in the session store or Rust worker.
-- Dark and light themes share Tailwind semantic color mappings in `index.css`.
-- Keep MAVLink UI in `components/session/mavlink/common`, `px4` and `hammer`.
-  Device-specific services and schemas belong to the matching `services/mavlink/`
-  and `models/mavlink/hammer/` modules. ESLint forbids cross-firmware imports and
-  device-specific dependencies from common modules. Composition stays at the MAVLink root.
-- `vehicleProfiles` and `useVehicleTargets` resolve each peer/system/component.
-  PX4 needs a matching heartbeat; Hammer needs received parameter/metadata evidence,
-  never just an outgoing probe or a generic heartbeat. `hammerDevicesBySession`
-  retains confirmed features across refreshes and resets on reconnect. Overview
-  uses `vehicleTools` to select entries; restored Hammer tabs also filter targets.
-  Generic parameter browsing must not load PX4 metadata, even for matching names.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md), the shared coding standard for developers
+and AI agents. It defines module boundaries, readability, state ownership, data
+integrity, test placement and validation expectations.
+
+This file records feature-specific behavior and implementation references. Keep
+general coding rules in CONTRIBUTING.md and update the relevant sections below
+when behavior changes. The agent entry point is [AGENTS.md](AGENTS.md).
 
 ## Current Features
 

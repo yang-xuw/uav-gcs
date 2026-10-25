@@ -189,6 +189,7 @@ CDC 升级先选择固件包，等待长度、包头／正文 CRC32 和正文 SH
 
 进一步阅读：
 
+- [编码与贡献规范](CONTRIBUTING.md)：模块边界、可读性、状态管理、测试和提交要求；开发者与 AI 共用。
 - [架构与状态归属](md/architecture.md)：会话、peer、协议和 UI 如何协作。
 - [重构验收记录](md/refactor-verification.md)：回归范围、性能测量和实机验收事项。
 - [缓存与流量限制](md/resource-limits.md)：预算、超限行为、配置归属和诊断信息。
