@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { SessionDeliveryStats } from '../models/resources';
 import type { SessionEvent } from '../models/sessionEvents';
+import { hammerParameterWireValue } from './mavlink/parameters/valueDraft';
 
 import type {
   AppRuntimeInfo,
@@ -134,6 +135,14 @@ export function saveDiagnosticsLog(path: string, content: string): Promise<void>
   return invoke('save_diagnostics_log', { path, content });
 }
 
+export function readParameterProfileFile(path: string): Promise<string> {
+  return invoke('read_parameter_profile', { path });
+}
+
+export function writeParameterProfileFile(path: string, content: string): Promise<void> {
+  return invoke('write_parameter_profile', { path, content });
+}
+
 export function getAppRuntimeInfo(): Promise<AppRuntimeInfo> {
   return invoke('get_app_runtime_info');
 }
@@ -208,7 +217,7 @@ export function setMavlinkParam(
     sessionId,
     peerId,
     commandId: 'mavlink.params.set',
-    payload: { ...payload },
+    payload: { ...payload, value: payload.protocol === 'hammer' ? hammerParameterWireValue(payload.value) : payload.value },
   });
 }
 
@@ -216,7 +225,10 @@ export function saveParameterBatch(sessionId: string, target: { peerId?: string;
   baseline: Array<{ parameterId: number; value: import('../models/parameters').ParameterValue }>,
   writes: Array<{ parameterId: number; value: import('../models/parameters').ParameterValue }>, metadataHash?: string, purpose?: 'configuration' | 'tuning'): Promise<void> {
   return sendSessionProtocolCommand({ sessionId, peerId: target.peerId, commandId: 'mavlink.params.batch',
-    payload: { batchId, systemId: target.systemId, componentId: target.componentId, baseline, writes, metadataHash, ...(purpose ? { purpose } : {}) } });
+    payload: { batchId, systemId: target.systemId, componentId: target.componentId,
+      baseline: baseline.map(entry => ({ ...entry, value: hammerParameterWireValue(entry.value) })),
+      writes: writes.map(entry => ({ ...entry, value: hammerParameterWireValue(entry.value) })),
+      metadataHash, ...(purpose ? { purpose } : {}) } });
 }
 export function cancelParameterBatch(sessionId: string, peerId: string | undefined, batchId: string): Promise<void> {
   return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.params.batch.cancel', payload: { batchId } });

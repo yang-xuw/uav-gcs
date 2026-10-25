@@ -329,6 +329,15 @@ for budget scope, defaults, queue sizes and failure behavior.
 - Parameters (`mavlink-params`), Actuator (`mavlink-actuator`), Radio (`mavlink-radio`) and Tuning (`mavlink-tuning`) are separate dynamic
   tabs, each using `useParameterDevice`. Preserve in-flight downloads and batch saves
   when navigating; entering any configuration page must not interrupt an ongoing transaction.
+- Hammer parameter difference files use versioned JSON from complete device values/defaults,
+  never Shell output or PX4 metadata. Match full names to current IDs, then validate type,
+  shape, writability and device limits. File loading only previews values and checkboxes;
+  Apply submits exactly the selected compatible entries (up to 512), leaving other values
+  untouched. Same-value selections still need SET OK for persistence. Reuse native batch
+  preflight, disarmed guards, acknowledgements and readback; retain results across navigation.
+  Invalidate pending file dialogs/selections on target or connection replacement. Preserve
+  INT64/UINT64 strings and encode FLOAT32 negative zero as "-0" across JSON/IPC; native
+  FLOAT32 encoding accepts that sentinel and batch comparison checks encoded bytes.
 - Radio binds the documented `rc.*` and `control.attitude.tilt_rate` names to the
   current device's metadata IDs, types and array sizes. Never write legacy
   `control.rc_map` arrays or synthesize current values from defaults. Missing fields

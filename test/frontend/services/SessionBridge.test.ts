@@ -29,6 +29,17 @@ describe('MAVLink parameter routing', () => {
     await saveParameterBatch('session', target, 'ordinary-save', baseline, writes, 'hash');
     expect(invoke.mock.calls.at(-1)![1].request.payload.purpose).toBeUndefined();
   });
+
+  it('preserves negative zero in Hammer single writes and all configuration baselines through JSON IPC', async () => {
+    await setMavlinkParam('session', { name: 'vector', value: [-0, 1], paramType: 'HAMMER_PARAM_TYPE_6', protocol: 'hammer', parameterId: 123 });
+    const single = JSON.parse(JSON.stringify(invoke.mock.calls.at(-1)![1]));
+    expect(single.request.payload.value).toEqual(['-0', 1]);
+    await saveParameterBatch('session', { systemId: 2, componentId: 1 }, 'save',
+      [{ parameterId: 123, value: [-0, 1] }], [{ parameterId: 123, value: [0, -0] }]);
+    const batch = JSON.parse(JSON.stringify(invoke.mock.calls.at(-1)![1]));
+    expect(batch.request.payload.baseline[0].value).toEqual(['-0', 1]);
+    expect(batch.request.payload.writes[0].value).toEqual([0, '-0']);
+  });
 });
 
 it('passes history query identity and exact microseconds through the IPC contract', async () => {

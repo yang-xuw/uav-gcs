@@ -300,6 +300,15 @@ fn bool_arrays_strings_bytes_and_64_bit_values_round_trip_without_precision_loss
 }
 
 #[test]
+fn profile_negative_zero_survives_json_ipc_as_a_float32() {
+    let bytes = values::encode(6, 2, 8, &json!(["-0", 0])).unwrap();
+    assert_eq!(&bytes[..4], &(-0.0_f32).to_le_bytes());
+    assert_eq!(&bytes[4..], &0.0_f32.to_le_bytes());
+    assert!(values::encode(6, 1, 4, &json!("not a float")).is_err());
+    assert!(values::encode(3, 1, 4, &json!("-0")).is_err());
+}
+
+#[test]
 fn timeout_and_busy_retry_identical_requests_and_keep_one_outstanding() {
     let (mut adapter, _) = fetch(&[one()]);
     let payload = json!({ "protocol": "hammer", "parameterId": 42, "systemId": 1, "componentId": 1, "value": 3., "requestId": "write-a" });

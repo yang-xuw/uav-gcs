@@ -10,6 +10,12 @@ export function parameterDraft(value: ParameterValue): string {
   return Array.isArray(value) ? JSON.stringify(value) : value === null ? '' : String(value);
 }
 
+/** Hammer's FLOAT32 encoder accepts "-0" because JSON/IPC would erase numeric -0. */
+export function hammerParameterWireValue(value: ParameterValue): ParameterValue {
+  if (Array.isArray(value)) return value.map(item => Object.is(item, -0) ? '-0' : item);
+  return Object.is(value, -0) ? '-0' : value;
+}
+
 export function parseParameterDraft(param: MavlinkParameterValue, metadata: ParameterMetadata, draft: string): ParameterValue {
   const type = parameterType(param);
   const array = (param.elementCount ?? 1) > 1 && type !== 'string' || type === 'bytes';

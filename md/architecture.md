@@ -84,6 +84,8 @@ ULG、HLOG、HLG 共用 `protocol/message_history.rs` 的记录索引，按消�
 
 Rust 共用 MAVLink 编解码、标准参数和日志服务。`protocol/mavlink/px4.rs` 与 `px4/shell.rs` 管理 PX4 身份、版本和 NSH；`hammer/` 管理扩展参数。传输、会话和命令标识保持共用，目录拆分不改变线协议。
 
+Hammer 差异参数文件由 `services/mavlink/hammer/parameters/profile.ts` 负责有版本的 JSON 契约、默认值比较和兼容性检查，`profileActions.ts` 检查当前会话/连接/peer 并将用户勾选的参数交给现有原生批量保存。`MavlinkParameterPanel` 向公共浏览器注入 Hammer 文件控件；预览和选择不发送参数命令，应用进度保留在 `parameterBatchesBySession`，因此不依赖页面存活。文件不保存可直接复用的设备地址或 ID，应用时按名称绑定当前设备。`parameter_files.rs` 在后台执行有大小限制的本地读写，用临时文件完成替换，文件解析或写入失败不覆盖已有备份。FLOAT32 比较按实际编码精度，64 位整数以及负零经 JSON 保留精确表示。
+
 日志目录使用明确的快照载荷：
 
 ```json

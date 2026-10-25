@@ -3,6 +3,7 @@ extern crate mavlink as mavlink_core;
 mod bootloader;
 mod cdc_firmware;
 mod documents;
+mod parameter_files;
 mod protocol;
 mod session;
 mod transport;
@@ -511,6 +512,8 @@ pub fn run() {
             documents::delete_session_recovery,
             documents::clear_session_recoveries,
             documents::save_diagnostics_log,
+            parameter_files::read_parameter_profile,
+            parameter_files::write_parameter_profile,
             documents::get_app_runtime_info,
             // Bootloader
             start_bootloader_detection,

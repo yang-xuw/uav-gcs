@@ -122,7 +122,12 @@ pub(super) fn encode_metadata(
                 .to_le_bytes()
                 .to_vec(),
             6 => {
-                let number = value.as_f64().ok_or("Expected FLOAT32")? as f32;
+                // JavaScript JSON/IPC serializes numeric -0 as +0. Profiles retain its sign.
+                let number = if value.as_str() == Some("-0") {
+                    -0.0_f32
+                } else {
+                    value.as_f64().ok_or("Expected FLOAT32")? as f32
+                };
                 if !number.is_finite() {
                     return Err("FLOAT32 overflow".into());
                 }

@@ -20,9 +20,10 @@ interface Props {
   metadataOverrides?: Record<string, ParameterMetadata>;
   metadataOptions?: ReactNode;
   metadataStatus?: string;
+  profileControls?: ReactNode;
 }
 const EMPTY_OVERRIDES: Record<string, ParameterMetadata> = {};
-export default function ParameterBrowser({ device, metadataOverrides = EMPTY_OVERRIDES, metadataOptions, metadataStatus }: Props) {
+export default function ParameterBrowser({ device, metadataOverrides = EMPTY_OVERRIDES, metadataOptions, metadataStatus, profileControls }: Props) {
   const { sessionId } = device;
   const { live, peerConnected, source, sources, setSourceChoice, params, writes, activity, loading, busy, protocol, setProtocol, refresh } = device;
   const [query, setQuery] = useState('');
@@ -79,6 +80,7 @@ export default function ParameterBrowser({ device, metadataOverrides = EMPTY_OVE
         onStop={() => { void cancelMavlinkParameterRefresh(sessionId, source?.peerId).catch(failure => error(String(failure))); }} />
     </div>
     {loading && <div role="progressbar" aria-label="Parameter download" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} className="h-0.5 shrink-0 bg-slate-900"><div className="h-full bg-emerald-500 transition-[width]" style={{ width: `${progress}%` }} /></div>}
+    {profileControls}
     <div className="parameter-body min-h-0 flex-1">
       <ParameterGroups groups={groups} selected={group} total={searched.length} onSelect={path => { setGroup(path); setSelectedKey(null); }} />
       <div className={`parameter-main min-h-0 min-w-0 ${selected ? 'has-detail' : ''}`}>

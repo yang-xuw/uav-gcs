@@ -110,19 +110,9 @@ impl Expected {
             {
                 return false;
             }
-            values::encode(self.kind, self.count, self.size, &record.value).is_ok_and(|actual| {
-                if self.kind == 6 {
-                    actual
-                        .chunks_exact(4)
-                        .zip(expected.chunks_exact(4))
-                        .all(|(a, b)| {
-                            f32::from_le_bytes(a.try_into().unwrap())
-                                == f32::from_le_bytes(b.try_into().unwrap())
-                        })
-                } else {
-                    actual == expected
-                }
-            })
+            // Encoding rounds FLOAT32 once and retains the sign of zero. NaN is rejected.
+            values::encode(self.kind, self.count, self.size, &record.value)
+                .is_ok_and(|actual| actual == expected)
         })
     }
 }

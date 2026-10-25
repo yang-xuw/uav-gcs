@@ -29,6 +29,7 @@ export function useParameterDevice(sessionId: string, options: { family?: Vehicl
   const source = sources.find(source => source.key === sourceChoice) ?? sources[0];
   const systemId = source?.systemId, componentId = source?.componentId, peerId = source?.peerId;
   const peerConnected = useSessionStore(state => !peerId || Boolean(state.peersBySession[sessionId]?.some(peer => peer.peerId === peerId && peer.connected)));
+  const peerConnectedAtMs = useSessionStore(state => state.peersBySession[sessionId]?.find(peer => peer.peerId === peerId)?.connectedAtMs);
   const activity = source ? activities[source.key] : undefined, batch = source ? batches[source.key] : undefined;
   const definitions = source ? definitionsByTarget[source.key] : undefined;
   const params = useMemo(() => all.filter(param => parameterSourceKey(param) === source?.key).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), [all, source?.key]);
@@ -42,6 +43,6 @@ export function useParameterDevice(sessionId: string, options: { family?: Vehicl
       void requestParameters(sessionId, { peerId, systemId, componentId }, protocol);
     }
   }, [activity, busy, componentId, generation, live, peerConnected, peerId, protocol, sessionId, systemId]);
-  return { sessionId, generation, live, peerConnected, source, sources, setSourceChoice, params, writes, activity, batch, definitions,
+  return { sessionId, generation, live, peerConnected, peerConnectedAtMs, source, sources, setSourceChoice, params, writes, activity, batch, definitions,
     loading, busy, protocol, setProtocol, refresh };
 }

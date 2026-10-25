@@ -212,6 +212,27 @@ fn reach_write(
     panic!("No SET request");
 }
 #[test]
+fn baseline_and_readback_distinguish_float32_zero_signs() {
+    let (mut adapter, _, _) = setup();
+    let client = &mut adapter.parameters.hammer;
+    let id = 0x304;
+    let record = client.records.get_mut(&id).unwrap();
+    record.param_type = "HAMMER_PARAM_TYPE_6".into();
+    record.value = json!(0.0);
+    let expected = Expected::prepare(
+        client,
+        &Entry {
+            parameter_id: id,
+            value: json!("-0"),
+        },
+    )
+    .unwrap();
+    assert!(!expected.agrees(client, &expected.bytes));
+    client.records.get_mut(&id).unwrap().value = json!(-0.0);
+    assert!(expected.agrees(client, &expected.bytes));
+}
+
+#[test]
 fn checks_baseline_then_saves_in_order_and_verifies_every_value() {
     let (mut adapter, mut firmware, request) = setup();
     let frames = adapter.start_parameter_batch(Some(&request)).unwrap();
