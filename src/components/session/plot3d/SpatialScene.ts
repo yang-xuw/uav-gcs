@@ -9,8 +9,13 @@ import { THEME_CHANGE_EVENT } from '../../../services/theme';
 import type { SpatialData } from './data';
 import type { FrameTrack } from './frames';
 import { positionScale, sampleAttitude, samplePosition, worldPosition } from './pose';
-import { AIRFRAME_SIDE_METERS, axisLabel, createAirframe, createMeterGrid, disposeSceneObject } from './sceneObjects';
+import { axisLabel, createMeterGrid, disposeSceneObject } from './sceneObjects';
 import { SceneSurface } from '../scene/SceneSurface';
+import { ActuationObjects } from './actuation/ActuationObjects';
+import { sampleActuation } from './actuation/data';
+import type { ActuatorGeometry } from '../../../models/actuatorGeometry';
+import { resolveDefaultVehicleModel } from '../../../models/vehicleModels/registry';
+import { defaultActuationConfig } from './actuation/config';
 
 interface Callbacks {
   camera: (state: SpatialCameraState | null) => void;
@@ -18,6 +23,7 @@ interface Callbacks {
 }
 
 const POSITION_MARKER_DIAMETER_PX = 10;
+const fallbackActuation = defaultActuationConfig();
 
 /** Owns only the view. Raw frames, playback time and persisted bindings live outside Three.js. */
 export class SpatialScene {
@@ -29,7 +35,10 @@ export class SpatialScene {
   private surface: ReturnType<typeof SceneSurface.acquire>;
   private observer: ResizeObserver;
   private callbacks: Callbacks;
-  private airframe = new Group();
+  private actuation: ActuationObjects;
+  private geometry: ActuatorGeometry | null = null;
+  private defaultModelId: string | undefined;
+  private modelRadius = resolveDefaultVehicleModel().referenceSizeMeters;
   private marker = new Mesh(new SphereGeometry(0.5, 16, 12), new MeshLambertMaterial());
   private markerCameraPosition = new Vector3();
   private helpers = new Group();
@@ -51,18 +60,20 @@ export class SpatialScene {
   private manualCamera = false;
   private time = 0;
   private live = false;
+  private freshnessTime = 0;
   private frame: number | null = null;
   private disposed = false;
-  private radius = AIRFRAME_SIDE_METERS;
+  private radius = this.modelRadius;
   private lastHelperSize = 0;
   private dataError: string | null = null;
   private surfaceError: string | null = null;
 
-  constructor(canvas: HTMLCanvasElement, callbacks: Callbacks) {
+  constructor(canvas: HTMLCanvasElement, callbacks: Callbacks, labels?: HTMLElement) {
     this.canvas = canvas; this.callbacks = callbacks;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Could not create the 3D display canvas.');
     this.context = context;
+    this.actuation = new ActuationObjects(labels);
     this.camera.up.set(0, 0, 1);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = false;
@@ -74,10 +85,12 @@ export class SpatialScene {
     this.fullPath.geometry.instanceCount = this.pastPath.geometry.instanceCount = 0;
     this.fullPath.visible = this.pastPath.visible = false;
     this.pastPath.renderOrder = 1;
-    this.scene.add(this.marker, this.fullPath, this.pastPath, this.helpers);
+    this.scene.add(this.marker, this.fullPath, this.pastPath, this.helpers, this.actuation.root);
     try {
       this.surface = SceneSurface.acquire(error => { this.surfaceError = error; callbacks.error(error ?? this.dataError); if (!error) this.schedule(); });
-    } catch (error) { this.controls.dispose(); disposeSceneObject(this.scene); throw error; }
+    } catch (error) {
+      this.controls.dispose(); this.scene.remove(this.actuation.root); this.actuation.dispose(); disposeSceneObject(this.scene); throw error;
+    }
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas.parentElement ?? canvas);
     window.addEventListener(THEME_CHANGE_EVENT, this.changeTheme);
@@ -87,7 +100,6 @@ export class SpatialScene {
   private colors() {
     const root = getComputedStyle(document.documentElement);
     return { line: root.getPropertyValue('--plot-series-1').trim() || '#22d3ee',
-      nose: root.getPropertyValue('--plot-series-2').trim() || '#f59e0b',
       grid: root.getPropertyValue('--plot-grid').trim() || '#1e293b',
       text: root.getPropertyValue('--plot-axis').trim() || '#94a3b8' };
   }
@@ -97,9 +109,8 @@ export class SpatialScene {
     const background = getComputedStyle(this.canvas.parentElement ?? this.canvas).backgroundColor;
     this.scene.background = new Color(background === 'rgba(0, 0, 0, 0)' ? '#0f172a' : background);
     this.fullPath.material.color.set(colors.line); this.pastPath.material.color.set(colors.line); this.marker.material.color.set(colors.line);
-    this.scene.remove(this.airframe); disposeSceneObject(this.airframe);
-    this.airframe = createAirframe(colors.line, colors.nose); this.scene.add(this.airframe);
-    this.updateHelpers(true); this.setTime(this.time, this.live);
+    this.actuation.refreshTheme();
+    this.updateHelpers(true); this.setTime(this.time, this.live, this.freshnessTime);
   };
 
   setData(config: SpatialPlotConfig, data: SpatialData | null): void {
@@ -110,6 +121,17 @@ export class SpatialScene {
 
   private updateData(config: SpatialPlotConfig, data: SpatialData | null): void {
     this.config = config; this.data = data;
+    const geometry = config.actuation?.model === 'actuator' ? config.actuation.geometry?.geometry ?? null : null;
+    const defaultModelId = config.actuation?.defaultModelId;
+    if (geometry !== this.geometry || defaultModelId !== this.defaultModelId) {
+      this.geometry = geometry;
+      this.defaultModelId = defaultModelId;
+      this.actuation.setGeometry(geometry, defaultModelId);
+      this.modelRadius = geometry ? this.actuation.radius + .075 : resolveDefaultVehicleModel(defaultModelId).referenceSizeMeters;
+      this.radius = (this.bounds.isEmpty() ? 0 : this.bounds.getSize(new Vector3()).length() / 2) + this.modelRadius;
+      this.updateHelpers(true);
+      if (!this.manualCamera && !config.camera) this.fit();
+    }
     const track = data?.position ?? null;
     const signature = JSON.stringify(config.position);
     let reset = false;
@@ -125,7 +147,7 @@ export class SpatialScene {
         const shift = previousOrigin.sub(this.origin);
         this.camera.position.add(shift); this.controls.target.add(shift);
       }
-      this.radius = AIRFRAME_SIDE_METERS;
+      this.radius = this.modelRadius;
       this.fullPath.geometry.dispose(); this.pastPath.geometry.dispose();
       this.fullPath.geometry = new LineSegmentsGeometry(); this.pastPath.geometry = new LineSegmentsGeometry();
       this.vertices = new Float32Array(0); this.attribute = null;
@@ -153,7 +175,7 @@ export class SpatialScene {
         this.attribute.addUpdateRange(previousCount * 6, (this.segmentEnds.length - previousCount) * 6);
         this.attribute.needsUpdate = true;
       }
-      this.radius = this.bounds.getSize(new Vector3()).length() / 2 + AIRFRAME_SIDE_METERS;
+      this.radius = this.bounds.getSize(new Vector3()).length() / 2 + this.modelRadius;
       this.updateHelpers();
       if (!this.manualCamera && !config.camera) this.fit();
     }
@@ -170,7 +192,7 @@ export class SpatialScene {
         this.configureCamera(); this.controls.update();
       } else this.fit();
     }
-    this.setTime(this.time, this.live);
+    this.setTime(this.time, this.live, this.freshnessTime);
   }
 
   private reserve(segments: number): void {
@@ -187,17 +209,28 @@ export class SpatialScene {
     this.fullPath.frustumCulled = this.pastPath.frustumCulled = false;
   }
 
-  setTime(time: number, live: boolean): void {
-    this.time = time; this.live = live;
+  setTime(time: number, live: boolean, freshnessTime = time): void {
+    this.time = time; this.live = live; this.freshnessTime = freshnessTime;
     const config = this.config;
-    if (!config) { this.airframe.visible = this.marker.visible = false; this.schedule(); return; }
+    if (!config) { this.marker.visible = this.actuation.root.visible = false; this.schedule(); return; }
     const position = samplePosition(this.data?.position ?? null, config.position, time, live);
     const attitude = sampleAttitude(this.data?.attitude ?? null, config.attitude, time, live);
-    this.airframe.visible = Boolean(attitude && (!config.position || position));
-    this.marker.visible = Boolean(position && !this.airframe.visible);
+    const commands = config.actuation;
+    const standalone = !config.position && !config.attitude && Boolean(commands && (this.geometry || this.data?.actuation?.range));
+    const oriented = Boolean(attitude && (!config.position || position)) || standalone;
+    this.actuation.root.visible = oriented;
+    this.marker.visible = Boolean(position && !oriented);
     const point = position ? new Vector3().fromArray(position).sub(this.origin) : new Vector3();
-    this.airframe.position.copy(point); this.marker.position.copy(point);
-    if (attitude) this.airframe.quaternion.set(attitude[1], attitude[2], attitude[3], attitude[0]);
+    this.marker.position.copy(point);
+    this.actuation.root.position.copy(point);
+    if (attitude) this.actuation.root.quaternion.set(attitude[1], attitude[2], attitude[3], attitude[0]);
+    else if (standalone) this.actuation.root.quaternion.set(1, 0, 0, 0);
+    const actuation = commands ?? fallbackActuation;
+    this.actuation.update(actuation, sampleActuation(actuation, this.data?.actuation ?? null, time, freshnessTime));
+    if (this.actuation.root.visible && !this.manualCamera && !config.camera) {
+      const extent = (this.bounds.isEmpty() ? 0 : this.bounds.getSize(new Vector3()).length() / 2) + Math.max(this.modelRadius, this.actuation.extent);
+      if (extent > this.radius * 1.05) { this.radius = extent; this.updateHelpers(); this.fit(); }
+    }
     const frameIndex = this.data?.position?.indexAt(time) ?? -1;
     let low = 0, high = this.segmentEnds.length;
     while (low < high) { const mid = (low + high) >>> 1; if (this.segmentEnds[mid] <= frameIndex) low = mid + 1; else high = mid; }
@@ -228,11 +261,16 @@ export class SpatialScene {
   }
   private fit(): void {
     const center = this.bounds.isEmpty() ? new Vector3() : this.bounds.getCenter(new Vector3());
-    const radius = Math.max(this.radius, AIRFRAME_SIDE_METERS) / Math.min(1, this.camera.aspect);
-    this.controls.target.copy(center); this.camera.position.copy(center).add(new Vector3(1.5, -2, 1.5).multiplyScalar(radius));
+    const radius = Math.max(this.radius, this.modelRadius) / Math.min(1, this.camera.aspect);
+    this.controls.target.copy(center); this.camera.position.copy(center).add(new Vector3(this.geometry ? -1.5 : 1.5, -2, 1.5).multiplyScalar(radius));
     this.configureCamera(); this.controls.update(); this.schedule();
   }
-  resetView(): void { this.manualCamera = false; this.savedCamera = null; this.fit(); this.callbacks.camera(null); }
+  resetView(): void {
+    this.manualCamera = false; this.savedCamera = null;
+    this.radius = (this.bounds.isEmpty() ? 0 : this.bounds.getSize(new Vector3()).length() / 2)
+      + Math.max(this.modelRadius, this.actuation.root.visible ? this.actuation.extent : 0);
+    this.fit(); this.callbacks.camera(null);
+  }
   private markManual = (): void => { this.manualCamera = true; };
   private commitCamera = (): void => { this.callbacks.camera(this.cameraState()); };
   cameraState(): SpatialCameraState | null {
@@ -261,7 +299,11 @@ export class SpatialScene {
         const viewHeight = 2 * Math.max(0, depth) * Math.tan(this.camera.fov * Math.PI / 360);
         this.marker.scale.setScalar(POSITION_MARKER_DIAMETER_PX * (window.devicePixelRatio || 1) * viewHeight / this.canvas.height);
       }
-      try { this.surface.surface.draw(this.scene, this.camera, this.context, this.canvas.width, this.canvas.height); }
+      try {
+        this.camera.updateMatrixWorld(); this.scene.updateMatrixWorld(true);
+        this.surface.surface.draw(this.scene, this.camera, this.context, this.canvas.width, this.canvas.height);
+        this.actuation.projectLabels(this.camera, this.canvas.clientWidth, this.canvas.clientHeight);
+      }
       catch (error) { this.callbacks.error(String(error)); }
     });
   };
@@ -271,6 +313,7 @@ export class SpatialScene {
     if (this.frame !== null) cancelAnimationFrame(this.frame);
     this.observer.disconnect(); this.controls.dispose();
     window.removeEventListener(THEME_CHANGE_EVENT, this.changeTheme);
+    this.scene.remove(this.actuation.root); this.actuation.dispose();
     disposeSceneObject(this.scene); this.surface.release();
   }
 }

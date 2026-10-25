@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { Box3, Group, Mesh, PerspectiveCamera, Scene, ShaderMaterial, SphereGeometry, Vector3 } from 'three';
+import { Box3, Mesh, PerspectiveCamera, Scene, ShaderMaterial, SphereGeometry, Vector3 } from 'three';
 import { SpatialScene } from '@src/components/session/plot3d/SpatialScene';
-import { createAirframe, disposeSceneObject } from '@src/components/session/plot3d/sceneObjects';
+import { ActuationObjects } from '@src/components/session/plot3d/actuation/ActuationObjects';
 import { FrameTrack } from '@src/components/session/plot3d/frames';
 import { defaultSpatialConfig } from '@src/components/session/plot3d/config';
 import type { SpatialPlotConfig } from '@src/models/spatialPlot';
@@ -25,17 +25,18 @@ function createView() {
   const view = new SpatialScene(canvas, callbacks);
   const rendered = () => {
     const [scene, camera] = surface.draw.mock.lastCall as [Scene, PerspectiveCamera];
-    const airframe = scene.children.find(child => child instanceof Group && child.children[0] instanceof Mesh)!;
+    const bodyMarker = scene.getObjectByName('plot-airframe')!;
+    const model = scene.getObjectByName('actuator-model')!;
     const marker = scene.children.find(child => child instanceof Mesh && child.geometry instanceof SphereGeometry) as Mesh<SphereGeometry>;
     scene.updateMatrixWorld(true); camera.updateMatrixWorld(true);
-    const size = new Box3().setFromObject(airframe).getSize(new Vector3());
-    const left = new Vector3(-0.1, 0, 0).applyMatrix4(airframe.matrixWorld).project(camera);
-    const right = new Vector3(0.1, 0, 0).applyMatrix4(airframe.matrixWorld).project(camera);
+    const size = new Box3().setFromObject(model).getSize(new Vector3());
+    const left = new Vector3(-0.1, 0, 0).applyMatrix4(bodyMarker.matrixWorld).project(camera);
+    const right = new Vector3(0.1, 0, 0).applyMatrix4(bodyMarker.matrixWorld).project(camera);
     const edge = new Vector3(0, marker.geometry.parameters.radius * marker.scale.y, 0).applyQuaternion(camera.quaternion);
     const markerTop = marker.position.clone().add(edge).project(camera);
     const markerBottom = marker.position.clone().sub(edge).project(camera);
     const markerPixels = Math.abs(markerTop.y - markerBottom.y) * canvas.getBoundingClientRect().height / 2;
-    return { scene, camera, airframe, marker, markerPixels, size, projectedSpan: left.distanceTo(right) };
+    return { scene, camera, bodyMarker, marker, markerPixels, size, projectedSpan: left.distanceTo(right) };
   };
   return { view, canvas, callbacks, rendered, dispose: () => { view.dispose(); parent.remove(); } };
 }
@@ -53,13 +54,16 @@ function data(distance = 0) {
   return { position, attitude, range: { min: 0, max: 1 }, revision: 'test' };
 }
 
-it('builds a 20 cm square footprint including rotors and the nose, in metre coordinates', () => {
-  const airframe = createAirframe('#22d3ee', '#f59e0b');
-  const size = new Box3().setFromObject(airframe).getSize(new Vector3());
-  expect(size.x).toBeCloseTo(0.2, 7); expect(size.y).toBeCloseTo(0.2, 7);
-  expect(size.z).toBeLessThan(0.05);
-  expect(airframe.scale.toArray()).toEqual([1, 1, 1]);
-  disposeSceneObject(airframe);
+it('builds a 20 cm schematic quadrotor with a nose marker, in metre coordinates', () => {
+  const objects = new ActuationObjects();
+  const model = objects.root.getObjectByName('actuator-model')!;
+  objects.root.updateMatrixWorld(true);
+  const size = new Box3().setFromObject(model).getSize(new Vector3());
+  expect(Math.max(size.x, size.y)).toBeCloseTo(0.2, 7);
+  expect(Math.min(size.x, size.y)).toBeGreaterThan(.199);
+  expect(size.z).toBeLessThan(0.1);
+  expect(model.scale.toArray()).toEqual([1, 1, 1]);
+  objects.dispose();
 });
 
 it.each([undefined, 'm', 'cm', 'mm'] as const)('keeps real dimensions while zooming in attitude/position mode with %s units', async unit => {
@@ -70,13 +74,15 @@ it.each([undefined, 'm', 'cm', 'mm'] as const)('keeps real dimensions while zoom
     view.setData(config(unit), unit ? frames : { ...frames, position: null }); view.setTime(0, false);
     await vi.advanceTimersByTimeAsync(32);
     const before = rendered();
-    expect(before.size.x).toBeCloseTo(0.2, 7); expect(before.size.y).toBeCloseTo(0.2, 7);
+    expect(Math.max(before.size.x, before.size.y)).toBeCloseTo(0.2, 7);
+    expect(Math.min(before.size.x, before.size.y)).toBeGreaterThan(.199);
     canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -500, clientX: 300, clientY: 200, bubbles: true, cancelable: true }));
     await vi.advanceTimersByTimeAsync(32);
     const after = rendered();
     expect(after.projectedSpan).toBeGreaterThan(before.projectedSpan * 1.01);
-    expect(after.size.x).toBeCloseTo(0.2, 7); expect(after.size.y).toBeCloseTo(0.2, 7);
-    expect(after.airframe.scale.toArray()).toEqual([1, 1, 1]);
+    expect(Math.max(after.size.x, after.size.y)).toBeCloseTo(0.2, 7);
+    expect(Math.min(after.size.x, after.size.y)).toBeGreaterThan(.199);
+    expect(after.bodyMarker.scale.toArray()).toEqual([1, 1, 1]);
     expect(callbacks.error).not.toHaveBeenCalledWith(expect.any(String));
   } finally { dispose(); }
 });
@@ -103,7 +109,7 @@ it.each([false, true])('keeps the position dot at 10 screen pixels through zoom/
     view.setData({ ...config('m'), attitude: missingAttitude ? config().attitude : null }, { ...data(4), attitude: null });
     view.setTime(0, false); await vi.advanceTimersByTimeAsync(32);
     const before = rendered();
-    expect(before.marker.visible).toBe(true); expect(before.airframe.visible).toBe(false);
+    expect(before.marker.visible).toBe(true); expect(before.bodyMarker.visible).toBe(false);
     expect(before.markerPixels).toBeCloseTo(10, 6);
     const originalScale = before.marker.scale.x;
     canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -800, clientX: 300, clientY: 200, bubbles: true, cancelable: true }));

@@ -1,0 +1,5 @@
+.actuator-label { position: absolute; top: 0; left: 0; pointer-events: auto; border: 1px solid transparent; border-radius: 5px; padding: 3px 6px; color: rgb(var(--color-slate-300)); background: rgb(var(--color-slate-950) / .86); font: 600 11px var(--sans); }
+.actuator-label[data-selected="true"] { border-color: rgb(var(--color-emerald-600)); background: rgb(var(--color-emerald-950)); color: rgb(var(--color-emerald-300)); }
+.actuator-label[data-controlled="true"] { color: rgb(var(--color-emerald-400)); }
+.actuator-label[data-readonly="true"] { pointer-events: none; }
+.actuator-axis-label { position: absolute; top: 0; left: 0; pointer-events: none; padding: 2px 4px; border-radius: 3px; background: rgb(var(--color-slate-950) / .8); font: 600 11px var(--mono); }

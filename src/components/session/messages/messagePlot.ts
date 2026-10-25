@@ -1,4 +1,5 @@
 import { localFieldKey } from '../../../models/fieldNames';
+import { channelMessageIdentity, mavlinkChannelSource } from '../../../models/channelSource';
 import type { ChannelDescriptor, DecodedField, DecodedMessage } from '../../../models/session';
 import { useSessionStore } from '../../../store/useSessionStore';
 import { LIVE_WINDOW_S, MIN_X_SPAN_S } from '../plot/constants';
@@ -24,14 +25,15 @@ export function messageFieldChannel(message: DecodedMessage, field: DecodedField
   // Such a channel cannot identify an individual source's inspected record.
   const sources = Object.values(state.decodedGroupsBySession[session.id] ?? {})
     .filter(group => group.messageName === message.messageName && group.lastMessage.peerId === message.peerId);
-  if (sources.some(group => group.messageKey !== message.messageKey)) return null;
+  const ambiguous = sources.some(group => group.messageKey !== message.messageKey);
   const key = localFieldKey(message, field.key);
-  const matches = (state.channelDescriptorsBySession[session.id] ?? []).filter(channel =>
-    channel.peerId === message.peerId
-    && channel.sourceMessageName === message.messageName
-    && channel.sourceFieldKey !== undefined
-    && localFieldKey(message, channel.sourceFieldKey) === key
-    && ((state.channelSamplesBySession[session.id]?.[channel.channelKey]?.length ?? 0) > 0));
+  const matches = (state.channelDescriptorsBySession[session.id] ?? []).filter(channel => {
+    if (channel.peerId !== message.peerId || channel.sourceMessageName !== message.messageName
+      || channel.sourceFieldKey === undefined || localFieldKey(message, channel.sourceFieldKey) !== key
+      || !(state.channelSamplesBySession[session.id]?.[channel.channelKey]?.length)) return false;
+    const source = mavlinkChannelSource(channel);
+    return source ? source.systemId === Number(message.meta?.systemId) && source.componentId === Number(message.meta?.componentId) : !ambiguous;
+  });
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -63,7 +65,7 @@ export function addMessageFieldToPlot(request: MessagePlotRequest, chartId?: str
   const min = range ? Math.max(start, Math.min(time - width / 2, end - width)) : time - width / 2;
   const next = {
     ...chart,
-    selectedMessageName: channel.sourceMessageName!,
+    selectedMessageName: channelMessageIdentity(channel)!,
     selectedChannelKeys: chart.selectedChannelKeys.includes(channel.channelKey)
       ? chart.selectedChannelKeys : [...chart.selectedChannelKeys, channel.channelKey],
     hiddenChannelKeys: chart.hiddenChannelKeys.filter(key => key !== channel.channelKey),

@@ -9,10 +9,6 @@
 .actuator-icon { display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; padding: 3px; color: rgb(var(--color-slate-500)); }
 .actuator-icon:hover { background: rgb(var(--color-slate-800)); color: rgb(var(--color-slate-200)); }
 .actuator-icon:disabled { opacity: .35; }
-.actuator-label { position: absolute; top: 0; left: 0; pointer-events: auto; border: 1px solid transparent; border-radius: 5px; padding: 3px 6px; color: rgb(var(--color-slate-300)); background: rgb(var(--color-slate-950) / .86); font: 600 11px var(--sans); }
-.actuator-label[data-selected="true"] { border-color: rgb(var(--color-emerald-600)); background: rgb(var(--color-emerald-950)); color: rgb(var(--color-emerald-300)); }
-.actuator-label[data-controlled="true"] { color: rgb(var(--color-emerald-400)); }
-.actuator-axis-label { position: absolute; top: 0; left: 0; pointer-events: none; padding: 2px 4px; border-radius: 3px; background: rgb(var(--color-slate-950) / .8); font: 600 11px var(--mono); }
 .actuator-switch { width: 30px; height: 17px; appearance: none; background: rgb(var(--color-slate-700)); border-radius: 12px; padding: 3px; cursor: pointer; }
 .actuator-switch::before { content: ''; display: block; width: 11px; height: 11px; border-radius: 50%; background: rgb(var(--color-slate-200)); transition: transform .1s; }
 .actuator-switch:checked { background: rgb(var(--color-emerald-600)); }

@@ -1,4 +1,5 @@
 import type { SpatialPlotConfig } from './spatialPlot';
+import type { VehicleAddress } from './mavlink/vehicle';
 
 export type PlotDimension = '2d' | '3d';
 export type DragMode = 'pan' | 'zoom';
@@ -44,6 +45,8 @@ export interface PlotMessageOption {
   messageName: string;
   displayName: string;
   fields: PlotFieldOption[];
+  sourceMessageName?: string;
+  mavlinkSource?: VehicleAddress;
 }
 
 export interface PlotChartConfig {

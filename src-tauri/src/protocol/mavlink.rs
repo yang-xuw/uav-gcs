@@ -243,6 +243,7 @@ impl ProtocolAdapter for MavlinkAdapter {
                     ts,
                     extract_decoded_fields(&frame.msg),
                     &mut output,
+                    false,
                 );
             }
 

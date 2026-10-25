@@ -158,7 +158,7 @@ async function run() {
     control<HTMLButtonElement>('Move tilt stage 2 up').click(); await settle();
     change(control<HTMLInputElement>('Tilt stage 1 origin Y'), '-0.125'); await settle();
     await page('Parameters'); await until(() => Boolean(control('Search parameters')));
-    assert(readCount === 2, 'The independent Parameters page did not read current values');
+    assert(readCount === 1, 'Entering Parameters unnecessarily downloaded the same device values again');
     await page('Actuator'); await until(() => Boolean(control('Selected actuator')) && !control<HTMLButtonElement>('Read actuator configuration').disabled);
     assert(control<HTMLInputElement>('Position X').value === '0.2', 'Draft did not survive page navigation');
     await select('servo:1');

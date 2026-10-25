@@ -1,3 +1,5 @@
+import type { SpatialActuationConfig } from './spatialActuation';
+
 export type WorldFrame = 'ned' | 'enu';
 export type BodyFrame = 'frd' | 'flu';
 export type RotationDirection = 'body-to-world' | 'world-to-body';
@@ -37,6 +39,7 @@ export interface SpatialPlotConfig {
   speed: number;
   followLive: boolean;
   camera: SpatialCameraState | null;
+  actuation?: SpatialActuationConfig;
 }
 
 export type SpatialBindings = Pick<SpatialPlotConfig, 'position' | 'attitude'>;

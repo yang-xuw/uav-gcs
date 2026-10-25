@@ -1,6 +1,9 @@
 import { ChannelSampleBuffer } from '@src/data/ChannelSampleBuffer';
 import { defaultConfig } from '@src/components/session/plot/flightOverviewPreset';
 import { defaultSpatialConfig } from '@src/components/session/plot3d/config';
+import { defaultActuationConfig } from '@src/components/session/plot3d/actuation/config';
+import { geometryFromParameters } from '@src/services/mavlink/hammer/actuators/geometry';
+import { actuatorParameters } from '../fixtures/actuators';
 import { getSessionAnalysis } from '@src/services/sessionAnalysis';
 import { MIB } from '@src/models/bufferLimits';
 import { isSessionArchiveConfig } from '@src/models/sessionSource';
@@ -69,6 +72,9 @@ describe('session archive round trip', () => {
       attitude: { messageName: 'attitude', kind: 'quaternion' as const, w: 'w', x: 'qx', y: 'qy', z: 'qz',
         frame: 'ned' as const, bodyFrame: 'frd' as const, direction: 'body-to-world' as const },
       timeSeconds: 42.125, speed: 2, camera: { position: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number] },
+      actuation: { ...defaultActuationConfig(), model: 'actuator' as const,
+        servos: { enabled: true, messageName: 'servo', clock: '', count: '', fields: ['a', 'b', 'c'], unit: 'rad' as const },
+        geometry: { geometry: geometryFromParameters(actuatorParameters()), label: 'Flight configuration', capturedAt: '2026-10-25T00:00:00Z', metadataHash: null } },
     } };
     useSessionStore.getState().updatePlotUi('s', ui => ({ ...ui, charts: [chart] }));
     const archive = captureSessionArchive('s');
@@ -89,6 +95,17 @@ describe('session archive round trip', () => {
     const state = useSessionStore.getState();
     await expect(openSessionArchivePath('/broken.ugs')).rejects.toThrow('expected three coordinates');
     expect(useSessionStore.getState()).toBe(state);
+  });
+  it.each([undefined, 'quadrotor', 'future-model'])('preserves a default model ID through UGS, including old and newer workspaces (%s)', async defaultModelId => {
+    const actuation = { ...defaultActuationConfig(), defaultModelId };
+    useSessionStore.getState().updatePlotUi('s', ui => ({ ...ui, charts: [{ ...defaultConfig(true), dimension: '3d',
+      spatial: { ...defaultSpatialConfig(false), actuation } }] }));
+    const archive = captureSessionArchive('s');
+    bridge.loadSessionArchive.mockResolvedValue({ path: '/model.ugs', archiveJson: await serialize(archive) });
+    const opened = await openSessionArchivePath('/model.ugs');
+    const restored = useSessionStore.getState().plotUiBySession[opened.sessionId].charts[0].spatial?.actuation;
+    expect(restored?.defaultModelId).toBe(defaultModelId);
+    expect(restored?.model).toBe('generic');
   });
   it('saves exact arrays and restores immutable buffers with new session identity', async () => {
     const samples = Array.from({ length: 2500 }, (_, i) => ({ sessionId: 's', channelKey: 'altitude', timestampMs: i / 10, value: i }));

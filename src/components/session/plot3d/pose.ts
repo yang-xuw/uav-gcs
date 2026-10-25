@@ -37,7 +37,7 @@ export function sampleAttitude(track: FrameTrack | null, reference: AttitudeRefe
   if (!start || !end) return null;
   const result = start.slerp(end, range.ratio).normalize();
   if (reference.direction === 'world-to-body') result.conjugate();
-  // Scene coordinates are East/North/Up. The visible airframe uses FRD body axes.
+  // Scene coordinates are East/North/Up. The body reference uses FRD axes.
   if (reference.frame === 'ned') result.premultiply(new Quaternion(Math.SQRT1_2, Math.SQRT1_2, 0, 0));
   if (reference.bodyFrame === 'flu') result.multiply(new Quaternion(1, 0, 0, 0));
   return [result.w, result.x, result.y, result.z];

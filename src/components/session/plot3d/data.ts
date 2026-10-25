@@ -3,12 +3,14 @@ import type { PlotAxisRange } from '../../../models/plot';
 import type { SpatialBindings } from '../../../models/spatialPlot';
 import { attitudeKeys, positionKeys } from './config';
 import { FrameTrackBuilder, type FrameTrack, type ScalarSeries } from './frames';
+import type { ActuationData } from './actuation/data';
 
 export interface SpatialData {
   position: FrameTrack | null;
   attitude: FrameTrack | null;
   range: PlotAxisRange | null;
   revision: string;
+  actuation?: ActuationData | null;
 }
 
 export class SpatialDataBuilder {

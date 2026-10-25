@@ -8,6 +8,10 @@ import { ChannelSampleBuffer, type ChannelSampleMap } from '@src/data/ChannelSam
 import type { PlotChartConfig, PlotMessageOption } from '@src/models/plot';
 import { DEFAULT_APP_PREFERENCES } from '@src/services/appPreferences';
 import { useAppPreferencesStore } from '@src/store/useAppPreferencesStore';
+import { buildMessageOptions } from '@src/components/session/plot/channelOptions';
+import { hammerTelemetryChannels, hammerTelemetrySamples } from '../../../fixtures/hammerTelemetry.generated';
+import { defaultActuationConfig } from '@src/components/session/plot3d/actuation/config';
+import { defaultVehicleModels } from '@src/models/vehicleModels/registry';
 
 const scene = vi.hoisted(() => ({ created: vi.fn(), setData: vi.fn(), setTime: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('@src/components/session/plot3d/SpatialScene', () => ({ SpatialScene: class {
@@ -30,16 +34,52 @@ beforeEach(() => {
   useAppPreferencesStore.setState({ preferences: { ...DEFAULT_APP_PREFERENCES } });
 });
 
-function Harness({ show = true, initialConfig = initial, save = () => {}, messageOptions = messages }: {
-  show?: boolean; initialConfig?: PlotChartConfig; save?: (config: PlotChartConfig) => void; messageOptions?: PlotMessageOption[];
+function Harness({ show = true, initialConfig = initial, save = () => {}, messageOptions = messages, data = sampleMap }: {
+  show?: boolean; initialConfig?: PlotChartConfig; save?: (config: PlotChartConfig) => void; messageOptions?: PlotMessageOption[]; data?: ChannelSampleMap;
 }) {
   const [config, setConfig] = useState(initialConfig);
-  return show && <Plot3DChart sessionId="s" config={config} messageOptions={messageOptions} sampleMap={sampleMap}
+  return show && <Plot3DChart sessionId="s" config={config} messageOptions={messageOptions} sampleMap={data}
     sessionStartedAtMs={0} timelineMode="source-relative" clearEpoch={0}
     onConfigChange={next => { save(next); setConfig(next); }} onRemove={() => {}} />;
 }
 
 describe('3D chart controls', () => {
+  it('offers registered default models and preserves unavailable IDs until a replacement is selected', () => {
+    const save = vi.fn();
+    render(<Harness initialConfig={{ ...initial, spatial: { ...initial.spatial!,
+      actuation: { ...defaultActuationConfig(), defaultModelId: 'future-model' } } }} save={save} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
+    const choice = screen.getByLabelText('Model') as HTMLSelectElement;
+    expect(choice.value).toBe('default:future-model');
+    expect(screen.getByRole('status').textContent).toBe('Model unavailable. Showing Quadrotor(default).');
+    expect([...choice.options].map(option => option.textContent)).toEqual([...defaultVehicleModels.map(model => model.name), 'future-model (unavailable)']);
+    for (const model of defaultVehicleModels) {
+      fireEvent.change(choice, { target: { value: `default:${model.id}` } });
+      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ spatial: expect.objectContaining({
+        actuation: expect.objectContaining({ model: 'generic', defaultModelId: model.id }), timeSeconds: 3.25,
+      }) }));
+    }
+    expect(screen.queryByText('future-model (unavailable)')).toBeNull();
+  });
+  it('plays target messages without position or attitude and keeps layer controls inside chart settings', async () => {
+    const data = Object.fromEntries(hammerTelemetrySamples.map(sample => [sample.channelKey, ChannelSampleBuffer.from([
+      { ...sample, timestampMs: 1000 }, { ...sample, timestampMs: 2000, value: sample.channelKey.endsWith('time_boot_ms') ? sample.value + 1000 : sample.value },
+    ])]));
+    render(<Harness initialConfig={{ ...initial, spatial: defaultSpatialConfig(false) }}
+      messageOptions={buildMessageOptions(hammerTelemetryChannels, data)} data={data} />);
+    expect(screen.queryByLabelText('Motor targets')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
+    fireEvent.click(screen.getByLabelText('Motor targets'));
+    expect((screen.getByLabelText('Motor source') as HTMLSelectElement).value).toContain('HAMMER_MOTOR_SETPOINT/7/2');
+    expect((screen.getByRole('slider') as HTMLInputElement).max).toBe('2');
+    expect(screen.getByText('M1 25.0%')).toBeTruthy();
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '1.5' } });
+    expect(scene.setTime).toHaveBeenLastCalledWith(1.5, false, 1.5);
+    expect(screen.queryByText('Choose a position reference, an attitude reference, or both.')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByLabelText('Motor targets')).toBeNull();
+    expect(screen.getByText('M1 25.0%')).toBeTruthy();
+  });
   it('keeps a single scene alive through StrictMode effect replay and restores its saved cursor', () => {
     const view = render(<StrictMode><Harness /></StrictMode>);
     expect(scene.created.mock.calls.length - scene.dispose.mock.calls.length).toBe(1);

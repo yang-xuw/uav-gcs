@@ -31,7 +31,7 @@ async function setup() {
   const update = () => view.update(config, resolveActuatorLayout(config, {}), null);
   update(); await vi.advanceTimersByTimeAsync(32);
   const [scene, camera] = surface.draw.mock.lastCall as [Scene, OrthographicCamera];
-  const motors = () => scene.children.filter(child => child.userData.owner?.kind === 'motor') as Group[];
+  const motors = () => scene.getObjectByName('actuator-model')!.children.filter(child => child.userData.owner?.kind === 'motor') as Group[];
   const project = (point: Vector3) => { const p = point.clone().project(camera); return [(p.x + 1) * 300, (1 - p.y) * 200] as const; };
   const pointer = (type: string, x: number, y: number, button = 0) => canvas.dispatchEvent(new PointerEvent(type, {
     clientX: x, clientY: y, button, pointerId: 1, pointerType: 'mouse', isPrimary: true, bubbles: true,
@@ -76,7 +76,7 @@ it('selects rotor surfaces but does not select decorative lines or empty space a
     }
     v.view.fit(true); v.update(); await vi.advanceTimersByTimeAsync(32);
     for (const motor of v.motors()) {
-      v.click(...v.project(motor.position));
+      v.click(...v.project(motor.getWorldPosition(new Vector3())));
       expect(v.callbacks.select).toHaveBeenLastCalledWith(motor.userData.owner);
     }
   } finally { v.dispose(); }
@@ -85,7 +85,7 @@ it('selects rotor surfaces but does not select decorative lines or empty space a
 it('does not select after a drag returns to its start, on right-click, or after cancellation', async () => {
   const v = await setup();
   try {
-    const [x, y] = v.project(v.motors()[0].position);
+    const [x, y] = v.project(v.motors()[0].getWorldPosition(new Vector3()));
     v.pointer('pointerdown', x, y); v.pointer('pointermove', x + 35, y); v.pointer('pointermove', x, y); v.pointer('pointerup', x, y);
     v.click(x, y, 2);
     v.pointer('pointerdown', x, y); v.pointer('pointercancel', x, y); v.pointer('pointerup', x, y);
@@ -155,12 +155,12 @@ it('shows distinct per-motor joints driven by one servo, without inventing posit
     v.config.motors[0].joints = [{ servo: 1, ratio: 1, axis: [0, 0, 1], origin: [.2, -.2, .1] }];
     v.config.motors[1].joints = [{ servo: 1, ratio: 2, axis: [0, 1, 0], origin: [-.2, .2, -.1] }];
     v.update(); await vi.advanceTimersByTimeAsync(32);
-    const joints = v.scene.children.filter(child => child.visible && child.userData.owner?.kind === 'servo');
+    const joints = v.scene.getObjectByName('actuator-model')!.children.filter(child => child.visible && child.userData.owner?.kind === 'servo');
     expect(joints).toHaveLength(2);
     expect(joints.every(joint => joint.userData.owner.index === 0)).toBe(true);
     expect(joints[0].position.distanceTo(joints[1].position)).toBeGreaterThan(.2);
     for (const joint of joints) {
-      v.click(...v.project(joint.position));
+      v.click(...v.project(joint.getWorldPosition(new Vector3())));
       expect(v.callbacks.select).toHaveBeenLastCalledWith({ kind: 'servo', index: 0 });
     }
     expect(v.labels.querySelectorAll('.actuator-label:not([hidden])')).toHaveLength(4);
@@ -170,9 +170,9 @@ it('shows distinct per-motor joints driven by one servo, without inventing posit
 it('ignores inactive joint origins when framing the layout', async () => {
   const v = await setup();
   try {
-    const before = v.motors().map(motor => motor.position.toArray());
+    const before = v.motors().map(motor => motor.getWorldPosition(new Vector3()).toArray());
     for (const motor of v.config.motors) for (const joint of motor.joints.slice(2)) joint.origin = [1e10, -1e10, 1e10];
     v.update(); v.view.fit(true); v.update(); await vi.advanceTimersByTimeAsync(32);
-    expect(v.motors().map(motor => motor.position.toArray())).toEqual(before);
+    expect(v.motors().map(motor => motor.getWorldPosition(new Vector3()).toArray())).toEqual(before);
   } finally { v.dispose(); }
 });

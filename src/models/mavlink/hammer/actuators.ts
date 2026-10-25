@@ -1,10 +1,12 @@
 import type { ParameterScalar, ParameterValue } from '../../parameters';
 import type { MavlinkParameterValue } from '../../session';
+import type { ActuatorElement, RotorGeometry } from '../../actuatorGeometry';
+import type { Vector3Tuple } from '../../spatialPlot';
 import { sameConfigurationValue, type ParameterConfigurationDraft } from './parameterConfiguration';
 
-export type ActuatorKind = 'motor' | 'servo';
-export interface ActuatorSelection { kind: ActuatorKind; index: number }
-export type Vec3 = [number, number, number];
+export type ActuatorKind = ActuatorElement['kind'];
+export type ActuatorSelection = ActuatorElement;
+export type Vec3 = Vector3Tuple;
 export type ActuatorValues = Record<number, ParameterValue>;
 export interface ActuatorField {
   id: number; name: string; label: string; type: 1 | 3 | 6; count: number;
@@ -59,10 +61,10 @@ export function fieldId(owner: ActuatorSelection, key: string): number {
   const fields: Record<string, FieldDefinition> = owner.kind === 'motor' ? MOTOR_FIELDS : SERVO_FIELDS;
   return fields[key].id + owner.index;
 }
-export function fieldMatches(field: ActuatorField, param: MavlinkParameterValue): boolean {
+export function fieldMatches(field: ActuatorField, param: MavlinkParameterValue, requireWritable = true): boolean {
   return param.protocol === 'hammer' && param.parameterId === field.id && param.name === field.name
     && param.paramType === `HAMMER_PARAM_TYPE_${field.type}` && param.elementCount === field.count
-    && param.valueSize === field.count * (field.type === 1 ? 1 : 4) && !param.readError && !param.metadata?.readOnly;
+    && param.valueSize === field.count * (field.type === 1 ? 1 : 4) && !param.readError && (!requireWritable || !param.metadata?.readOnly);
 }
 export function sameActuatorValue(id: number, a: ParameterValue | undefined, b: ParameterValue | undefined): boolean {
   return sameConfigurationValue(a, b, ACTUATOR_FIELD_BY_ID.get(id)?.type === 6);
@@ -77,8 +79,7 @@ export interface ActuatorCapabilities {
 }
 export type EditableVec3 = [ParameterScalar, ParameterScalar, ParameterScalar];
 export interface TiltChainEntry { servo: number; ratio: ParameterScalar; axis: EditableVec3; origin: EditableVec3 }
-export interface MotorJoint { servo: number; ratio: number; axis: Vec3; origin: Vec3 }
-export interface MotorConfiguration { index: number; port: number; position: Vec3; direction: Vec3; km: number; joints: MotorJoint[] }
+export interface MotorConfiguration extends RotorGeometry { port: number }
 export interface ServoConfiguration {
   index: number; port: number; frequency: number; min: number; max: number; pulseMin: number; pulseMax: number;
   trim: number; rate: number; reverse: boolean;

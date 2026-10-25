@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Maximize } from 'lucide-react';
 import type { ActuatorConfiguration, ActuatorSelection } from '../../../../../models/mavlink/hammer/actuators';
-import type { ActuatorLayout } from '../../../../../services/mavlink/hammer/actuators/kinematics';
+import type { ActuatorLayout } from '../../../../../services/actuatorGeometry';
 import { ActuatorScene } from './ActuatorScene';
 
 export default function ActuatorCanvas({ config, layout, selection, onSelect }: {
@@ -24,7 +24,7 @@ export default function ActuatorCanvas({ config, layout, selection, onSelect }: 
     <canvas ref={canvas} className="absolute inset-0 h-full w-full touch-none cursor-grab active:cursor-grabbing" aria-label="Three-dimensional actuator layout" />
     <div ref={labels} className="pointer-events-none absolute inset-0 overflow-hidden" />
     <div className="absolute right-4 top-3 flex items-center gap-2">
-      <button type="button" aria-label="Fit actuator layout" title="Fit layout" className="rounded p-1.5 text-slate-500 hover:bg-slate-800" onClick={() => { scene.current?.fit(true); scene.current?.update(config, layout, selection); }}><Maximize size={13} /></button>
+      <button type="button" aria-label="Fit actuator layout" title="Fit layout" className="rounded p-1.5 text-slate-500 hover:bg-slate-800" onClick={() => scene.current?.fit(true)}><Maximize size={13} /></button>
     </div>
     {error && <div role="status" className="absolute inset-0 flex items-center justify-center bg-slate-950/90 p-8 text-center text-xs text-amber-400">{error} Select an actuator from the editor to continue configuring it.</div>}
   </div>;

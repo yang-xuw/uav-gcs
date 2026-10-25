@@ -41,7 +41,7 @@ when behavior changes. The agent entry point is [AGENTS.md](AGENTS.md).
 - Automatic PX4 Flight Overview charts for newly opened ULG files.
 - Per-chart 3D position/attitude mode: local XYZ, Euler or Hamilton quaternions,
   independent references, log playback/scrubbing, live follow and persisted camera.
-  The airframe footprint stays 0.2 × 0.2 metres including rotors in either attitude mode;
+  The default quadrotor sketch stays 0.2 × 0.2 metres in either attitude mode;
   the position-only marker stays a fixed screen size. Grid cells are always 1 × 1 metre,
   drawn procedurally so large trajectory spans do not allocate additional grid geometry.
 - Parallel Tools entries for PX4 bootloader `.bin` flashing and FWUP v1 USB CDC `.pkg` updates.
@@ -318,6 +318,10 @@ for budget scope, defaults, queue sizes and failure behavior.
   these as targets rather than output feedback. Never invent newtons, N·m or RPM for
   normalized commands. Cached packets can repeat old source timestamps; ordinary
   numeric channels still use receive time, not a reconstructed boot-time timeline.
+  Product channels include system/component in their key and a `mavlink-source:S/C`
+  tag; Plot groups those sources independently and field menus check the address.
+  Keep the decoded motor unit enum string and publish its numeric unit code as a
+  channel too, so archived playback can distinguish normalized commands from RPM.
 - Preserve rust-mavlink's tagged enum fields (`{"type": "MAV_..."}`) as strings in
   the decoded IPC model, including HEARTBEAT autopilot/type/status. Shell detection
   waits for missing or invalid autopilot identity. Validate PX4 detection with the
@@ -433,6 +437,30 @@ for budget scope, defaults, queue sizes and failure behavior.
   Label body XYZ axes and draw motor spin arrows in the thrust-normal plane; positive
   km is clockwise when viewed toward the rotor from +thrust. Raycast only explicit
   rotor/servo surfaces; decorative lines and arrows must not become selection targets.
+- Plot 3D target layers use `models/spatialActuation`, coherent cached numeric tuples,
+  and the existing playback cursor. Generic frame/scene code must not depend on Hammer
+  parameter types. `services/mavlink/actuationGeometry` composes the Hammer reader;
+  `services/actuatorGeometry` owns shared FLU kinematics in radians. The Actuator editor
+  converts its degree-based preview at that boundary. `scene/ActuatorModel` is the
+  single renderer for rotor disks, spin markers, arms, joints, body axes and HTML
+  labels in both views. Editing owns camera normalization/selection; Plot owns
+  the FRD pose, metre scale and target overlays. Readonly labels must not intercept
+  Plot navigation. Keep defaults in `models/vehicleModels`: implement
+  `DefaultVehicleModel` and register the definition, without adding scene/UI branches.
+  Use stable IDs for persistence; preserve unknown IDs and render the fallback.
+  Model snapshots read confirmed device parameters, never actuator drafts; file models
+  require the active geometry fields but no port table or PWM configuration. Persist
+  snapshots and bindings in UGS and validate their shape, units and active chains.
+  `Quadrotor(default)` has a 20-cm XY reference span, including its rotor markers.
+  Default models use the same renderer; their decorative rotors must not be treated
+  as actual actuator bindings. Draw real motor arrows only where geometry is known, and hide
+  branches whose enabled servo targets are missing rather than substituting zero.
+  Commands use previous-value sampling with bounded freshness. Repeated time_boot_ms
+  retains the first tuple and its original receive time. Live wall time expires stopped
+  streams even when the timeline stops advancing; paused/history views use cursor time.
+  Keep logical counts, motor unit changes and servo axis-angle signs. Camera fitting
+  includes arrows without overriding a manually adjusted camera. Control-frame caches
+  are incremental for live data and weakly cached for complete files.
   Reject drag, cancellation and non-primary-button gestures when selecting.
 - Read output resources from the optional versioned actuator_capabilities block in
   Hammer METADATA. Never restore a board selector/table or infer ports from parameter

@@ -2,6 +2,7 @@ import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
 import { displayFieldName } from '../../../models/fieldNames';
 import type { PlotMessageOption } from '../../../models/plot';
 import type { ChannelDescriptor } from '../../../models/session';
+import { channelMessageIdentity, mavlinkChannelSource } from '../../../models/channelSource';
 
 function inferMessageAndField(channelKey: string): { messageName: string; fieldKey: string; } {
   const parts = channelKey.split('.');
@@ -51,15 +52,17 @@ export function buildMessageOptions(
 
   for (const channel of channels) {
     const inferred = inferMessageAndField(channel.channelKey);
-    const messageName = channel.sourceMessageName ?? inferred.messageName;
+    const messageName = channelMessageIdentity(channel) ?? inferred.messageName;
+    const mavlinkSource = mavlinkChannelSource(channel);
     const fieldKey = channel.sourceFieldKey ?? inferred.fieldKey;
 
     let message = byMessage.get(messageName);
     if (!message) {
       message = {
         messageName,
-        displayName: messageName,
+        displayName: mavlinkSource ? `${channel.sourceMessageName} · ${mavlinkSource.systemId}/${mavlinkSource.componentId}${mavlinkSource.peerId ? ` · ${mavlinkSource.peerAddr ?? mavlinkSource.peerId}` : ''}` : messageName,
         fields: [],
+        ...(mavlinkSource ? { mavlinkSource, sourceMessageName: channel.sourceMessageName } : {}),
       };
       byMessage.set(messageName, message);
     }

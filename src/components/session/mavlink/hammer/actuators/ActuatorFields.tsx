@@ -3,7 +3,7 @@ import { ACTUATOR_FIELD_BY_ID, MOTOR_FIELDS, SERVO_FIELDS, actuatorCode, fieldId
   type ActuatorConfiguration, type ActuatorSelection, type ActuatorValues, type ActuatorCapabilities, type EditableVec3 } from '../../../../../models/mavlink/hammer/actuators';
 import type { ParameterScalar } from '../../../../../models/parameters';
 import { activeSelections, assignActuatorPort, numeric, setTiltChain, tiltChainEntries, vector } from '../../../../../services/mavlink/hammer/actuators/configuration';
-import { normalized } from '../../../../../services/mavlink/hammer/actuators/kinematics';
+import { normalized } from '../../../../../services/actuatorGeometry';
 import { actuatorProtocol } from '../../../../../services/mavlink/hammer/actuators/capabilities';
 
 import NumericInput from '../../common/parameters/ConfigurationNumberInput';

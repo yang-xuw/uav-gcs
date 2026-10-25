@@ -6,6 +6,7 @@ import {
 import type { DecodedField, JsonValue, TransportConfig } from '../models/session';
 import type { AttitudeReference, Vector3Tuple } from '../models/spatialPlot';
 import { compileExpression } from '../components/session/analysis/expression';
+import { spatialActuationSchema } from './spatialActuationSchema';
 import { ARCHIVE_FORMAT, ARCHIVE_VERSION, type SessionArchiveV1 } from './archiveFormat';
 import {
   array,
@@ -92,6 +93,7 @@ const spatial = object({
   })),
   timeSeconds: nullable(number), speed: between(0.1, 16), followLive: boolean,
   camera: nullable(object({ position: vector3, target: vector3 })),
+  actuation: optional(spatialActuationSchema),
 });
 const chart = object({
   id: text, title: optional(text), selectedMessageName: text, selectedChannelKeys: strings,

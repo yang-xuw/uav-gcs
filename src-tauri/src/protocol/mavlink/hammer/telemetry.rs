@@ -68,13 +68,29 @@ impl MavlinkAdapter {
             }
             _ => return,
         }
+        let timestamp_ms = now_millis();
+        if let dialect::MavMessage::HAMMER_MOTOR_SETPOINT(data) = &frame.msg {
+            self.publish_numeric_field(
+                &frame.header(),
+                frame.msg.message_name(),
+                timestamp_ms,
+                &DecodedField::Number {
+                    key: "unit".into(),
+                    value: data.unit as u8 as f64,
+                    unit: None,
+                },
+                output,
+                true,
+            );
+        }
         self.publish_telemetry(
             &frame.header(),
             frame.msg.message_id(),
             frame.msg.message_name(),
-            now_millis(),
+            timestamp_ms,
             fields,
             output,
+            true,
         );
     }
 }
