@@ -6,16 +6,33 @@ import type { ProtocolCommandRequest } from '../../../../src/models/session';
 import { createParameterProfile } from '../../../../src/services/mavlink/hammer/parameters/profile';
 import { applyTheme } from '../../../../src/services/theme';
 import { useSessionStore } from '../../../../src/store/useSessionStore';
-import { hammerParameters } from '../../fixtures/parameters';
+import { hammerParameter, hammerParameters } from '../../fixtures/parameters';
 import { radioHeartbeat } from '../../fixtures/radio';
 
-const params = hammerParameters.map(param => ({ ...param, metadata: { defaultValue: 0, ...param.metadata } }));
-const profile = createParameterProfile([
-  { ...params[0], value: .8 }, { ...params[1], value: .2 },
-  { ...params[5], value: '9007199254740993' }, { ...params[6], value: 'Configured "Hammer"\nBench 2' },
-], 'preview-definitions');
-profile.parameters.push({ ...profile.parameters[0], name: 'removed.parameter' });
-let batchRequests: ProtocolCommandRequest[] = [];
+const base = hammerParameters.map(param => ({ ...param, metadata: { defaultValue: 0, ...param.metadata } }));
+const geometry = Array.from({ length: 16 }, (_, motor) => [
+  { name: 'position', base: 0x800, value: [.4 * Math.cos(motor), .4 * Math.sin(motor), 0], defaults: [0, 0, 0] },
+  { name: 'direction', base: 0x810, value: [0, 0, 1], defaults: [0, 0, 1] },
+  { name: 'km', base: 0x820, value: motor % 2 ? -.02 : .02, defaults: .02 },
+  { name: 'tilt_servos', base: 0x830, value: [1, ...Array<number>(15).fill(0)], defaults: Array<number>(16).fill(0), integer: true },
+  { name: 'tilt_ratios', base: 0x840, value: [1, ...Array<number>(15).fill(0)], defaults: Array<number>(16).fill(0) },
+  { name: 'tilt_axes', base: 0x850, value: Array.from({ length: 48 }, (_, i) => i % 3 === 0 ? 1 : 0), defaults: Array.from({ length: 48 }, (_, i) => i % 3 === 0 ? 1 : 0) },
+  { name: 'tilt_origins', base: 0x860, value: Array<number>(48).fill(0), defaults: Array<number>(48).fill(0) },
+].map(field => hammerParameter({
+  name: `motor.output[${motor}].${field.name}`, parameterId: field.base + motor,
+  paramType: field.integer ? 'HAMMER_PARAM_TYPE_3' : 'HAMMER_PARAM_TYPE_6',
+  elementCount: Array.isArray(field.value) ? field.value.length : 1,
+  valueSize: (Array.isArray(field.value) ? field.value.length : 1) * 4,
+  value: field.value, metadata: { defaultValue: field.defaults },
+}))).flat();
+const params = [...base, ...geometry].map((param, index, all) => ({ ...param, paramIndex: index, paramCount: all.length }));
+const profile = createParameterProfile(params.map(param => {
+  if (param.name === base[0].name) return { ...param, value: .8 };
+  if (param.name === 'system.serial') return { ...param, value: '9007199254740993' };
+  return param;
+}), 'preview-definitions', 'all');
+profile.parameters.push({ ...profile.parameters[0], name: 'control.removed_gain' });
+const batchRequests: ProtocolCommandRequest[] = [];
 let exported = '';
 mockIPC((command, args) => {
   if (command === 'plugin:dialog|open') return '/tmp/hammer-config.json';
@@ -58,18 +75,40 @@ async function until(check: () => boolean) {
 }
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label);
 const checkbox = (name: string) => document.querySelector<HTMLInputElement>(`input[aria-label="Apply ${name}"]`)!;
+const selectAll = () => document.querySelector<HTMLInputElement>('input[aria-label="Select all compatible parameters"]')!;
 const assert = (condition: unknown, message: string) => { if (!condition) throw new Error(message); };
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+const close = async () => { button('Close preview')!.click(); await settle(); };
+const saveButton = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(element => /^Save file \(\d+\)$/.test(element.textContent ?? ''))!;
+function inputValue(value: string) {
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Filter file parameters"]')!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function visibleRows() {
+  const viewport = document.querySelector<HTMLElement>('[data-parameter-file-scroll]')!.getBoundingClientRect();
+  return [...document.querySelectorAll('tbody tr')].filter(row => {
+    const bounds = row.getBoundingClientRect();
+    return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+  }).length;
+}
 async function run() {
   const result: Record<string, unknown> = {};
   try {
     await until(() => Boolean(button('Load file…')));
     button('Load file…')!.click();
-    await until(() => Boolean(checkbox('system.serial')));
+    await until(() => Boolean(checkbox('control.removed_gain')));
     assert(batchRequests.length === 0, 'Loading a file wrote parameters');
-    assert(checkbox('removed.parameter').disabled && !checkbox('removed.parameter').checked, 'An incompatible field was selected');
-    button('Select none')!.click(); await settle();
+    assert(checkbox('control.removed_gain').disabled && !checkbox('control.removed_gain').checked, 'An incompatible field was selected');
+    assert(visibleRows() >= 8, 'Large preview still shows too few rows');
+    assert(selectAll().checked && !selectAll().indeterminate, 'Compatible parameters did not start fully selected');
+    selectAll().click(); await settle();
     assert(button('Apply selected (0)')?.disabled, 'Empty selection could apply');
-    checkbox(params[0].name).click(); checkbox('system.serial').click(); await settle();
+    checkbox(params[0].name).click();
+    await settle();
+    assert(selectAll().indeterminate && !selectAll().checked, 'Partial selection was not indicated');
+    inputValue('system.serial'); await settle();
+    checkbox('system.serial').click(); await settle();
     store.applyDecodedMessages([radioHeartbeat('params')]);
     button('Apply selected (2)')!.click(); await settle();
     assert(batchRequests.length === 1, 'Apply did not send exactly one batch');
@@ -77,26 +116,55 @@ async function run() {
     assert(writes.length === 2 && writes[0].parameterId === 42 && writes[1].parameterId === 120, 'Unchecked fields entered the batch');
     assert(writes[1].value === '9007199254740993', 'UINT64 lost precision');
     assert(!document.body.textContent?.includes('Saved and verified'), 'Sending falsely confirmed saving');
-    result.selectionAndPrecision = true;
+    result.selectionAcrossSearch = true;
+    await close();
     const batch = useSessionStore.getState().parameterBatchesBySession.params['local:2/1'];
     store.applyParameterBatches([{ ...batch, state: 'failed', timestampMs: Date.now(), message: 'Storage failure on system.serial',
       items: batch.items.map((item, index) => ({ ...item, state: index ? 'storage-error' : 'saved' })) }]);
     await settle();
-    assert(document.body.textContent?.includes('Apply failed · 1 / 2 acknowledged.'), 'Partial save was not shown');
+    assert(document.body.textContent?.includes('Apply failed · 1 / 2 acknowledged.'), 'Closing the preview lost batch progress');
     result.partialFailure = true;
-    button('Save differences…')!.click(); await until(() => Boolean(exported));
-    const backup = JSON.parse(exported);
-    assert(backup.parameters.find((entry: { name: string; value: unknown }) => entry.name === 'system.serial')?.value === params[5].value, 'Export used imported values or selection');
-    result.export = true;
-    // Leave a clean preview with a partial selection for visual review.
+
+    button('Save differences…')!.click(); await settle();
+    assert(dialog() && !exported, 'Export did not wait for preview confirmation');
+    assert(visibleRows() >= 8, 'Export preview is too short');
+    inputValue('system.serial'); await settle();
+    saveButton().click(); await until(() => Boolean(exported));
+    const differences = JSON.parse(exported);
+    assert(differences.format === 'uav-gcs-parameter-diff' && differences.parameters.length > 1, 'Filtering changed the export');
+    assert(differences.parameters.find((entry: { name: string; value: unknown }) => entry.name === 'system.serial')?.value === params[5].value, 'Export used imported values');
+    result.differencePreview = true;
+
+    await settle();
+    button('Save all…')!.click(); await settle();
+    assert(dialog().textContent?.includes(`${params.length} parameters`), 'Full preview omitted parameters');
+    button('Next')!.click(); await settle();
+    assert(document.querySelector('table')?.textContent?.includes('system.serial'), 'Pagination omitted the last parameters');
+    exported = '';
+    saveButton().click(); await until(() => Boolean(exported));
+    const full = JSON.parse(exported);
+    assert(full.format === 'uav-gcs-parameters' && full.parameters.length === params.length, 'Full export omitted default values');
+    result.fullExport = true;
+
     useSessionStore.setState({ parameterBatchesBySession: {} });
-    button('Load file…')!.click(); await settle();
-    await until(() => Boolean(button('Apply selected (4)')));
-    checkbox(params[1].name).click(); await settle();
-    batchRequests = [];
-    const preview = document.querySelector<HTMLElement>('#profile-preview')!;
-    assert(preview.scrollWidth <= Math.ceil(preview.getBoundingClientRect().width), 'Page overflows horizontally');
-    for (const theme of ['light', 'dark'] as const) { applyTheme(theme); await settle(); }
+    await settle();
+    if (options.get('view') === 'all') button('Save all…')!.click();
+    else if (options.get('view') === 'diff') button('Save differences…')!.click();
+    else button('Load file…')!.click();
+    await until(() => Boolean(dialog()));
+    if (selectAll()) { checkbox(params[0].name).click(); await settle(); }
+    const surface = dialog();
+    result.visibleRows = visibleRows();
+    for (const theme of ['light', 'dark'] as const) {
+      applyTheme(theme);
+      surface.style.width = '620px'; surface.style.height = '560px'; await settle();
+      assert(surface.scrollWidth <= Math.ceil(surface.getBoundingClientRect().width), 'Preview overflows horizontally');
+      assert(visibleRows() >= 4, 'Narrow preview still shows only three rows');
+      const footer = surface.querySelector('footer')!.getBoundingClientRect();
+      assert(footer.bottom <= surface.getBoundingClientRect().bottom, 'Footer actions are clipped');
+    }
+    surface.style.width = options.has('narrow') ? '620px' : '';
+    surface.style.height = options.has('narrow') ? '560px' : '';
     applyTheme(options.get('theme') === 'light' ? 'light' : 'dark');
     result.responsive = true;
     result.passed = true;

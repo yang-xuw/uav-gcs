@@ -190,6 +190,7 @@ export function useSessionEvents() {
         case 'session-mavlink-param-batch': mavlinkParamBatcher.flush(); store.applyParameterBatches(event.payload); acknowledge(event); break;
         case 'session-mavlink-param-definitions': mavlinkParamBatcher.flush(); store.applyParameterDefinitions(event.payload); acknowledge(event); break;
         case 'session-mavlink-shell-output': store.applyMavlinkShellOutput(event.payload); acknowledge(event); break;
+        case 'session-mavlink-message-interval': store.applyMessageIntervals(event.payload); acknowledge(event); break;
         case 'session-mavlink-autopilot-versions': store.applyMavlinkAutopilotVersions(event.payload); acknowledge(event); break;
         case 'session-peers': store.applySessionPeers(event.payload.sessionId, event.payload.peers); acknowledge(event); break;
         case 'session-remote-log-catalog': store.applyRemoteLogCatalog(event.payload); acknowledge(event); break;

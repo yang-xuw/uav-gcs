@@ -105,7 +105,7 @@ export default function LogMessageDetail({ sessionId, generation, group, ready, 
     onRecordChange(ready && !error ? data ?? null : null);
     return () => onRecordChange(null);
   }, [data, error, onRecordChange, ready]);
-  const { onContextMenu, plotDialog } = useMessageContextMenu(ready && !error ? data?.message ?? null : null, data?.timestampUs);
+  const { onContextMenu, dialogs } = useMessageContextMenu(ready && !error ? data?.message ?? null : null, data?.timestampUs);
   const selectIndex = (index: number) => {
     if (!data) return;
     stepping.current = true;
@@ -225,7 +225,7 @@ export default function LogMessageDetail({ sessionId, generation, group, ready, 
           </div>
         </div>
       )}
-      {plotDialog}
+      {dialogs}
     </div>
   );
 }

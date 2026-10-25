@@ -7,9 +7,11 @@ import { useSessionStore } from '../../../store/useSessionStore';
 import AddMessageFieldDialog from './AddMessageFieldDialog';
 import { messageJsonMenuItem } from './messageCopyMenu';
 import { messageFieldChannel, type MessagePlotRequest } from './messagePlot';
+import { useMessageRateDialog } from '../mavlink/common/telemetry/useMessageRateDialog';
 
 export function useMessageContextMenu(message: DecodedMessage | null, timestampUs?: number) {
   const [plotRequest, setPlotRequest] = useState<MessagePlotRequest | null>(null);
+  const rateDialog = useMessageRateDialog();
   const onContextMenu = (event: MouseEvent<HTMLElement>) => {
     if (!message || !(event.target instanceof HTMLElement)) return;
     if (event.target.closest('input, textarea, button, a, summary, [contenteditable="true"], [role="dialog"]')) return;
@@ -36,11 +38,13 @@ export function useMessageContextMenu(message: DecodedMessage | null, timestampU
       }
     } else {
       items.push(messageJsonMenuItem(message));
+      const rate = rateDialog.menuItem(message);
+      if (rate) items.push(rate);
     }
     openContextMenu(event, row ?? event.currentTarget, items);
   };
   return {
     onContextMenu,
-    plotDialog: plotRequest ? <AddMessageFieldDialog request={plotRequest} onClose={() => setPlotRequest(null)} /> : null,
+    dialogs: <>{plotRequest ? <AddMessageFieldDialog request={plotRequest} onClose={() => setPlotRequest(null)} /> : null}{rateDialog.dialog}</>,
   };
 }

@@ -368,6 +368,30 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
             data: vec![110, 115, 104, 62, 32],
         }]
     );
+    for state in [
+        MessageIntervalState::Pending,
+        MessageIntervalState::Accepted,
+        MessageIntervalState::Rejected,
+        MessageIntervalState::Unconfirmed,
+    ] {
+        event!(
+            "session-mavlink-message-interval",
+            vec![MavlinkMessageIntervalEvent {
+                session_id: "s".into(),
+                peer_id: Some("p".into()),
+                peer_addr: None,
+                system_id: 1,
+                component_id: 1,
+                message_id: 200003,
+                request_id: "rate-1".into(),
+                interval_us: 20_000,
+                state,
+                message: None,
+                available_after_ms: Some(7_000),
+                timestamp_ms: 1_000,
+            }]
+        );
+    }
     event!(
         "session-peers",
         SessionPeerSnapshotEvent {

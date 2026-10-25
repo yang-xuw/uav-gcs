@@ -1,9 +1,10 @@
 import type { VehicleAddress } from '../../../../models/mavlink/vehicle';
-import type { ParameterProfile } from '../../../../models/mavlink/hammer/parameterProfile';
-import { parameterSourceKey, type ParameterBatchProgress } from '../../../../models/parameters';
+import type { ParameterExportScope, ParameterProfile } from '../../../../models/mavlink/hammer/parameterProfile';
+import { parameterSourceKey, type ParameterBatchProgress, type ParameterValue } from '../../../../models/parameters';
 import { useSessionStore } from '../../../../store/useSessionStore';
 import { saveParameterBatch } from '../../../SessionBridge';
 import { parameterLinkBusy } from '../../parameters/requests';
+import { hammerParameterWireValue } from '../../parameters/valueDraft';
 import { createParameterProfile, parseParameterProfile, planProfileRestore } from './profile';
 
 export const PROFILE_BATCH_PREFIX = 'parameter-profile:';
@@ -42,9 +43,20 @@ export function readProfileDevice(context: ProfileDeviceContext) {
   return { params, metadataHash: state.parameterDefinitionsBySession[sessionId]?.[key]?.metadataHash ?? null };
 }
 
-export function captureParameterProfile(context: ProfileDeviceContext): ParameterProfile {
+export interface ParameterProfileSnapshot {
+  profile: ParameterProfile;
+  defaults: ReadonlyMap<string, ParameterValue>;
+}
+
+export function captureParameterProfile(
+  context: ProfileDeviceContext,
+  scope: ParameterExportScope = 'differences',
+): ParameterProfileSnapshot {
   const { params, metadataHash } = readProfileDevice(context);
-  return createParameterProfile(params, metadataHash);
+  return {
+    profile: createParameterProfile(params, metadataHash, scope),
+    defaults: new Map(params.map(param => [param.name, hammerParameterWireValue(param.metadata?.defaultValue ?? null)])),
+  };
 }
 
 export async function applyParameterProfile(context: ProfileDeviceContext, profile: ParameterProfile, selectedNames: ReadonlySet<string>): Promise<void> {

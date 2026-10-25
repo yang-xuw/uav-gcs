@@ -2,6 +2,10 @@
 <mavlink>
   <include>common.xml</include>
   <enums>
+    <enum name="HAMMER_MOTOR_SETPOINT_UNIT">
+      <entry value="0" name="HAMMER_MOTOR_SETPOINT_UNIT_NORMALIZED"><description>Normalized motor command in [0, 1]. This does not imply a linear RPM relationship.</description></entry>
+      <entry value="1" name="HAMMER_MOTOR_SETPOINT_UNIT_RPM"><description>Nonnegative target shaft speed in revolutions per minute.</description></entry>
+    </enum>
     <enum name="HAMMER_PARAM_OPERATION">
       <entry value="0" name="HAMMER_PARAM_OPERATION_LIST"><description>Read one parameter by zero-based registry index.</description></entry>
       <entry value="1" name="HAMMER_PARAM_OPERATION_READ"><description>Read one parameter by stable ID.</description></entry>
@@ -79,6 +83,25 @@
       <field type="uint8_t" name="result" enum="HAMMER_PARAM_RESULT">Operation result.</field>
       <field type="uint8_t" name="length">Number of valid data bytes.</field>
       <field type="uint8_t[224]" name="data">Field data, or SET value for OK and STORAGE_ERROR. Little-endian numeric elements.</field>
+    </message>
+    <message id="200002" name="HAMMER_THRUST_TORQUE_SETPOINT">
+      <description>Desired controller thrust and torque commands before allocation, in body FRD (forward, right, down). These are control commands, not calibrated SI force or torque.</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Controller feedback sample time since boot.</field>
+      <field type="float[3]" name="thrust">Normalized thrust vector in body FRD. Positive lift has a negative Z component.</field>
+      <field type="float[3]" name="torque">Body FRD torque-controller output. The allocator applies its geometry-dependent scale; these values are not N.m and are not restricted to [-1, 1].</field>
+    </message>
+    <message id="200003" name="HAMMER_MOTOR_SETPOINT">
+      <description>Logical motor targets before output safety gating and protocol conversion. Entry i belongs to logical motor i+1, not a hardware OUT port. Only the first count entries are used. These are targets, not RPM feedback.</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Allocation output time since boot.</field>
+      <field type="uint8_t" name="count">Number of logical motors, 0..16.</field>
+      <field type="uint8_t" name="unit" enum="HAMMER_MOTOR_SETPOINT_UNIT">Representation of every used value. The current firmware sends NORMALIZED.</field>
+      <field type="float[16]" name="value">Motor targets in the selected unit. Unused entries are zero.</field>
+    </message>
+    <message id="200004" name="HAMMER_SERVO_SETPOINT">
+      <description>Logical servo-shaft angle targets before hardware trim, reversal and PWM conversion. Entry i belongs to logical servo i+1, not a hardware OUT port. Positive angles follow the configured logical joint axis and retain their sign when changing FLU to FRD bases.</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Allocation output time since boot.</field>
+      <field type="uint8_t" name="count">Number of logical servos, 0..16.</field>
+      <field type="float[16]" name="angle" units="rad">Logical servo-shaft angle targets. Only the first count entries are used; unused entries are zero.</field>
     </message>
   </messages>
 </mavlink>

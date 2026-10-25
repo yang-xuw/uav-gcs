@@ -1,5 +1,7 @@
 import type { DecodedMessageGroup } from '../../../../store/session/types';
-import { openMessageCopyMenu } from '../../messages/messageCopyMenu';
+import { messageJsonMenuItem } from '../../messages/messageCopyMenu';
+import { openContextMenu } from '../../../../services/contextMenu';
+import { useMessageRateDialog } from './telemetry/useMessageRateDialog';
 import {
   computeMessageRate,
   formatMessageTimestamp,
@@ -22,7 +24,9 @@ export default function MavlinkMessageList({
   effectiveNow,
   onSelect,
 }: Props) {
+  const rateDialog = useMessageRateDialog();
   return (
+    <>
     <div className="flex w-[30rem] shrink-0 flex-col border-r border-slate-800">
       <div className="grid grid-cols-[minmax(0,1fr)_3.5rem_4.5rem_4rem_5.5rem] gap-2 border-b border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs uppercase text-slate-500">
         <span>Message</span>
@@ -40,7 +44,10 @@ export default function MavlinkMessageList({
               key={group.messageKey}
               type="button"
               onClick={() => onSelect(group.messageKey)}
-              onContextMenu={event => openMessageCopyMenu(event, group.lastMessage)}
+              onContextMenu={event => {
+                const rate = rateDialog.menuItem(group.lastMessage);
+                openContextMenu(event, event.currentTarget, [messageJsonMenuItem(group.lastMessage, 'Copy message JSON'), ...(rate ? [rate] : [])]);
+              }}
               className={`grid w-full grid-cols-[minmax(0,1fr)_3.5rem_4.5rem_4rem_5.5rem] gap-2 border-b border-l-2 border-slate-800/60 px-3 py-2 text-left tabular-nums transition-colors ${selected
                 ? 'border-l-emerald-400 bg-slate-800'
                 : 'border-l-transparent hover:bg-slate-900'
@@ -71,5 +78,7 @@ export default function MavlinkMessageList({
         })}
       </div>
     </div>
+    {rateDialog.dialog}
+    </>
   );
 }

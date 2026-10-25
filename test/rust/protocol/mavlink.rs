@@ -3,6 +3,43 @@ use super::parameters::{decode_param_value, encode_param_value};
 use super::*;
 
 #[test]
+fn message_interval_command_addresses_the_clicked_source() {
+    use mavlink::dialects::ardupilotmega::MavCmd;
+    let mut adapter = MavlinkAdapter::new();
+    let frames = adapter
+        .build_tx(ProtocolTxRequest {
+            command_id: "mavlink.telemetry.interval".into(),
+            payload: Some(serde_json::json!({
+                "requestId": "rate-1", "systemId": 7, "componentId": 2,
+                "messageId": 200003, "intervalUs": 2_000_000,
+            })),
+        })
+        .unwrap();
+    let (frame, _) = extract_frame(&frames[0]);
+    let frame = frame.unwrap();
+    assert_eq!(
+        (frame.header().system_id, frame.header().component_id),
+        (255, 190)
+    );
+    let MavMessage::COMMAND_LONG(command) = frame.msg else {
+        panic!("expected COMMAND_LONG")
+    };
+    assert_eq!(command.command, MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL);
+    assert_eq!((command.target_system, command.target_component), (7, 2));
+    assert_eq!((command.param1, command.param2), (200003.0, 2_000_000.0));
+    assert_eq!(
+        [
+            command.param3,
+            command.param4,
+            command.param5,
+            command.param6,
+            command.param7
+        ],
+        [0.0; 5]
+    );
+}
+
+#[test]
 fn tuning_telemetry_fixture_matches_wire_decoding() {
     use mavlink::dialects::ardupilotmega as common;
     let messages = [

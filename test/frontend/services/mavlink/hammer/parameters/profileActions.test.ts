@@ -27,7 +27,7 @@ beforeEach(() => {
 
 it('exports the complete selected target and submits only checked names with current IDs and metadata', async () => {
   useSessionStore.getState().applyMavlinkParams([hammerParameter({ systemId: 3, name: 'another_device' })]);
-  expect(captureParameterProfile(context).parameters).toHaveLength(2);
+  expect(captureParameterProfile(context).profile.parameters).toHaveLength(2);
   await applyParameterProfile(context, profile, selected);
   expect(saveBatch).toHaveBeenCalledOnce();
   expect(saveBatch.mock.calls[0]).toEqual(['params', context.target, expect.stringContaining('parameter-profile:'),

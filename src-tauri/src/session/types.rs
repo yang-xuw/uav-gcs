@@ -363,6 +363,35 @@ pub struct MavlinkShellOutputEvent {
     pub data: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MessageIntervalState {
+    Pending,
+    Accepted,
+    Rejected,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MavlinkMessageIntervalEvent {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_addr: Option<String>,
+    pub system_id: u8,
+    pub component_id: u8,
+    pub message_id: u32,
+    pub request_id: String,
+    pub interval_us: i32,
+    pub state: MessageIntervalState,
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_after_ms: Option<u64>,
+    pub timestamp_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MavlinkAutopilotVersionEvent {

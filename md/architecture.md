@@ -82,9 +82,13 @@ ULG、HLOG、HLG 共用 `protocol/message_history.rs` 的记录索引，按消�
 
 标准遥测读取和绘图可供两类飞控复用：`common/controlTelemetry` 保持 FRD/NED 语义，Hammer 调参适配负责 FLU 显示转换。暂时未收到消息只影响数据状态，不改变已经确认的设备功能。PX4 参数定义只由 `Px4ParameterBrowser` 提供；其他标准参数设备使用自身元数据或 Uncategorized 分组。
 
-Rust 共用 MAVLink 编解码、标准参数和日志服务。`protocol/mavlink/px4.rs` 与 `px4/shell.rs` 管理 PX4 身份、版本和 NSH；`hammer/` 管理扩展参数。传输、会话和命令标识保持共用，目录拆分不改变线协议。
+Rust 共用 MAVLink 编解码、标准参数、消息频率和日志服务。`protocol/mavlink/px4.rs` 与 `px4/shell.rs` 管理 PX4 身份、版本和 NSH；`hammer/` 管理扩展参数及自研遥测。`hammer/telemetry.rs` 使用 XML 生成的消息类型，将三条控制遥测交给共用的 `mavlink/telemetry.rs` 发布字段和数值通道，保持原有通道命名和接收时间契约。坐标转换与目标可视化不进入线协议解析层。
 
-Hammer 差异参数文件由 `services/mavlink/hammer/parameters/profile.ts` 负责有版本的 JSON 契约、默认值比较和兼容性检查，`profileActions.ts` 检查当前会话/连接/peer 并将用户勾选的参数交给现有原生批量保存。`MavlinkParameterPanel` 向公共浏览器注入 Hammer 文件控件；预览和选择不发送参数命令，应用进度保留在 `parameterBatchesBySession`，因此不依赖页面存活。文件不保存可直接复用的设备地址或 ID，应用时按名称绑定当前设备。`parameter_files.rs` 在后台执行有大小限制的本地读写，用临时文件完成替换，文件解析或写入失败不覆盖已有备份。FLOAT32 比较按实际编码精度，64 位整数以及负零经 JSON 保留精确表示。
+消息频率由 `services/mavlink/messageIntervals.ts` 协调来源校验、Hz 换算及 Hammer 最小间隔；公共右键组件只接收已确定的目标。Rust `message_interval.rs` 持有 COMMAND_LONG/ACK 事务，通过 `session-mavlink-message-interval` 同步到 `messageIntervalSlice`。ACK 不包含消息 ID，因此一个链路只允许一个待确认频率操作；超时只能重试相同设置，发生重试后的最终回复还会开启短暂等待期，降低重复 ACK 与后续操作串线的风险。前端关闭弹窗不取消原生事务，重新连接清除临时状态，文件归档不保存这些控制状态。
+
+Hammer 参数文件由 `services/mavlink/hammer/parameters/profile.ts` 负责有版本的 JSON 契约、默认值比较和兼容性检查。差异文件沿用 `uav-gcs-parameter-diff`，全部参数文件使用 `uav-gcs-parameters`，条目结构与恢复流程共用。`profileActions.ts` 校验会话/连接/peer，在导出预览前同时捕获当前值和默认值，保存时使用该快照；导入时重新校验当前设备，并将用户勾选的参数交给现有原生批量保存。
+
+`MavlinkParameterPanel` 向公共浏览器注入 Hammer 文件控件。保存和加载均使用 `ParameterProfileDialog` 的大预览与 `ParameterProfileTable`，表格独立滚动，搜索、分页与底部操作不挤占主参数页；过滤不会减少导出范围，长值按需展开。预览和选择不发送参数命令，应用进度保留在 `parameterBatchesBySession`，关闭预览后由页内进度组件继续显示。文件不保存可直接复用的设备地址或 ID，应用时按名称绑定当前设备。`parameter_files.rs` 在后台执行有大小限制的本地读写，用临时文件完成替换，文件解析或写入失败不覆盖已有备份。FLOAT32 比较按实际编码精度，64 位整数以及负零经 JSON 保留精确表示。
 
 日志目录使用明确的快照载荷：
 

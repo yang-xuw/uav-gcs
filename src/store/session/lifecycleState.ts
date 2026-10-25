@@ -7,6 +7,7 @@ import { pausePlotUiCharts } from './plotState';
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
 import { applyNamedConfigurationBatch } from '../../services/mavlink/hammer/parameters/configurationDraft';
+import { interruptMessageIntervals } from './messageIntervalSlice';
 
 export function interruptParameterActivity(activity: ParameterActivity): ParameterActivity {
   if (activity.state === 'writing') return { ...activity, state: 'unconfirmed', message: 'Connection closed before save confirmation. Read the value after reconnecting.' };
@@ -43,6 +44,7 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     mavlinkProtocolStatsBySession: { ...state.mavlinkProtocolStatsBySession, [id]: EMPTY_MAVLINK_PROTOCOL_STATS },
     mavlinkParamsBySession: { ...state.mavlinkParamsBySession, [id]: {} },
     hammerDevicesBySession: withoutKey(state.hammerDevicesBySession, id),
+    messageIntervalsBySession: withoutKey(state.messageIntervalsBySession, id),
     parameterActivityBySession: { ...state.parameterActivityBySession, [id]: {} },
     parameterDefinitionsBySession: { ...state.parameterDefinitionsBySession, [id]: {} },
     mavlinkShellOutputBySession: { ...state.mavlinkShellOutputBySession, [id]: [] },
@@ -62,6 +64,10 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     patch.parameterActivityBySession = { ...state.parameterActivityBySession, [id]: Object.fromEntries(
       Object.entries(state.parameterActivityBySession[id]).map(([key, activity]) => [key, interruptParameterActivity(activity)]),
     ) };
+  }
+  if (stopped && state.messageIntervalsBySession[id]) {
+    patch.messageIntervalsBySession = { ...state.messageIntervalsBySession,
+      [id]: interruptMessageIntervals(state.messageIntervalsBySession[id]) };
   }
   if ((starting || stopped) && state.parameterBatchesBySession[id]) {
     patch.parameterBatchesBySession = { ...state.parameterBatchesBySession, [id]: Object.fromEntries(

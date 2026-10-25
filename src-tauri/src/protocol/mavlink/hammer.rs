@@ -7,6 +7,7 @@ pub(super) use batch::ParameterBatch;
 mod download;
 mod metadata;
 mod metadata_cache;
+mod telemetry;
 mod values;
 mod write;
 
@@ -366,6 +367,32 @@ impl HammerClient {
         };
         if let Err(message) = result {
             self.fail(message, false, output);
+        }
+    }
+}
+
+impl MavlinkAdapter {
+    pub(in crate::protocol::mavlink) fn handle_hammer_packet(
+        &mut self,
+        frame: MavFrame<hammer::dialect::MavMessage>,
+        output: &mut ProtocolOutput,
+    ) {
+        let header = frame.header();
+        if let hammer::dialect::MavMessage::HAMMER_PARAM_RESPONSE(response) = &frame.msg {
+            self.parameters.hammer.response(response, &header, output);
+            self.advance_parameter_batch(output);
+            output.decoded_messages.push(DecodedMessage {
+                session_id: String::new(), peer_id: None, peer_addr: None, message_name: "HAMMER_PARAM_RESPONSE".into(),
+                message_key: format!("HAMMER_PARAM_RESPONSE/{}/{}", header.system_id, header.component_id), timestamp_ms: now_millis(),
+                fields: [ ("request_id", response.request_id as f64), ("parameter", response.parameter as f64),
+                    ("operation", response.operation as u8 as f64), ("field", response.field as u8 as f64), ("result", response.result as u8 as f64),
+                    ("offset", response.offset as f64), ("total_size", response.total_size as f64) ].into_iter()
+                    .map(|(key, value)| DecodedField::Number { key: key.into(), value, unit: None }).collect(),
+                meta: Some(serde_json::json!({ "messageId": frame.msg.message_id(), "systemId": header.system_id,
+                    "componentId": header.component_id, "packetSequence": header.sequence })),
+            });
+        } else {
+            self.publish_hammer_telemetry(&frame, output);
         }
     }
 }

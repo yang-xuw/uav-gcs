@@ -1,6 +1,7 @@
 import type { ParameterValue } from '../../parameters';
 
 export type ProfileParameterType = 'bool' | 'int32' | 'uint32' | 'int64' | 'uint64' | 'float32' | 'bytes' | 'string';
+export type ParameterExportScope = 'differences' | 'all';
 
 export interface ProfileParameter {
   name: string;
@@ -12,7 +13,7 @@ export interface ProfileParameter {
 }
 
 export interface ParameterProfile {
-  format: 'uav-gcs-parameter-diff';
+  format: 'uav-gcs-parameter-diff' | 'uav-gcs-parameters';
   version: 1;
   protocol: 'hammer';
   createdAt: string;

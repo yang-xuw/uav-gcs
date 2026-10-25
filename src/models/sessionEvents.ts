@@ -15,6 +15,7 @@ import type {
   SessionStatusEvent,
 } from './session';
 import type { ParameterActivity, ParameterBatchProgress, ParameterDefinitions } from './parameters';
+import type { MessageIntervalStatus } from './mavlink/messageInterval';
 
 interface SessionEventPayloads {
   'session-status': SessionStatusEvent;
@@ -29,6 +30,7 @@ interface SessionEventPayloads {
   'session-mavlink-param-batch': ParameterBatchProgress[];
   'session-mavlink-param-definitions': ParameterDefinitions[];
   'session-mavlink-shell-output': MavlinkShellOutput[];
+  'session-mavlink-message-interval': MessageIntervalStatus[];
   'session-mavlink-autopilot-versions': MavlinkAutopilotVersion[];
   'session-peers': SessionPeerSnapshotEvent;
   'session-remote-log-catalog': RemoteLogCatalogSnapshot;

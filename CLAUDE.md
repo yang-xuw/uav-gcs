@@ -229,6 +229,7 @@ The payload names are:
 - `session-peers`
 - `session-mavlink-params`
 - `session-mavlink-param-activity`
+- `session-mavlink-message-interval`
 - `session-remote-log-catalog`
 - `session-remote-log-download-progress`
 
@@ -298,6 +299,25 @@ for budget scope, defaults, queue sizes and failure behavior.
   interpret numeric parts of peer or message instance identifiers as array indices.
 - MAVLink Inspector shows message rate, source, fields, and aggregate packet
   loss/sequence statistics.
+- Live message-level menus offer Set message rate via `mavlink.telemetry.interval`
+  (standard COMMAND_LONG 511). Capture session generation, peer and system/component;
+  never send to a file, broadcast peer or heartbeat stream. Hz converts to a positive
+  microsecond interval; -1 stops and 0 restores the firmware startup default. Hammer
+  requires at least 2000 us. Keep measured receive rate distinct from requested rate.
+  Native `message_interval.rs` serializes changes per link and validates ACK source
+  and recipient. Retry twice with increasing confirmation; missing final ACK stays
+  unconfirmed and only the same stream/interval may be retried. After a retried request
+  ends, wait six seconds before another request to that source to drain duplicate
+  ACKs (COMMAND_ACK has no stream ID). IPC success never means device acceptance.
+  `messageIntervalSlice` retains progress across page changes, clears it on reconnect,
+  and rejects older request IDs. These settings are runtime-only, not archived.
+- Generated Hammer telemetry 200002–200004 goes through `hammer/telemetry.rs` and the
+  shared `mavlink/telemetry.rs` publisher. Preserve FRD signs, time_boot_ms, all raw
+  array fields and the motor unit enum. Servo angles stay radians. Visualization
+  must honor count, use logical indices rather than physical port numbers, and treat
+  these as targets rather than output feedback. Never invent newtons, N·m or RPM for
+  normalized commands. Cached packets can repeat old source timestamps; ordinary
+  numeric channels still use receive time, not a reconstructed boot-time timeline.
 - Preserve rust-mavlink's tagged enum fields (`{"type": "MAV_..."}`) as strings in
   the decoded IPC model, including HEARTBEAT autopilot/type/status. Shell detection
   waits for missing or invalid autopilot identity. Validate PX4 detection with the
@@ -329,8 +349,18 @@ for budget scope, defaults, queue sizes and failure behavior.
 - Parameters (`mavlink-params`), Actuator (`mavlink-actuator`), Radio (`mavlink-radio`) and Tuning (`mavlink-tuning`) are separate dynamic
   tabs, each using `useParameterDevice`. Preserve in-flight downloads and batch saves
   when navigating; entering any configuration page must not interrupt an ongoing transaction.
-- Hammer parameter difference files use versioned JSON from complete device values/defaults,
-  never Shell output or PX4 metadata. Match full names to current IDs, then validate type,
+- Hammer parameter files use versioned JSON from complete device values, never Shell
+  output or PX4 metadata. Keep v1 `uav-gcs-parameter-diff` files readable; full exports
+  use `uav-gcs-parameters` with the same entry schema. Both native file I/O and frontend
+  parsing accept these formats. Differences require defaults; full exports include
+  defaults and read-only fields even when default metadata is absent. Capture values
+  and comparison defaults together before opening the large preview; Save file writes
+  exactly that snapshot, unaffected by later values, filtering or pagination.
+  Save/load share `ParameterProfileTable` in a large Modal with a scrolling table and
+  fixed actions; expand long values instead of allowing them to consume the entire list.
+  The load table header checkbox selects all compatible file entries across filtering
+  and pagination, clears selection when checked, and shows an indeterminate partial state.
+  Match full names to current IDs, then validate type,
   shape, writability and device limits. File loading only previews values and checkboxes;
   Apply submits exactly the selected compatible entries (up to 512), leaving other values
   untouched. Same-value selections still need SET OK for persistence. Reuse native batch

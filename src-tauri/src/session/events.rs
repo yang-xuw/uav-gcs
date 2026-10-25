@@ -187,6 +187,7 @@ pub(super) fn emit_protocol_output(
     let mut downloads = Vec::new();
     let mut deletions = Vec::new();
     let mut shell_output = Vec::new();
+    let mut message_intervals = Vec::new();
     for event in output.protocol_events {
         match event {
             ProtocolEvent::MavlinkParameter(value) => parameters.push(value),
@@ -195,6 +196,7 @@ pub(super) fn emit_protocol_output(
             ProtocolEvent::MavlinkParameterBatch(value) => parameter_batches_progress.push(value),
             ProtocolEvent::MavlinkAutopilotVersion(value) => versions.push(value),
             ProtocolEvent::MavlinkShellOutput(value) => shell_output.push(value),
+            ProtocolEvent::MavlinkMessageInterval(value) => message_intervals.push(value),
             ProtocolEvent::RemoteLogDownload(value) => downloads.push(value),
             ProtocolEvent::RemoteLogDelete(value) => deletions.push(value),
             ProtocolEvent::RemoteLogCatalog(mut entries) => {
@@ -215,6 +217,10 @@ pub(super) fn emit_protocol_output(
     scope!(downloads);
     scope!(deletions);
     scope!(shell_output);
+    scope!(message_intervals);
+    if !message_intervals.is_empty() {
+        emit(app, "session-mavlink-message-interval", message_intervals);
+    }
     if !shell_output.is_empty() {
         emit(app, "session-mavlink-shell-output", shell_output);
     }

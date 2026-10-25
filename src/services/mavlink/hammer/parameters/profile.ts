@@ -1,4 +1,4 @@
-import type { ParameterProfile, ProfileParameter, ProfileParameterType } from '../../../../models/mavlink/hammer/parameterProfile';
+import type { ParameterExportScope, ParameterProfile, ProfileParameter, ProfileParameterType } from '../../../../models/mavlink/hammer/parameterProfile';
 import type { ParameterScalar, ParameterValue } from '../../../../models/parameters';
 import type { MavlinkParameterValue } from '../../../../models/session';
 import { hammerParameterWireValue, parameterDraft, parameterType, parseParameterDraft } from '../../parameters/valueDraft';
@@ -59,7 +59,8 @@ export function parseParameterProfile(content: string): ParameterProfile {
   if (new TextEncoder().encode(content).length > 4 * 1024 * 1024) throw new Error('Parameter file exceeds 4 MiB.');
   let input: unknown;
   try { input = JSON.parse(content); } catch { throw new Error('Parameter file is not valid JSON.'); }
-  if (!object(input) || input.format !== 'uav-gcs-parameter-diff' || input.version !== 1 || input.protocol !== 'hammer') {
+  if (!object(input) || (input.format !== 'uav-gcs-parameter-diff' && input.format !== 'uav-gcs-parameters')
+    || input.version !== 1 || input.protocol !== 'hammer') {
     throw new Error('Unsupported parameter file format or version.');
   }
   if (typeof input.createdAt !== 'string' || !Number.isFinite(Date.parse(input.createdAt))
@@ -89,21 +90,28 @@ export function sameProfileValue(a: ParameterValue, b: ParameterValue, float32: 
   return a === b;
 }
 
-export function createParameterProfile(params: MavlinkParameterValue[], metadataHash: string | null): ParameterProfile {
+export function createParameterProfile(
+  params: MavlinkParameterValue[],
+  metadataHash: string | null,
+  scope: ParameterExportScope = 'differences',
+): ParameterProfile {
   const parameters: ProfileParameter[] = [];
   for (const param of params) {
     if (param.protocol !== 'hammer' || param.readError || param.value === null) {
       throw new Error(`${param.name}: current value is unavailable. Refresh before saving a file.`);
     }
-    if (param.metadata?.defaultValue === undefined || param.metadata.defaultValue === null) {
-      throw new Error(`${param.name}: the device did not provide a default value.`);
-    }
     const type = parameterType(param);
-    if (sameProfileValue(param.value, param.metadata.defaultValue, type === 'float32')) continue;
+    if (scope === 'differences') {
+      if (param.metadata?.defaultValue === undefined || param.metadata.defaultValue === null) {
+        throw new Error(`${param.name}: the device did not provide a default value.`);
+      }
+      if (sameProfileValue(param.value, param.metadata.defaultValue, type === 'float32')) continue;
+    }
     parameters.push(validateEntry({ name: param.name, type, elementCount: param.elementCount,
       valueSize: param.valueSize, value: hammerParameterWireValue(param.value) }));
   }
-  return parseParameterProfile(JSON.stringify({ format: 'uav-gcs-parameter-diff', version: 1, protocol: 'hammer',
+  const format = scope === 'all' ? 'uav-gcs-parameters' : 'uav-gcs-parameter-diff';
+  return parseParameterProfile(JSON.stringify({ format, version: 1, protocol: 'hammer',
     createdAt: new Date().toISOString(), metadataHash, parameters }));
 }
 

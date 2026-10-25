@@ -4,6 +4,8 @@ import { TUNING_FIELDS } from '../../../models/mavlink/hammer/tuning';
 import type { HammerFeature } from '../../../models/mavlink/vehicle';
 import type { MavlinkParameterValue } from '../../../models/session';
 
+export const HAMMER_MIN_STREAM_INTERVAL_US = 2000;
+
 interface Binding { feature: HammerFeature; type: number; count: number; id?: number }
 const bindings = new Map<string, Binding>([
   ...ACTUATOR_FIELDS.map(field => [field.name, { ...field, feature: 'actuator' as const }] as const),

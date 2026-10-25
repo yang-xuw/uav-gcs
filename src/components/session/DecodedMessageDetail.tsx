@@ -11,7 +11,7 @@ interface Props {
 }
 
 export default function DecodedMessageDetail({ group, displayedRateHz, live = true }: Props) {
-  const { onContextMenu, plotDialog } = useMessageContextMenu(group?.lastMessage ?? null);
+  const { onContextMenu, dialogs } = useMessageContextMenu(group?.lastMessage ?? null);
   if (!group) return <div className="flex h-full items-center justify-center text-xs text-slate-500">Select a message to inspect</div>;
   const recordedRate = group.lastMessage.meta?.rateHz;
   const snapshotRate = typeof recordedRate === 'number' && Number.isFinite(recordedRate)
@@ -27,6 +27,6 @@ export default function DecodedMessageDetail({ group, displayedRateHz, live = tr
       timestamp={formatMessageTimestamp(group.lastSeenMs)}
     />
     <DecodedMessageFields message={group.lastMessage} />
-    {plotDialog}
+    {dialogs}
   </div>;
 }

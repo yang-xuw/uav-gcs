@@ -6,6 +6,7 @@ import { interruptParameterActivity, removeSessionData, sessionStatusPatch } fro
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
 import { applyNamedConfigurationBatch } from '../../services/mavlink/hammer/parameters/configurationDraft';
+import { interruptMessageIntervals } from './messageIntervalSlice';
 
 type Actions = Pick<SessionState,
   'setParserDescriptors'
@@ -131,6 +132,11 @@ export const createRuntimeSlice: StateCreator<SessionState, [], [], Actions> = (
         && s.peersBySession[sessionId]?.some(previous => previous.peerId === peer.peerId && !previous.connected)).map(peer => peer.peerId));
       const disconnected = new Set([...(s.peersBySession[sessionId] ?? []), ...peers].filter(peer => !connected.has(peer.peerId)).map(peer => peer.peerId));
       const patch: Partial<SessionState> = {};
+      const intervals = s.messageIntervalsBySession[sessionId];
+      if (intervals && (disconnected.size || returning.size)) {
+        const remaining = Object.fromEntries(Object.entries(intervals).filter(([, value]) => !value.peerId || !returning.has(value.peerId)));
+        patch.messageIntervalsBySession = { ...s.messageIntervalsBySession, [sessionId]: interruptMessageIntervals(remaining, disconnected) };
+      }
       const batches = s.parameterBatchesBySession[sessionId] ?? {};
       const nextBatches = Object.fromEntries(Object.entries(batches).map(([key, batch]) => [key,
         batch.peerId && !connected.has(batch.peerId) ? interruptParameterBatch(batch) : batch,

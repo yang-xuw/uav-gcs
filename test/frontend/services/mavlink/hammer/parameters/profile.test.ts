@@ -3,6 +3,22 @@ import { createParameterProfile, parseParameterProfile, planProfileRestore } fro
 import { hammerParameter } from '../../../../fixtures/parameters';
 
 describe('parameter difference files', () => {
+  it('exports all values including defaults and read-only fields without requiring default metadata', () => {
+    const params = [
+      hammerParameter({ value: .1 }),
+      hammerParameter({ name: 'serial', paramType: 'HAMMER_PARAM_TYPE_5', valueSize: 8,
+        value: '18446744073709551615', metadata: { readOnly: true } }),
+    ];
+    const full = createParameterProfile(params, 'schema', 'all');
+    expect(full.format).toBe('uav-gcs-parameters');
+    expect(parseParameterProfile(JSON.stringify(full)).parameters.map(entry => entry.value)).toEqual([.1, '18446744073709551615']);
+    const restore = planProfileRestore(full, params);
+    expect(restore.writes).toHaveLength(1);
+    expect(restore.unchangedReadOnly).toBe(1);
+    expect(restore.issues).toEqual([]);
+    expect(() => createParameterProfile([{ ...params[0], value: null }], null, 'all')).toThrow('current value');
+  });
+
   it('compares FLOAT32 values at their actual precision without an epsilon', () => {
     const defaults = hammerParameter({ value: Math.fround(0.1), metadata: { defaultValue: 0.1 } });
     const tinyChange = hammerParameter({ parameterId: 43, name: 'tiny', value: Math.fround(0.10000001), metadata: { defaultValue: 0.1 } });

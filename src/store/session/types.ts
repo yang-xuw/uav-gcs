@@ -1,4 +1,5 @@
 import type { HammerDeviceCapabilities } from '../../models/mavlink/vehicle';
+import type { MessageIntervalStatus } from '../../models/mavlink/messageInterval';
 import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
 import type { ParameterActivity, ParameterBatchProgress, ParameterDefinitions, ParameterValue } from '../../models/parameters';
 import type { ActuatorDraft, ActuatorValues, VehicleConfigurationState } from '../../models/mavlink/hammer/actuators';
@@ -84,6 +85,9 @@ export interface SessionState {
   >;
   mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
   hammerDevicesBySession: Record<string, Record<string, HammerDeviceCapabilities>>;
+  messageIntervalsBySession: Record<string, Record<string, MessageIntervalStatus>>;
+  beginMessageIntervalRequest: (event: MessageIntervalStatus & { state: 'pending' }) => void;
+  applyMessageIntervals: (events: MessageIntervalStatus[]) => void;
   parameterActivityBySession: Record<string, Record<string, ParameterActivity>>;
   parameterDefinitionsBySession: Record<string, Record<string, ParameterDefinitions>>;
   parameterBatchesBySession: Record<string, Record<string, ParameterBatchProgress>>;

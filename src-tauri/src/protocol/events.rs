@@ -13,6 +13,7 @@ pub enum ProtocolEvent {
     MavlinkParameterBatch(ParameterBatchEvent),
     MavlinkParameterDefinitions(crate::session::types::MavlinkParameterDefinitionsEvent),
     MavlinkShellOutput(MavlinkShellOutputEvent),
+    MavlinkMessageInterval(crate::session::types::MavlinkMessageIntervalEvent),
     /// A snapshot is meaningful even when it contains zero entries.
     RemoteLogCatalog(Vec<RemoteLogEntry>),
     RemoteLogDownload(RemoteLogDownloadProgress),

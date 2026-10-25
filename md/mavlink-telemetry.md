@@ -1,6 +1,6 @@
 # Flying Hammer 控制遥测
 
-消息定义在 [`development.xml`](../applications/flying_hammer/app/development.xml)。
+消息定义在 [`development.xml`](param_mavlink/development.xml)。
 上位机应使用同一 XML 及其引用的 `common.xml` 生成 MAVLink 2 编解码代码。
 字段的线序由 MAVLink 生成器决定，不要直接按 XML 顺序拼接字节。
 自定义 ID 属于本产品私有范围，未向 MAVLink 全局注册。

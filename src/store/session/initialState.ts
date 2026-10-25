@@ -11,6 +11,7 @@ export const sessionScopedDefaults = {
   mavlinkAutopilotVersionsBySession: {},
   mavlinkParamsBySession: {},
   hammerDevicesBySession: {},
+  messageIntervalsBySession: {},
   parameterActivityBySession: {},
   parameterDefinitionsBySession: {},
   parameterBatchesBySession: {},

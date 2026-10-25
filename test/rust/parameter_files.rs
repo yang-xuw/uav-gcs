@@ -34,6 +34,20 @@ fn round_trips_and_replaces_a_profile_file() {
 }
 
 #[test]
+fn round_trips_full_profiles_without_changing_values() {
+    let directory = Directory::new();
+    let path = directory.0.join("all.json");
+    let full = PROFILE
+        .replace("uav-gcs-parameter-diff", "uav-gcs-parameters")
+        .replace(
+            "[]",
+            r#"[{"name":"serial","type":"uint64","value":"18446744073709551615"}]"#,
+        );
+    write_profile(&path, &full).unwrap();
+    assert_eq!(read_profile(&path).unwrap(), full);
+}
+
+#[test]
 fn rejects_invalid_or_oversized_content_without_replacing_existing_file() {
     let directory = Directory::new();
     let path = directory.0.join("profile.json");

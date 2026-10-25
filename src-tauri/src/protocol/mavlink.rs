@@ -19,7 +19,9 @@ use codec::{
     extract_decoded_fields, extract_packet, serialize_message, Packet,
 };
 mod idle;
+mod message_interval;
 mod px4;
+mod telemetry;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -114,6 +116,7 @@ pub struct MavlinkAdapter {
     download_root: Option<PathBuf>,
     shell: Option<px4::shell::ShellSession>,
     parameters: parameters::ParameterState,
+    message_intervals: message_interval::MessageIntervals,
 }
 
 impl MavlinkAdapter {
@@ -131,6 +134,7 @@ impl MavlinkAdapter {
             download_root: None,
             shell: None,
             parameters: Default::default(),
+            message_intervals: Default::default(),
         }
     }
 
@@ -154,6 +158,7 @@ impl ProtocolAdapter for MavlinkAdapter {
             + self.catalog.entries.capacity() * 128
             + self.download.missing.capacity() * 32
             + self.parameters.hammer.retained_bytes()
+            + self.message_intervals.retained_bytes()
             + self
                 .parameters
                 .batch
@@ -164,6 +169,9 @@ impl ProtocolAdapter for MavlinkAdapter {
     fn on_rx(&mut self, bytes: &[u8], _timestamp_ms: u64) -> ProtocolOutput {
         let mut output = ProtocolOutput::new();
         output.protocol_events.append(&mut self.parameters.events);
+        output
+            .protocol_events
+            .append(&mut self.message_intervals.events);
 
         self.rx_buf.extend_from_slice(bytes);
 
@@ -187,7 +195,6 @@ impl ProtocolAdapter for MavlinkAdapter {
                 let ts = now_millis();
                 let header = frame.header();
                 let msg_name = frame.msg.message_name().to_string();
-                let msg_key = format!("{}/{}/{}", msg_name, header.system_id, header.component_id);
                 let mut suppress_decoded = false;
 
                 // -- Remote-log message handling -------------------------
@@ -199,6 +206,9 @@ impl ProtocolAdapter for MavlinkAdapter {
                     }
                     MavMessage::AUTOPILOT_VERSION(data) => {
                         self.handle_autopilot_version(data, &header, ts, &mut output);
+                    }
+                    MavMessage::COMMAND_ACK(data) => {
+                        self.handle_message_interval_ack(data, &header, &mut output);
                     }
                     MavMessage::LOG_ENTRY(data) => {
                         self.handle_log_entry(data);
@@ -226,57 +236,14 @@ impl ProtocolAdapter for MavlinkAdapter {
                     continue;
                 }
 
-                // --- Decoded message ---
-                let fields = extract_decoded_fields(&frame.msg);
-
-                output.decoded_messages.push(DecodedMessage {
-                    session_id: String::new(),
-                    peer_id: None,
-                    peer_addr: None,
-                    message_key: msg_key,
-                    message_name: msg_name.clone(),
-                    timestamp_ms: ts,
-                    fields,
-                    meta: Some(serde_json::json!({
-                        "messageId": frame.msg.message_id(),
-                        "systemId": header.system_id,
-                        "componentId": header.component_id,
-                        "packetSequence": header.sequence,
-                    })),
-                });
-
-                // --- Numeric channels ---
-                let channel_prefix = format!("mavlink.{}", msg_name.to_uppercase());
-                if let Some(last_msg) = output.decoded_messages.last() {
-                    for field in &last_msg.fields {
-                        if let DecodedField::Number { key, value, unit } = field {
-                            let channel_key = format!("{}.{}", channel_prefix, key);
-
-                            output.channel_samples.push(ChannelSample {
-                                session_id: String::new(),
-                                peer_id: None,
-                                peer_addr: None,
-                                timestamp_ms: ts as f64,
-                                channel_key: channel_key.clone(),
-                                value: *value,
-                            });
-
-                            if self.known_channels.insert(channel_key.clone()) {
-                                output.new_channels.push(ChannelDescriptor {
-                                    session_id: String::new(),
-                                    peer_id: None,
-                                    peer_addr: None,
-                                    channel_key,
-                                    display_name: format!("{}.{}", msg_name, key),
-                                    unit: unit.clone(),
-                                    source_message_name: Some(msg_name.clone()),
-                                    source_field_key: Some(key.clone()),
-                                    tags: None,
-                                });
-                            }
-                        }
-                    }
-                }
+                self.publish_telemetry(
+                    &header,
+                    frame.msg.message_id(),
+                    &msg_name,
+                    ts,
+                    extract_decoded_fields(&frame.msg),
+                    &mut output,
+                );
             }
 
             self.rx_buf.drain(..consumed);
@@ -331,6 +298,7 @@ impl ProtocolAdapter for MavlinkAdapter {
             "mavlink.logs.cancel" => self.handle_cancel(),
             "mavlink.logs.delete" => self.handle_delete_logs(request.payload.as_ref()),
             "mavlink.params.refresh" => self.start_parameter_refresh(request.payload.as_ref()),
+            "mavlink.telemetry.interval" => self.set_message_interval(request.payload.as_ref()),
             "mavlink.params.cancel" => self.cancel_parameter_refresh(),
             "mavlink.params.set" => self.handle_param_set(request.payload.as_ref()),
             "mavlink.params.batch" => self.start_parameter_batch(request.payload.as_ref()),
@@ -346,12 +314,14 @@ impl ProtocolAdapter for MavlinkAdapter {
         let mut output = self.process_idle();
         self.shell_idle(timestamp_ms, &mut output);
         self.parameter_idle(timestamp_ms, &mut output);
+        self.message_interval_idle(timestamp_ms, &mut output);
         output
     }
 
     fn on_disconnect(&mut self) {
         self.shell = None;
         self.parameters = Default::default();
+        self.message_intervals = Default::default();
     }
 
     fn set_download_root(&mut self, root: PathBuf) {

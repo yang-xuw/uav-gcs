@@ -9,6 +9,7 @@ interface Props {
   onClose: () => void;
   children: ReactNode;
   widthClassName?: string;
+  size?: 'default' | 'large';
 }
 
 export default function Modal({
@@ -18,6 +19,7 @@ export default function Modal({
   onClose,
   children,
   widthClassName = 'w-[640px]',
+  size = 'default',
 }: Props) {
   useEffect(() => {
     if (!open) return undefined;
@@ -41,10 +43,12 @@ export default function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="app-modal-title"
-        className={`max-h-[82vh] max-w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl shadow-black/40 ${widthClassName}`}
+        className={`max-w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl shadow-black/40 ${size === 'large'
+          ? 'flex h-[88vh] w-[1100px] flex-col'
+          : `max-h-[82vh] ${widthClassName}`}`}
       >
-        <header className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-4">
-          <div>
+        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-800 px-5 py-4">
+          <div className="min-w-0 break-words">
             <h2 id="app-modal-title" className="text-base font-semibold text-slate-100">{title}</h2>
             {description && <p className="mt-1 text-xs text-slate-500">{description}</p>}
           </div>
@@ -57,7 +61,7 @@ export default function Modal({
             <X size={16} />
           </button>
         </header>
-        <div className="plot-scrollbar max-h-[calc(82vh-73px)] overflow-y-auto">{children}</div>
+        <div className={size === 'large' ? 'flex min-h-0 flex-1 flex-col' : 'plot-scrollbar max-h-[calc(82vh-73px)] overflow-y-auto'}>{children}</div>
       </div>
     </div>
   );

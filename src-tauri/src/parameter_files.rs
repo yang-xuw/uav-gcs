@@ -11,8 +11,10 @@ fn validate_content(content: &str) -> Result<(), String> {
     }
     let value: serde_json::Value = serde_json::from_str(content)
         .map_err(|error| format!("Parameter file is not valid JSON: {error}"))?;
-    if value["format"] != "uav-gcs-parameter-diff"
-        || value["version"] != 1
+    if !matches!(
+        value["format"].as_str(),
+        Some("uav-gcs-parameter-diff" | "uav-gcs-parameters")
+    ) || value["version"] != 1
         || value["protocol"] != "hammer"
         || !value["parameters"].is_array()
     {
