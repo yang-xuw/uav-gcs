@@ -12,13 +12,14 @@ import { createWorkspaceSlice } from './session/workspaceSlice';
 import { createConfigurationSlice } from './session/configurationSlice';
 import { createRadioSlice } from './session/radioSlice';
 import { createTuningSlice } from './session/tuningSlice';
+import { reconcileVehicleCapabilities } from './session/vehicleCapabilities';
 
 export const useSessionStore = create<SessionState>((set, get, api) => {
   const boundedSet: typeof set = (update, replace) => {
     set(state => {
       const patch = typeof update === 'function' ? update(state) : update;
       const next = (replace ? patch : { ...state, ...patch }) as SessionState;
-      return enforceCacheBudget(state, next);
+      return enforceCacheBudget(state, reconcileVehicleCapabilities(state, next));
     }, true);
   };
   api.setState = boundedSet;

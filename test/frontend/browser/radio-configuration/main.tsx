@@ -10,6 +10,7 @@ import { getSessionPanelDescriptor } from '../../../../src/components/session/wo
 import type { ProtocolCommandRequest } from '../../../../src/models/session';
 import type { ParameterBatchProgress, ParameterValue } from '../../../../src/models/parameters';
 import type { SessionEvent } from '../../../../src/models/sessionEvents';
+import { useAutomaticParameters } from '../../../../src/services/mavlink/useAutomaticParameters';
 import { useSessionEvents } from '../../../../src/services/useSessionEvents';
 import { applyTheme } from '../../../../src/services/theme';
 import { useSessionStore } from '../../../../src/store/useSessionStore';
@@ -49,6 +50,7 @@ store.applyDecodedMessages([radioHeartbeat(), radioChannels()]);
 const telemetryTimer = setInterval(() => store.applyDecodedMessages([radioHeartbeat(), ...(transmitChannels ? [radioChannels()] : [])]), 200);
 export function Preview() {
   useSessionEvents();
+  useAutomaticParameters();
   const panel = useSessionStore(state => state.activePanelBySession[sid]!);
   const dynamicPanels = useSessionStore(state => state.dynamicPanelsBySession[sid]);
   return <div className="fixed inset-0 flex flex-col bg-slate-950 text-slate-100">

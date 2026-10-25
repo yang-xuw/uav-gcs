@@ -6,7 +6,7 @@ import { sessionScopedDefaults } from './initialState';
 import { pausePlotUiCharts } from './plotState';
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
-import { applyNamedConfigurationBatch } from '../../services/parameters/configurationDraft';
+import { applyNamedConfigurationBatch } from '../../services/mavlink/hammer/parameters/configurationDraft';
 
 export function interruptParameterActivity(activity: ParameterActivity): ParameterActivity {
   if (activity.state === 'writing') return { ...activity, state: 'unconfirmed', message: 'Connection closed before save confirmation. Read the value after reconnecting.' };
@@ -42,6 +42,7 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     channelDescriptorsBySession: { ...state.channelDescriptorsBySession, [id]: [] },
     mavlinkProtocolStatsBySession: { ...state.mavlinkProtocolStatsBySession, [id]: EMPTY_MAVLINK_PROTOCOL_STATS },
     mavlinkParamsBySession: { ...state.mavlinkParamsBySession, [id]: {} },
+    hammerDevicesBySession: withoutKey(state.hammerDevicesBySession, id),
     parameterActivityBySession: { ...state.parameterActivityBySession, [id]: {} },
     parameterDefinitionsBySession: { ...state.parameterDefinitionsBySession, [id]: {} },
     mavlinkShellOutputBySession: { ...state.mavlinkShellOutputBySession, [id]: [] },

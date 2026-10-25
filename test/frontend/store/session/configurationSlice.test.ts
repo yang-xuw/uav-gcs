@@ -1,5 +1,5 @@
 import { beforeEach, expect, it } from 'vitest';
-import { MOTOR_FIELDS, SERVO_FIELDS } from '@src/models/actuators';
+import { MOTOR_FIELDS, SERVO_FIELDS } from '@src/models/mavlink/hammer/actuators';
 import { useSessionStore } from '@src/store/useSessionStore';
 import type { ParameterBatchProgress } from '@src/models/parameters';
 import { actuatorDefinitions, actuatorValues } from '../../fixtures/actuators';

@@ -82,49 +82,7 @@ impl MavlinkAdapter {
                 now_millis(),
             ),
         );
-        if msg.autopilot == MavAutopilot::MAV_AUTOPILOT_PX4
-            && self.discovered_px4_targets.insert(target)
-        {
-            return Some(build_autopilot_version_request(target.0, target.1));
-        }
-
-        None
-    }
-    pub(super) fn handle_autopilot_version(
-        &self,
-        msg: &mavlink::dialects::ardupilotmega::AUTOPILOT_VERSION_DATA,
-        header: &MavHeader,
-        timestamp_ms: u64,
-        output: &mut ProtocolOutput,
-    ) {
-        let is_known_px4_system = self
-            .discovered_px4_targets
-            .iter()
-            .any(|(system_id, _)| *system_id == header.system_id);
-        if !is_known_px4_system {
-            return;
-        }
-
-        let (major, minor, patch, version_type) = decode_flight_sw_version(msg.flight_sw_version);
-        output
-            .protocol_events
-            .push(ProtocolEvent::MavlinkAutopilotVersion(
-                MavlinkAutopilotVersionEvent {
-                    session_id: String::new(),
-                    peer_id: None,
-                    peer_addr: None,
-                    system_id: header.system_id,
-                    component_id: header.component_id,
-                    flight_sw_version: msg.flight_sw_version,
-                    major,
-                    minor,
-                    patch,
-                    version_type,
-                    vendor_id: msg.vendor_id,
-                    product_id: msg.product_id,
-                    timestamp_ms,
-                },
-            ));
+        self.note_px4_heartbeat(msg.autopilot, target)
     }
     pub(super) fn handle_param_value(
         &mut self,
@@ -290,13 +248,4 @@ pub(super) fn encode_integer_param(value: f64, min: f64, max: f64) -> Result<f64
         ));
     }
     Ok(value.round())
-}
-
-pub(super) fn decode_flight_sw_version(encoded: u32) -> (u8, u8, u8, u8) {
-    (
-        ((encoded >> 24) & 0xff) as u8,
-        ((encoded >> 16) & 0xff) as u8,
-        ((encoded >> 8) & 0xff) as u8,
-        (encoded & 0xff) as u8,
-    )
 }

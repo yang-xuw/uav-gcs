@@ -5,10 +5,10 @@ import {
   loadMavlinkFlightPanel,
   loadMavlinkLogBrowserPanel,
   loadMavlinkParameterPanel,
-  loadMavlinkActuatorPanel,
-  loadMavlinkRadioPanel,
-  loadMavlinkTuningPanel,
-  loadMavlinkShellPanel,
+  loadHammerActuatorPanel,
+  loadHammerRadioPanel,
+  loadHammerTuningPanel,
+  loadPx4ShellPanel,
   loadPlotPanel,
   loadProtocolPanelHost,
   loadSessionLogPanel,
@@ -23,10 +23,10 @@ const DecodedMessagesPanel = lazy(loadDecodedMessagesPanel);
 const PlotPanel = lazy(loadPlotPanel);
 const ProtocolPanelHost = lazy(loadProtocolPanelHost);
 const MavlinkParameterPanel = lazy(loadMavlinkParameterPanel);
-const MavlinkTuningPanel = lazy(loadMavlinkTuningPanel);
-const MavlinkRadioPanel = lazy(loadMavlinkRadioPanel);
-const MavlinkActuatorPanel = lazy(loadMavlinkActuatorPanel);
-const MavlinkShellPanel = lazy(loadMavlinkShellPanel);
+const HammerTuningPanel = lazy(loadHammerTuningPanel);
+const HammerRadioPanel = lazy(loadHammerRadioPanel);
+const HammerActuatorPanel = lazy(loadHammerActuatorPanel);
+const Px4ShellPanel = lazy(loadPx4ShellPanel);
 const MavlinkLogBrowserPanel = lazy(loadMavlinkLogBrowserPanel);
 const MavlinkFlightPanel = lazy(loadMavlinkFlightPanel);
 
@@ -61,20 +61,20 @@ export function MavlinkParameterSessionPanel({ sessionId }: SessionPanelRenderPr
   return <MavlinkParameterPanel sessionId={sessionId} />;
 }
 
-export function MavlinkTuningSessionPanel({ sessionId }: SessionPanelRenderProps) {
-  return <MavlinkTuningPanel sessionId={sessionId} />;
+export function HammerTuningSessionPanel({ sessionId }: SessionPanelRenderProps) {
+  return <HammerTuningPanel sessionId={sessionId} />;
 }
 
-export function MavlinkRadioSessionPanel({ sessionId }: SessionPanelRenderProps) {
-  return <MavlinkRadioPanel sessionId={sessionId} />;
+export function HammerRadioSessionPanel({ sessionId }: SessionPanelRenderProps) {
+  return <HammerRadioPanel sessionId={sessionId} />;
 }
 
-export function MavlinkActuatorSessionPanel({ sessionId }: SessionPanelRenderProps) {
-  return <MavlinkActuatorPanel sessionId={sessionId} />;
+export function HammerActuatorSessionPanel({ sessionId }: SessionPanelRenderProps) {
+  return <HammerActuatorPanel sessionId={sessionId} />;
 }
 
-export function MavlinkShellSessionPanel({ sessionId }: SessionPanelRenderProps) {
-  return <MavlinkShellPanel sessionId={sessionId} />;
+export function Px4ShellSessionPanel({ sessionId }: SessionPanelRenderProps) {
+  return <Px4ShellPanel sessionId={sessionId} />;
 }
 
 export function MavlinkLogBrowserSessionPanel({ sessionId }: SessionPanelRenderProps) {

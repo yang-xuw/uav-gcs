@@ -1,5 +1,5 @@
 import { useSessionStore } from '../../store/useSessionStore';
-import MavlinkDecodedPanel from './mavlink/MavlinkDecodedPanel';
+import MavlinkDecodedPanel from './mavlink/common/MavlinkDecodedPanel';
 import GenericDecodedMessagesPanel from './messages/GenericDecodedMessagesPanel';
 
 interface Props {

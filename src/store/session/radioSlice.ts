@@ -1,8 +1,8 @@
 import type { StateCreator } from 'zustand';
-import { type RadioDraft, type RadioSnapshot } from '../../models/radio';
-import { editConfigurationDraft, namedConfigurationEqual, namedConfigurationFields, settleConfigurationDraft, syncConfigurationDraft } from '../../services/parameters/configurationDraft';
-import { supportsThreePositions } from '../../services/radio/configuration';
-import { configurationValue } from '../../services/parameters/numericConfiguration';
+import { type RadioDraft, type RadioSnapshot } from '../../models/mavlink/hammer/radio';
+import { editConfigurationDraft, namedConfigurationEqual, namedConfigurationFields, settleConfigurationDraft, syncConfigurationDraft } from '../../services/mavlink/hammer/parameters/configurationDraft';
+import { supportsThreePositions } from '../../services/mavlink/hammer/radio/configuration';
+import { configurationValue } from '../../services/mavlink/hammer/parameters/numericConfiguration';
 import type { SessionState } from './types';
 
 function initial(snapshot: RadioSnapshot, generation: number): RadioDraft {

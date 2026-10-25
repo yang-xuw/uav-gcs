@@ -12,8 +12,6 @@ export type {
   Px4ParameterRawValue,
 } from './px4ParameterMetadataTypes';
 
-export const PX4_PARAMETER_FALLBACK_GROUP = 'Uncategorized';
-
 const EMPTY_METADATA_PACK: Px4ParameterMetadataPack = {
   id: 'none',
   label: 'No PX4 metadata',

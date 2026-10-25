@@ -74,6 +74,16 @@ ULG、HLOG、HLG 共用 `protocol/message_history.rs` 的记录索引，按消�
 
 发送参数时同时保留 peer 和 MAVLink 地址。多个 peer 存在时，协议命令必须选定目标；Raw 字节广播仍由 transport 的独立发送路径处理。
 
+### 飞控功能边界
+
+`components/session/mavlink/common/` 放标准消息界面、参数浏览控件和响应图；`px4/` 放 NSH 与 PX4 参数元数据适配；`hammer/` 放执行器、遥控和调参配置。服务与自研参数模型也有对应目录。根层的 `MavlinkParameterPanel`、`useVehicleTargets` 和 `vehicleTools` 组合这些模块。ESLint 限制跨飞控依赖，通用组件通过属性接收专属行为。
+
+`vehicleProfiles` 以 peer/system/component 为单位区分 PX4、Hammer 和普通 MAVLink。PX4 由心跳确认；自研扩展由已接收的参数或元数据确认，发出探测请求不构成证据。`hammerDevicesBySession` 缓存已识别功能，刷新时不会随当前参数暂时清空而消失，完成下载后重新核对，重新连接则清除。功能入口检查参数名称、类型和形状；具体控件继续做值、范围、只读及硬件能力校验。连接就绪并收到设备心跳后，应用层的 `useAutomaticParameters` 自动读取参数，不依赖配置页面挂载。`parameters/requests` 共用后台与手动请求逻辑，按 peer 串行化参数操作，跨页面复用已完成或进行中的下载。失败和取消需要手动 Refresh；重新连接后再次自动读取。
+
+标准遥测读取和绘图可供两类飞控复用：`common/controlTelemetry` 保持 FRD/NED 语义，Hammer 调参适配负责 FLU 显示转换。暂时未收到消息只影响数据状态，不改变已经确认的设备功能。PX4 参数定义只由 `Px4ParameterBrowser` 提供；其他标准参数设备使用自身元数据或 Uncategorized 分组。
+
+Rust 共用 MAVLink 编解码、标准参数和日志服务。`protocol/mavlink/px4.rs` 与 `px4/shell.rs` 管理 PX4 身份、版本和 NSH；`hammer/` 管理扩展参数。传输、会话和命令标识保持共用，目录拆分不改变线协议。
+
 日志目录使用明确的快照载荷：
 
 ```json
@@ -138,13 +148,13 @@ Vite 使用依赖图自动分包。原先的手工 `leaflet` 分包把共用 Rea
 
 ## 串口终端与 PX4 Shell
 
-`TerminalPanel` 和 `MavlinkShellPanel` 共用 `terminal/TerminalView`。该组件管理 xterm、尺寸适配、输出游标和串行输入队列。输出 ID 按完整字符串比较，不能对 `generation:sequence` 使用 `parseInt`。会话、连接代次或来源变化会创建新终端；断连和卸载使旧输入队列及迟到错误失效。串口打开时显式启用 DTR，支持等待主机就绪的 USB CDC 控制台；此行为与 [Zephyr 的 CDC 控制台用法](https://docs.zephyrproject.org/latest/services/connectivity/usb/device/usb_device.html#console-over-cdc-acm-uart)对应。
+`TerminalPanel` 和 `Px4ShellPanel` 共用 `terminal/TerminalView`。该组件管理 xterm、尺寸适配、输出游标和串行输入队列。输出 ID 按完整字符串比较，不能对 `generation:sequence` 使用 `parseInt`。会话、连接代次或来源变化会创建新终端；断连和卸载使旧输入队列及迟到错误失效。串口打开时显式启用 DTR，支持等待主机就绪的 USB CDC 控制台；此行为与 [Zephyr 的 CDC 控制台用法](https://docs.zephyrproject.org/latest/services/connectivity/usb/device/usb_device.html#console-over-cdc-acm-uart)对应。
 
-PX4 Shell 从实时 MAVLink 会话的 Overview 打开，作为动态页签注册。`services/MavlinkShell.ts` 串行化打开、输入和关闭操作，携带连接代次、peer、飞控地址和独立 Shell ID。后端管理器拒绝旧代次命令，解析器用 Shell ID 拒绝旧输入和过期关闭。多客户端或同一来源存在多架 PX4 时，需要明确选择目标。
+PX4 Shell 从实时 MAVLink 会话的 Overview 打开，作为动态页签注册。`services/mavlink/px4/shell.ts` 串行化打开、输入和关闭操作，携带连接代次、peer、飞控地址和独立 Shell ID。后端管理器拒绝旧代次命令，解析器用 Shell ID 拒绝旧输入和过期关闭。多客户端或同一来源存在多架 PX4 时，需要明确选择目标。
 
 PX4 识别依赖 HEARTBEAT 的 `autopilot` 字段。rust-mavlink 将枚举序列化为 `{"type": "MAV_AUTOPILOT_PX4"}` 这样的单字段对象，`mavlink/codec.rs` 将其转换为解码模型中的字符串，保留同类的机型、状态和命令结果字段。Shell 在身份缺失或 INVALID 时等待心跳，只有明确识别到其他飞控类型才显示不支持提示。Rust 契约测试用实际二进制心跳经过解析器生成前端样本，前端使用该样本验证终端开启。
 
-Rust `mavlink/shell.rs` 按 [PX4 MAVLink Shell](https://docs.px4.io/main/en/debug/mavlink_shell) 的 SERIAL_CONTROL 协议收发：70 字节分包，打开时请求提示符，保持 GCS 心跳，关闭时释放 Shell；启用 MAVLink 2 扩展字段以传递目标地址。接收时校验设备、回复标志、源地址、目标地址和长度，输出进入独立业务事件，不展开为绘图通道。前端为 NSH 将 Enter 转成 LF，并处理仅带 LF 的输出。
+Rust `mavlink/px4/shell.rs` 按 [PX4 MAVLink Shell](https://docs.px4.io/main/en/debug/mavlink_shell) 的 SERIAL_CONTROL 协议收发：70 字节分包，打开时请求提示符，保持 GCS 心跳，关闭时释放 Shell；启用 MAVLink 2 扩展字段以传递目标地址。接收时校验设备、回复标志、源地址、目标地址和长度，输出进入独立业务事件，不展开为绘图通道。前端为 NSH 将 Enter 转成 LF，并处理仅带 LF 的输出。
 
 Shell 历史最多保留 4096 个输出块，计入统一缓存预算，内存紧张时可回收。它只服务当前交互，不进入 UGS 快照；连接重新开始和删除会话时一起清理。
 

@@ -19,7 +19,7 @@ use codec::{
     extract_decoded_fields, extract_packet, serialize_message, Packet,
 };
 mod idle;
-mod shell;
+mod px4;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -112,7 +112,7 @@ pub struct MavlinkAdapter {
     download: download::LogDownloadState,
     deletion: delete::LogDeletionState,
     download_root: Option<PathBuf>,
-    shell: Option<shell::ShellSession>,
+    shell: Option<px4::shell::ShellSession>,
     parameters: parameters::ParameterState,
 }
 

@@ -17,7 +17,7 @@ import { EMPTY_MAVLINK_PROTOCOL_STATS, RATE_WINDOW_MS } from './defaults';
 import { clearMavlinkProtocolStats, updateMavlinkProtocolStatsBatch } from './mavlinkStats';
 import { matchesPeerFilter } from './peerFilters';
 import type { SessionState } from './types';
-import { appendTuningTelemetry, clearTuningTelemetry } from '../../services/tuning/telemetry';
+import { appendTuningTelemetry, clearTuningTelemetry } from '../../services/mavlink/hammer/tuning/telemetry';
 
 type Actions = Pick<SessionState,
   'applyRawFrames'

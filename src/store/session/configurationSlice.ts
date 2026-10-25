@@ -1,9 +1,9 @@
 import type { StateCreator } from 'zustand';
-import { ACTUATOR_FIELD_BY_ID, sameActuatorValue, type ActuatorDraft, type VehicleConfigurationState } from '../../models/actuators';
+import { ACTUATOR_FIELD_BY_ID, sameActuatorValue, type ActuatorDraft, type VehicleConfigurationState } from '../../models/mavlink/hammer/actuators';
 import { parameterBatchActive, parameterSourceKey, type ParameterBatchProgress } from '../../models/parameters';
 import type { SessionState } from './types';
-import { editConfigurationDraft, settleConfigurationDraft, syncConfigurationDraft } from '../../services/parameters/configurationDraft';
-import { applyNamedConfigurationBatch } from '../../services/parameters/configurationDraft';
+import { editConfigurationDraft, settleConfigurationDraft, syncConfigurationDraft } from '../../services/mavlink/hammer/parameters/configurationDraft';
+import { applyNamedConfigurationBatch } from '../../services/mavlink/hammer/parameters/configurationDraft';
 
 type Actions = Pick<SessionState, 'applyParameterBatches' | 'applyParameterDefinitions' | 'syncActuatorDraft' | 'editActuatorDraft'
   | 'updateActuatorView' | 'resetActuatorDraft' | 'resolveActuatorConflict'>;

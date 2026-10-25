@@ -13,6 +13,7 @@ import { initializeConnectionProfiles } from './services/connectionProfiles';
 import { useAppLogCapture } from './services/useAppLogCapture';
 import { useMemoryBudget } from './services/useMemoryBudget';
 import { useSessionEvents } from './services/useSessionEvents';
+import { useAutomaticParameters } from './services/mavlink/useAutomaticParameters';
 import { useSessionRecovery } from './services/useSessionRecovery';
 import { useWorkspaceNavigation } from './services/useWorkspaceNavigation';
 import { appendAppLog, useAppLogStore } from './store/useAppLogStore';
@@ -47,6 +48,7 @@ function GroundStationApp() {
 
   useMemoryBudget();
   useSessionEvents();
+  useAutomaticParameters();
   useAppLogCapture();
   useSessionRecovery();
 

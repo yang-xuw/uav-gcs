@@ -1,10 +1,11 @@
+import type { HammerDeviceCapabilities } from '../../models/mavlink/vehicle';
 import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
 import type { ParameterActivity, ParameterBatchProgress, ParameterDefinitions, ParameterValue } from '../../models/parameters';
-import type { ActuatorDraft, ActuatorValues, VehicleConfigurationState } from '../../models/actuators';
-import type { RadioConfigurationState, RadioDraft, RadioSnapshot } from '../../models/radio';
-import type { TuningConfigurationState, TuningDraft, TuningSnapshot } from '../../models/tuning';
-import type { TuningResponses, TuningTelemetry } from '../../models/tuningTelemetry';
-import type { ParameterValues } from '../../models/parameterConfiguration';
+import type { ActuatorDraft, ActuatorValues, VehicleConfigurationState } from '../../models/mavlink/hammer/actuators';
+import type { RadioConfigurationState, RadioDraft, RadioSnapshot } from '../../models/mavlink/hammer/radio';
+import type { TuningConfigurationState, TuningDraft, TuningSnapshot } from '../../models/mavlink/hammer/tuning';
+import type { TuningResponses, TuningTelemetry } from '../../models/mavlink/hammer/tuningTelemetry';
+import type { ParameterValues } from '../../models/mavlink/hammer/parameterConfiguration';
 import type { PlotPanelUiState, PlotPanelUiUpdater } from '../../models/plot';
 import type { SessionDeliveryStats } from '../../models/resources';
 import type {
@@ -82,6 +83,7 @@ export interface SessionState {
     Record<string, MavlinkAutopilotVersion>
   >;
   mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
+  hammerDevicesBySession: Record<string, Record<string, HammerDeviceCapabilities>>;
   parameterActivityBySession: Record<string, Record<string, ParameterActivity>>;
   parameterDefinitionsBySession: Record<string, Record<string, ParameterDefinitions>>;
   parameterBatchesBySession: Record<string, Record<string, ParameterBatchProgress>>;

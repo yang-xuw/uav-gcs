@@ -5,7 +5,7 @@ import { withoutKey } from './buffers';
 import { interruptParameterActivity, removeSessionData, sessionStatusPatch } from './lifecycleState';
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
-import { applyNamedConfigurationBatch } from '../../services/parameters/configurationDraft';
+import { applyNamedConfigurationBatch } from '../../services/mavlink/hammer/parameters/configurationDraft';
 
 type Actions = Pick<SessionState,
   'setParserDescriptors'
@@ -127,6 +127,8 @@ export const createRuntimeSlice: StateCreator<SessionState, [], [], Actions> = (
       const keepSelection =
         !selectedPeerId || peers.some((peer) => peer.peerId === selectedPeerId);
       const connected = new Set(peers.filter(peer => peer.connected).map(peer => peer.peerId));
+      const returning = new Set(peers.filter(peer => peer.connected
+        && s.peersBySession[sessionId]?.some(previous => previous.peerId === peer.peerId && !previous.connected)).map(peer => peer.peerId));
       const disconnected = new Set([...(s.peersBySession[sessionId] ?? []), ...peers].filter(peer => !connected.has(peer.peerId)).map(peer => peer.peerId));
       const patch: Partial<SessionState> = {};
       const batches = s.parameterBatchesBySession[sessionId] ?? {};
@@ -139,7 +141,7 @@ export const createRuntimeSlice: StateCreator<SessionState, [], [], Actions> = (
         patch.tuningConfigurationBySession = Object.values(nextBatches).reduce(applyNamedConfigurationBatch, s.tuningConfigurationBySession);
       }
       const activity = s.parameterActivityBySession[sessionId] ?? {};
-      const interrupted = Object.fromEntries(Object.entries(activity).map(([key, value]) => {
+      const interrupted = Object.fromEntries(Object.entries(activity).filter(([, value]) => !value.peerId || !returning.has(value.peerId)).map(([key, value]) => {
         if (!value.peerId || connected.has(value.peerId)) return [key, value];
         disconnected.add(value.peerId);
         return [key, interruptParameterActivity(value)];

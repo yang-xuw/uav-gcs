@@ -79,9 +79,7 @@ impl MavlinkAdapter {
             return Err("Unknown parameter protocol".into());
         }
         self.parameters.standard = None;
-        let px4 = self.discovered_px4_targets.contains(&target)
-            || self.target_autopilot == Some(MavAutopilot::MAV_AUTOPILOT_PX4)
-                && self.target_system == Some(system);
+        let px4 = self.is_px4_target(target);
         if mode == "standard" || mode == "auto" && px4 {
             return Ok(self.begin_standard_parameters(target));
         }
@@ -111,10 +109,7 @@ impl MavlinkAdapter {
             self.parameters.events.push(event);
         }
         let mut frames = vec![];
-        if self.discovered_px4_targets.contains(&target)
-            || self.target_autopilot == Some(MavAutopilot::MAV_AUTOPILOT_PX4)
-                && self.target_system == Some(target.0)
-        {
+        if self.is_px4_target(target) {
             frames.push(build_autopilot_version_request(target.0, target.1));
         }
         frames.push(serialize_message(&MavMessage::PARAM_REQUEST_LIST(

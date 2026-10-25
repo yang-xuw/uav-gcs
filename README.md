@@ -39,7 +39,9 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 
 在 **Overview → Parameters** 读取和修改飞控参数。PX4 标准参数与 [Flying Hammer 扩展参数协议](md/param_mavlink/mavlink-parameters.md)共用同一参数界面，支持搜索、分组、下载进度和类型校验。多设备连接可选择具体的 system/component。
 
-- 进入页面、切换设备或重新连接后，连接就绪并识别到目标时自动读取一次参数；已有下载则沿用进度。**Refresh** 可手动重新读取。默认自动选择协议：已识别的 PX4 直接使用标准参数协议，其他设备先探测扩展协议，无应答时回退到标准协议。右上角折叠菜单可手动指定协议、选择 PX4 元数据版本或停止下载。
+飞控功能按每个 peer/system/component 识别。连接就绪并收到设备心跳后，应用在后台自动读取一次参数，无需先打开 Parameters。确认 Hammer 扩展及参数形状后，Overview 显示设备支持的 Actuator、Radio、Tuning 入口。PX4 心跳启用 Shell，并仅为 PX4 加载其参数元数据；普通 MAVLink 设备不会套用 PX4 定义。刷新参数期间保留已识别能力，重新连接后自动重新读取；旧的自研配置标签页也不会向 PX4 发出配置请求。
+
+- 页面切换复用当前连接中已读的参数和下载进度；**Refresh** 可手动重新读取。同一 peer 的参数读写串行进行，不中断保存；不同 peer 可独立读取。失败或取消后不自动循环重试，断线重连后重新读取。默认自动选择协议：已识别的 PX4 直接使用标准参数协议，其他设备先探测扩展协议，无应答时回退到标准协议。右上角折叠菜单可手动指定协议、选择 PX4 元数据版本或停止下载。
 - Flying Hammer 优先批量下载：INFO 查询定义哈希，首次下载 gzip 元数据并校验 JSON 长度和 SHA-256，随后读取一致的当前值快照。定义按版本和哈希保存在应用缓存目录，重连或重启软件后可复用；当前值每次都从飞控重新采集。旧固件不支持批量操作时回退到逐项读取。进度条分别显示定义和值的下载进度，请求次数随实际数据大小变化。
 - 扩展参数按父子名称分组，例如 `control.rate.roll.kp` 归入 `control → rate → roll`；PX4 使用所选版本参数定义中的分组，缺少定义的归入 **Uncategorized**，不按名称前缀推断。选中参数后显示当前值、类型、说明、默认值、上下限和向量模长限制。
 - 枚举参数显示当前选项的下拉框，同时保留数值输入，两者同步。数组枚举按 `[0]`、`[1]` 等逐元素选择，共用参数的枚举定义，并保留完整 JSON 数组输入；一次 Save 发送整个数组，检查长度和每项范围，64 位数组保留带引号的十进制字符串。点击 **Save** 校验后直接设置，无需二次确认；保存状态仍由设备应答决定。异常的可选枚举仅在对应参数提示并回退到数值编辑，不阻断整张参数表读取。
@@ -63,7 +65,7 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 
 ### 遥控配置
 
-在 **Overview → Radio** 打开独立的遥控配置页，适用于提供 [具名遥控参数](md/rc-configuration.md)的 Flying Hammer 固件。进入页面自动读取当前参数，按设备 METADATA 中的名称、ID、类型和长度绑定控件；缺失项目显示不支持，不用默认值替代当前配置，也不向旧的 `control.rc_map` 数组回写。
+在 **Overview → Radio** 打开独立的遥控配置页，适用于提供 [具名遥控参数](md/rc-configuration.md)的 Flying Hammer 固件。页面复用自动读取的当前参数，按设备 METADATA 中的名称、ID、类型和长度绑定控件；缺失项目显示不支持，不用默认值替代当前配置，也不向旧的 `control.rc_map` 数组回写。
 
 - **Mapping** 配置主摇杆和功能开关。通道从 CH1 开始，可选功能的 0 显示 **Disabled**；多个功能可以共用通道，界面仅提示共享关系。
 - **Flight modes** 支持六档逐项编辑和三段开关快捷编辑。切换视图保留原始数组；选择三段中的 Low、Center、High 时分别更新下标 0～2、3～4、5，保存始终发送完整六元素数组。模式选项来自设备枚举，枚举不可用时保留数值编辑。横条显示名义档位，可跟随输入或手动预览，不代表飞控实际进入的模式。
@@ -77,7 +79,7 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 
 在 **Overview → Tuning** 配置符合 [控制参数定义](md/control-parameters.md)的设备。基础页分为 **Attitude & rates**、**Position & velocity** 和 **Thrust & limits**，包含 8 组三轴增益、角速度 D 项滤波频率和 8 个公共推力/限幅参数。姿态 P 与角速度 PID 共用 Roll/Pitch/Yaw 矩阵，位置 P 与速度 PID 共用本地 X/Y/Z 矩阵。
 
-- 进入页面自动读取实际配置，按参数名绑定元数据中的 ID、类型和数组长度。修改一个轴时保留其他轴，保存整组数组。缺失或只读参数仅禁用对应控件。
+- 页面复用自动读取的实际配置，按参数名绑定元数据中的 ID、类型和数组长度。修改一个轴时保留其他轴，保存整组数组。缺失或只读参数仅禁用对应控件。
 - **Save changes** 直接提交改动，允许飞控处于解锁状态；这些参数由飞控在相关模块的下一次运行时读取，无需重启。输入期间只改草稿，不逐按键写入 FRAM。原生层使用独立的 `tuning` 保存用途，校验支持的运行时参数名称及 FLOAT32 形状，并保留心跳时效、基线、元数据哈希和回读检查。Actuator、Radio 的普通配置批量保存仍要求上锁。
 - 增益始终按原数值读写；物理角度、角速度显示 °、°/s，写入 rad、rad/s；归一化推力显示百分比。`max_torque` 是角速度环输出上限，不标为 N·m；I 项输出限幅只显示一个公共参数。
 - 草稿、分区和保存结果按会话及设备保留。部分失败只保留未确认项供重试，断线不会自动继续写入。当前基础版不包含高级频率/超时/轨迹设置；全驱目标速度仍在 Radio 中配置。
@@ -173,7 +175,8 @@ CDC 升级先选择固件包，等待长度、包头／正文 CRC32 和正文 SH
 | 协议注册和支持的来源 | [registry.rs](src-tauri/src/protocol/registry.rs) |
 | 设备收发和解析循环 | [worker.rs](src-tauri/src/session/worker.rs) |
 | 协议数据如何变成前端事件 | [events.rs](src-tauri/src/session/events.rs) |
-| 飞控参数协议和统一界面 | [parameters/](src-tauri/src/protocol/mavlink/parameters/)、[hammer/](src-tauri/src/protocol/mavlink/hammer/)、[parameters/](src/components/session/mavlink/parameters/) |
+| 飞控参数协议和统一界面 | [parameters/](src-tauri/src/protocol/mavlink/parameters/)、[hammer/](src-tauri/src/protocol/mavlink/hammer/)、[parameters/](src/components/session/mavlink/common/parameters/) |
+| 通用、PX4 和自研飞控界面 | [common/](src/components/session/mavlink/common/)、[px4/](src/components/session/mavlink/px4/)、[hammer/](src/components/session/mavlink/hammer/) |
 | 前端事件订阅与批处理 | [useSessionEvents.ts](src/services/useSessionEvents.ts) |
 | 缓存配置、估算预算与 IPC 额度 | [bufferLimits.ts](src/models/bufferLimits.ts)、[cacheBudget.ts](src/store/session/cacheBudget.ts)、[delivery.rs](src-tauri/src/session/delivery.rs) |
 | 状态仓库的组成 | [useSessionStore.ts](src/store/useSessionStore.ts)、[session/](src/store/session/) |

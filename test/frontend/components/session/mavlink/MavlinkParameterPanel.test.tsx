@@ -111,6 +111,17 @@ it('uses the same view for PX4 with metadata and keeps the write numeric', async
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(bridge.set.mock.calls[0][1]).toMatchObject({ name: 'MPC_XY_VEL_MAX', value: 15, paramType: 'MAV_PARAM_TYPE_REAL32', systemId: 1, componentId: 1 });
 });
+it('does not apply PX4 metadata to an ordinary MAVLink device with overlapping parameter names', async () => {
+  heartbeat(1, false);
+  useSessionStore.getState().applyMavlinkParams(px4Parameters);
+  await renderLoadedPanel();
+  expect(bridge.metadata).not.toHaveBeenCalled();
+  const nav = screen.getByRole('navigation', { name: 'Parameter groups' });
+  expect(within(nav).getByRole('button', { name: /^Uncategorized/ })).toBeTruthy();
+  expect(screen.queryByText('Maximum horizontal speed')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Parameter options' }));
+  expect(screen.queryByLabelText('PX4 metadata')).toBeNull();
+});
 it('uses defined PX4 groups even for a shared name prefix and leaves unknown parameters uncategorized', async () => {
   heartbeat(1, true);
   useSessionStore.getState().applyMavlinkParams([
@@ -218,7 +229,7 @@ it('shows invalid enum metadata locally while retaining numeric array editing', 
   fireEvent.click(screen.getByRole('button', { name: 'Save' })); await waitFor(() => expect(bridge.set).toHaveBeenCalledOnce());
   expect(bridge.set.mock.calls[0][1].value).toEqual([1, 0, 2, 3, 4, 5]);
 });
-it('automatically refreshes the selected device and preserves cached parameters from other sources', async () => {
+it('reads each selected device once and reuses its values when switching back', async () => {
   heartbeat(1, true); heartbeat(2); useSessionStore.getState().applyMavlinkParams([...px4Parameters, ...hammerParameters]);
   await renderLoadedPanel();
   expect(bridge.refresh).toHaveBeenCalledOnce();
@@ -227,7 +238,7 @@ it('automatically refreshes the selected device and preserves cached parameters 
   expect(bridge.refresh).toHaveBeenCalledTimes(2);
   expect(useSessionStore.getState().mavlinkParamsBySession.params[mavlinkParamKey(px4Parameters[0])]).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Parameter device'), { target: { value: 'local:1/1' } });
-  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledTimes(3));
+  expect(bridge.refresh).toHaveBeenCalledTimes(2);
 });
 it.each([false, true])('waits for a heartbeat, then reads once even in StrictMode (PX4=%s)', async px4 => {
   renderPanel();
@@ -262,7 +273,7 @@ it('uses an existing download when entering and does not start it again on compl
   expect(bridge.refresh).not.toHaveBeenCalled();
   panel.unmount();
   renderPanel();
-  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledOnce());
+  expect(bridge.refresh).not.toHaveBeenCalled();
 });
 it('waits for another device on the same link to finish before requesting the selected device', async () => {
   heartbeat(1, true); heartbeat(2);

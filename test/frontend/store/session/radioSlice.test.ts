@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@src/store/useSessionStore';
-import { radioSnapshot } from '@src/services/radio/configuration';
+import { radioSnapshot } from '@src/services/mavlink/hammer/radio/configuration';
 import type { ParameterBatchProgress } from '@src/models/parameters';
 import { radioParameters } from '../../fixtures/radio';
 

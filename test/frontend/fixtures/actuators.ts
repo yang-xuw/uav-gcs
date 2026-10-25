@@ -1,4 +1,4 @@
-import { ACTUATOR_FIELDS, COMMON_FIELDS, MOTOR_FIELDS, SERVO_FIELDS, type ActuatorValues, type ActuatorCapabilities } from '@src/models/actuators';
+import { ACTUATOR_FIELDS, COMMON_FIELDS, MOTOR_FIELDS, SERVO_FIELDS, type ActuatorValues, type ActuatorCapabilities } from '@src/models/mavlink/hammer/actuators';
 import type { MavlinkParameterValue } from '@src/models/session';
 import type { ParameterDefinitions } from '@src/models/parameters';
 

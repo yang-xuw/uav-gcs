@@ -31,6 +31,16 @@ MAVLink command generation, and the PX4 bootloader protocol.
 - Long-running task state must not depend on a panel remaining mounted. Keep
   task progress and acknowledgements in the session store or Rust worker.
 - Dark and light themes share Tailwind semantic color mappings in `index.css`.
+- Keep MAVLink UI in `components/session/mavlink/common`, `px4` and `hammer`.
+  Device-specific services and schemas belong to the matching `services/mavlink/`
+  and `models/mavlink/hammer/` modules. ESLint forbids cross-firmware imports and
+  device-specific dependencies from common modules. Composition stays at the MAVLink root.
+- `vehicleProfiles` and `useVehicleTargets` resolve each peer/system/component.
+  PX4 needs a matching heartbeat; Hammer needs received parameter/metadata evidence,
+  never just an outgoing probe or a generic heartbeat. `hammerDevicesBySession`
+  retains confirmed features across refreshes and resets on reconnect. Overview
+  uses `vehicleTools` to select entries; restored Hammer tabs also filter targets.
+  Generic parameter browsing must not load PX4 metadata, even for matching names.
 
 ## Current Features
 
@@ -324,10 +334,13 @@ for budget scope, defaults, queue sizes and failure behavior.
   metadata adds groups, descriptions, units, ranges, and enum options. Hammer
   records carry device metadata; never replace it with PX4 metadata. Both use
   `models/parameters.ts`, the parameter store slice and one browser/editor.
-- The Parameters, Actuator, Radio and Tuning pages request once when each opens or its target/connection changes,
-  after a live target is available. Reuse in-flight downloads; publish loading
-  before invoking IPC so navigation cannot submit duplicate requests. Failures
-  stay visible for manual Refresh rather than triggering an automatic loop.
+- `useAutomaticParameters` starts parameter reads at app scope once a live MAVLink
+  target has sent a heartbeat. `parameters/requests` coordinates background and page
+  requests, publishing loading before IPC and serializing operations on each peer.
+  Reuse completed/in-flight reads across Parameters, Actuator, Radio and Tuning;
+  never interrupt writes or batch saves. Failures/cancellation stay manual-retry-only.
+  Session/peer reconnects allow a fresh read; stale command errors cannot overwrite it.
+  File sessions, GCS heartbeats and disconnected peers do not trigger reads.
 - Hammer names form parent/child groups; PX4 uses metadata groups and puts missing
   definitions in Uncategorized, with no prefix-based inference. Parameter
   rows are virtualized, with a separate detail/editor that stays mounted while
@@ -351,8 +364,9 @@ for budget scope, defaults, queue sizes and failure behavior.
   zero means disabled. All six mode-map elements survive editor switches and SET.
   Three-position edits update indices 0..2, 3..4 and 5 only after an explicit choice.
   Receiver enum labels and ranges come from metadata; no board UART table.
-- `services/parameters` shares typed draft parsing and configuration reconciliation
-  between modules. Match batch field names as well as IDs; keep storage errors and
+- `services/mavlink/parameters` shares typed draft parsing. Hammer configuration
+  reconciliation lives in `services/mavlink/hammer/parameters`. Match batch field
+  names as well as IDs; keep storage errors and
   unconfirmed writes dirty. Radio drafts, views and last saves live in `radioSlice`,
   including interruptions while the page is unmounted. Metadata changes block dirty
   drafts from rebinding to different IDs. Radio reuses native batch preflight/readback.
@@ -392,7 +406,7 @@ for budget scope, defaults, queue sizes and failure behavior.
   previews are not authoritative flight-mode state. UI units are °/s and percent;
   SET units remain rad/s and normalized deadband. Do not add a separate save command.
 - Actuator bindings require the documented stable ID, full name, type and shape.
-  `services/actuators` owns configuration, validation and pure kinematics;
+  `services/mavlink/hammer/actuators` owns configuration, validation and pure kinematics;
   `actuators/` owns editors and scene interaction. Do not hardcode airframe layouts.
   FLU zero-pose axes/origins are body-frame values. Compose transforms in each
   motor's tilt_servos list order, body to motor, with the matching tilt_ratios slot.

@@ -1,7 +1,7 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@src/store/useSessionStore';
-import { TUNING_FIELDS } from '@src/models/tuning';
-import { numericConfigurationSnapshot } from '@src/services/parameters/numericConfiguration';
+import { TUNING_FIELDS } from '@src/models/mavlink/hammer/tuning';
+import { numericConfigurationSnapshot } from '@src/services/mavlink/hammer/parameters/numericConfiguration';
 import type { ParameterBatchProgress } from '@src/models/parameters';
 import { tuningParameters } from '../../fixtures/tuning';
 

@@ -11,7 +11,8 @@ import { getSessionPanelDescriptor } from '../../../../src/components/session/wo
 import type { ProtocolCommandRequest } from '../../../../src/models/session';
 import type { ParameterBatchProgress, ParameterValue } from '../../../../src/models/parameters';
 import type { SessionEvent } from '../../../../src/models/sessionEvents';
-import { MOTOR_FIELDS, SERVO_FIELDS } from '../../../../src/models/actuators';
+import { MOTOR_FIELDS, SERVO_FIELDS } from '../../../../src/models/mavlink/hammer/actuators';
+import { useAutomaticParameters } from '../../../../src/services/mavlink/useAutomaticParameters';
 import { useSessionEvents } from '../../../../src/services/useSessionEvents';
 import { applyTheme } from '../../../../src/services/theme';
 import { useSessionStore } from '../../../../src/store/useSessionStore';
@@ -69,6 +70,7 @@ const heartbeatTimer = setInterval(heartbeat, 700);
 let showConfiguration: (show: boolean) => void;
 export function Preview() {
   useSessionEvents();
+  useAutomaticParameters();
   const [visible, setVisible] = useState(true);
   useEffect(() => { showConfiguration = setVisible; }, []);
   const activePanel = useSessionStore(state => state.activePanelBySession.actuators!);

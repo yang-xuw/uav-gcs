@@ -10,12 +10,14 @@ import { getSessionPanelDescriptor } from '../../../../src/components/session/wo
 import type { ProtocolCommandRequest } from '../../../../src/models/session';
 import type { ParameterBatchProgress, ParameterValue } from '../../../../src/models/parameters';
 import type { SessionEvent } from '../../../../src/models/sessionEvents';
+import { useAutomaticParameters } from '../../../../src/services/mavlink/useAutomaticParameters';
 import { useSessionEvents } from '../../../../src/services/useSessionEvents';
 import { applyTheme } from '../../../../src/services/theme';
 import { useSessionStore } from '../../../../src/store/useSessionStore';
 import { tuningDefinitions, tuningParameters } from '../../fixtures/tuning';
 import { radioHeartbeat } from '../../fixtures/radio';
 import { tuningResponseFrames } from '../../fixtures/tuningResponses';
+import { parserDescriptors } from '../../fixtures/sessionContracts.generated';
 
 const sid = 'tuning', target = 'local:2/1', base = { sessionId: sid, generation: 0 };
 const records = tuningParameters();
@@ -26,7 +28,7 @@ async function progress(patch: Partial<ParameterBatchProgress>) {
   await deliver({ ...base, name: 'session-mavlink-param-batch', payload: [{ ...current, ...patch, timestampMs: Date.now() }] });
 }
 mockIPC(async (command, args) => {
-  if (command === 'list_parsers') return [];
+  if (command === 'list_parsers') return parserDescriptors;
   if (command === 'acknowledge_session_events') return;
   if (command !== 'send_session_protocol_command') throw new Error(`Unexpected preview command ${command}`);
   const { request } = args as { request: ProtocolCommandRequest };
@@ -47,11 +49,13 @@ applyTheme('dark');
 const store = useSessionStore.getState();
 store.addSession({ id: sid, name: 'Flying Hammer', parser: { id: 'mavlink' }, transport: { kind: 'tcp-client', host: '127.0.0.1', port: 5760 } });
 store.setActiveSession(sid); store.openSessionDynamicPanel(sid, 'mavlink-params'); store.openSessionDynamicPanel(sid, 'mavlink-radio'); store.openSessionDynamicPanel(sid, 'mavlink-tuning');
+store.setSessionActivePanel(sid, 'protocol');
 const responseStart = Date.now() - 6000;
 store.applyDecodedMessages([radioHeartbeat(sid, true), ...Array.from({ length: 301 }, (_, index) => tuningResponseFrames(responseStart + index * 20, index * .02)).flat()]);
 const heartbeatTimer = setInterval(() => store.applyDecodedMessages([radioHeartbeat(sid, true), ...tuningResponseFrames(Date.now(), (Date.now() - responseStart) / 1000)]), 40);
 export function Preview() {
   useSessionEvents();
+  useAutomaticParameters();
   const panel = useSessionStore(state => state.activePanelBySession[sid]!);
   const dynamicPanels = useSessionStore(state => state.dynamicPanelsBySession[sid]);
   return <div className="fixed inset-0 flex flex-col bg-slate-950 text-slate-100">
@@ -83,11 +87,14 @@ async function run(section: 'attitude' | 'position' | 'limits' = 'attitude', the
   const assert = (value: boolean, message: string) => { if (!value) throw new Error(message); };
   try {
     await settle(); store.applySessionStatus({ sessionId: sid, status: 'connected' });
+    await until(() => Boolean(control('Tuning')));
+    assert(reads === 1, 'Overview did not automatically discover the device');
+    control<HTMLButtonElement>('Tuning').click();
     await until(() => Boolean(control('Roll Angular rate P')) && !control<HTMLInputElement>('Roll Angular rate P').disabled);
     assert(reads === 1, 'Tuning did not read exactly once');
-    await until(() => document.querySelectorAll('.tuning-response-chart canvas').length === 2);
+    await until(() => document.querySelectorAll('.mavlink-response-chart canvas').length === 2);
     await settle();
-    const canvas = document.querySelector<HTMLCanvasElement>('.tuning-response-chart canvas')!;
+    const canvas = document.querySelector<HTMLCanvasElement>('.mavlink-response-chart canvas')!;
     const pixels = () => canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
     const fingerprint = () => { let hash = 0; for (const value of pixels()) hash = (Math.imul(hash, 31) + value) | 0; return hash; };
     let colored = 0; const initialPixels = pixels();

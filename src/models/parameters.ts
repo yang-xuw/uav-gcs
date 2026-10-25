@@ -1,4 +1,4 @@
-import type { ActuatorCapabilities } from './actuators';
+import type { ActuatorCapabilities } from './mavlink/hammer/actuators';
 
 export type ParameterScalar = number | string | boolean;
 export type ParameterValue = ParameterScalar | ParameterScalar[] | null;

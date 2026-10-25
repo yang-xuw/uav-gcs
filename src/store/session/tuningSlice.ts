@@ -1,7 +1,7 @@
 import type { StateCreator } from 'zustand';
-import type { TuningDraft, TuningSnapshot } from '../../models/tuning';
-import { DEFAULT_TUNING_RESPONSES } from '../../models/tuningTelemetry';
-import { editConfigurationDraft, namedConfigurationEqual, namedConfigurationFields, settleConfigurationDraft, syncConfigurationDraft } from '../../services/parameters/configurationDraft';
+import type { TuningDraft, TuningSnapshot } from '../../models/mavlink/hammer/tuning';
+import { DEFAULT_TUNING_RESPONSES } from '../../models/mavlink/hammer/tuningTelemetry';
+import { editConfigurationDraft, namedConfigurationEqual, namedConfigurationFields, settleConfigurationDraft, syncConfigurationDraft } from '../../services/mavlink/hammer/parameters/configurationDraft';
 import type { SessionState } from './types';
 
 function initial(snapshot: TuningSnapshot, generation: number): TuningDraft {

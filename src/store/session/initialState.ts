@@ -10,6 +10,7 @@ export const sessionScopedDefaults = {
   decodedGroupsBySession: {},
   mavlinkAutopilotVersionsBySession: {},
   mavlinkParamsBySession: {},
+  hammerDevicesBySession: {},
   parameterActivityBySession: {},
   parameterDefinitionsBySession: {},
   parameterBatchesBySession: {},
