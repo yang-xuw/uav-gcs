@@ -8,9 +8,9 @@ import type { ParameterBatchProgress } from '@src/models/parameters';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { actuatorDefinitions, actuatorParameters } from '../../../../fixtures/actuators';
 
-const bridge = vi.hoisted(() => ({ refresh: vi.fn(), save: vi.fn(), cancel: vi.fn(), set: vi.fn() }));
+const bridge = vi.hoisted(() => ({ refresh: vi.fn(), save: vi.fn(), cancel: vi.fn(), set: vi.fn(), send: vi.fn() }));
 vi.mock('@src/services/SessionBridge', () => ({ refreshMavlinkParams: bridge.refresh, saveParameterBatch: bridge.save, cancelParameterBatch: bridge.cancel,
-  setMavlinkParam: bridge.set, cancelMavlinkParameterRefresh: vi.fn() }));
+  setMavlinkParam: bridge.set, cancelMavlinkParameterRefresh: vi.fn(), sendSessionProtocolCommand: bridge.send }));
 vi.mock('@src/components/session/mavlink/hammer/actuators/ActuatorCanvas', () => ({ default: () => <div>Geometry preview</div> }));
 const target = 'local:2/1';
 let records = actuatorParameters();
@@ -28,6 +28,7 @@ beforeEach(() => {
   useSessionStore.getState().setSessionStatusLocally('actuators', 'connected'); heartbeat();
   useSessionStore.getState().applyParameterDefinitions([definitions]);
   bridge.save.mockResolvedValue(undefined); bridge.cancel.mockResolvedValue(undefined);
+  bridge.send.mockResolvedValue(undefined);
   bridge.refresh.mockImplementation(async () => {
     useSessionStore.getState().applyMavlinkParams(records);
     useSessionStore.getState().applyParameterDefinitions([{ ...definitions, timestampMs: Date.now() }]);
@@ -47,6 +48,42 @@ function progress(patch: Partial<ParameterBatchProgress>) {
   const current = useSessionStore.getState().parameterBatchesBySession.actuators[target];
   act(() => useSessionStore.getState().applyParameterBatches([{ ...current, timestampMs: Date.now(), ...patch }]));
 }
+it('unifies motor and servo controls and previews without sending', async () => {
+  await open();
+  expect(screen.queryByLabelText('Local servo preview')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Motor 1 test output'), { target: { value: '25' } });
+  fireEvent.change(screen.getByLabelText('Servo 1 test angle'), { target: { value: '30' } });
+  expect((screen.getByLabelText('Motor 1 target') as HTMLInputElement).value).toBe('25');
+  expect(useSessionStore.getState().configurationBySession.actuators.targets[target].preview[0]).toBe(30);
+  expect(screen.getByLabelText('Servo 1 limited angle')).toBeTruthy();
+  expect(bridge.send).not.toHaveBeenCalled();
+});
+it('sends raw targets only after enabling and stops on disable or leaving the page', async () => {
+  const panel = await open();
+  fireEvent.change(screen.getByLabelText('Motor 1 test output'), { target: { value: '25' } });
+  fireEvent.change(screen.getByLabelText('Servo 1 test angle'), { target: { value: '30' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send to flight controller' }));
+  await waitFor(() => expect(bridge.send).toHaveBeenCalled());
+  const start = bridge.send.mock.calls[0][0];
+  expect(start.commandId).toBe('mavlink.actuator-test.start');
+  expect(start.payload.motorValue[0]).toBe(.25);
+  expect(start.payload.servoAngle[0]).toBeCloseTo(Math.PI / 6);
+  fireEvent.click(screen.getByRole('button', { name: 'Stop sending' }));
+  await waitFor(() => expect(bridge.send.mock.lastCall![0].commandId).toBe('mavlink.actuator-test.stop'));
+  expect((screen.getByLabelText('Motor 1 target') as HTMLInputElement).value).toBe('25');
+  fireEvent.click(screen.getByRole('button', { name: 'Send to flight controller' }));
+  await waitFor(() => expect(bridge.send.mock.lastCall![0].commandId).toBe('mavlink.actuator-test.start'));
+  panel.unmount();
+  await waitFor(() => expect(bridge.send.mock.lastCall![0].commandId).toBe('mavlink.actuator-test.stop'));
+});
+it('stops sending when the vehicle arms without restarting when it disarms', async () => {
+  await open(); fireEvent.click(screen.getByRole('button', { name: 'Send to flight controller' }));
+  await waitFor(() => expect(bridge.send).toHaveBeenCalled());
+  act(() => heartbeat(true));
+  await waitFor(() => expect(bridge.send.mock.lastCall![0].commandId).toBe('mavlink.actuator-test.stop'));
+  act(() => heartbeat(false));
+  expect(screen.getByRole('button', { name: 'Send to flight controller' }).getAttribute('aria-pressed')).toBe('false');
+});
 it('loads device capabilities automatically and preserves decimal input without board selection', async () => {
   await open(); expect(bridge.refresh).toHaveBeenCalledOnce();
   const input = screen.getByLabelText('Position X');

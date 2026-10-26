@@ -4,8 +4,9 @@ import type { ActuatorConfiguration, ActuatorSelection } from '../../../../../mo
 import type { ActuatorLayout } from '../../../../../services/actuatorGeometry';
 import { ActuatorScene } from './ActuatorScene';
 
-export default function ActuatorCanvas({ config, layout, selection, onSelect }: {
+export default function ActuatorCanvas({ config, layout, selection, motorValues, onSelect }: {
   config: ActuatorConfiguration; layout: ActuatorLayout; selection: ActuatorSelection | null;
+  motorValues: Record<number, number>;
   onSelect: (owner: ActuatorSelection) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null), labels = useRef<HTMLDivElement>(null), scene = useRef<ActuatorScene | null>(null);
@@ -19,8 +20,8 @@ export default function ActuatorCanvas({ config, layout, selection, onSelect }: 
     }
     return () => { scene.current?.dispose(); scene.current = null; };
   }, [onSelect]);
-  useEffect(() => { scene.current?.update(config, layout, selection); }, [config, layout, selection]);
-  return <div className="relative min-h-80 min-w-0 flex-1" aria-label="Actuator geometry">
+  useEffect(() => { scene.current?.update(config, layout, selection, motorValues); }, [config, layout, selection, motorValues]);
+  return <div className="relative min-h-60 min-w-0 flex-1" aria-label="Actuator geometry">
     <canvas ref={canvas} className="absolute inset-0 h-full w-full touch-none cursor-grab active:cursor-grabbing" aria-label="Three-dimensional actuator layout" />
     <div ref={labels} className="pointer-events-none absolute inset-0 overflow-hidden" />
     <div className="absolute right-4 top-3 flex items-center gap-2">

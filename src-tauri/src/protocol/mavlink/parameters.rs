@@ -8,6 +8,9 @@ impl MavlinkAdapter {
         &mut self,
         payload: Option<&serde_json::Value>,
     ) -> Result<Vec<Vec<u8>>, String> {
+        if self.actuator_test.active() {
+            return Err("Stop actuator testing before saving parameters".into());
+        }
         let payload = payload.ok_or_else(|| "Missing parameter write payload".to_string())?;
         if self.parameters.busy() {
             return Err("Finish or stop the current parameter request before writing".into());

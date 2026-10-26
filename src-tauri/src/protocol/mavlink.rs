@@ -115,6 +115,7 @@ pub struct MavlinkAdapter {
     deletion: delete::LogDeletionState,
     download_root: Option<PathBuf>,
     shell: Option<px4::shell::ShellSession>,
+    actuator_test: hammer::ActuatorTest,
     parameters: parameters::ParameterState,
     message_intervals: message_interval::MessageIntervals,
 }
@@ -133,6 +134,7 @@ impl MavlinkAdapter {
             deletion: Default::default(),
             download_root: None,
             shell: None,
+            actuator_test: Default::default(),
             parameters: Default::default(),
             message_intervals: Default::default(),
         }
@@ -308,6 +310,9 @@ impl ProtocolAdapter for MavlinkAdapter {
             "mavlink.shell.open" | "mavlink.shell.write" | "mavlink.shell.close" => {
                 self.handle_shell_command(request)
             }
+            "mavlink.actuator-test.start"
+            | "mavlink.actuator-test.update"
+            | "mavlink.actuator-test.stop" => self.handle_actuator_test_command(request),
             _ => Err(format!("Unknown MAVLink command: {}", request.command_id)),
         }
     }
@@ -317,11 +322,13 @@ impl ProtocolAdapter for MavlinkAdapter {
         self.shell_idle(timestamp_ms, &mut output);
         self.parameter_idle(timestamp_ms, &mut output);
         self.message_interval_idle(timestamp_ms, &mut output);
+        self.actuator_test_idle(timestamp_ms, &mut output);
         output
     }
 
     fn on_disconnect(&mut self) {
         self.shell = None;
+        self.actuator_test = Default::default();
         self.parameters = Default::default();
         self.message_intervals = Default::default();
     }

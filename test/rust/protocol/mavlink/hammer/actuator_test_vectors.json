@@ -1,0 +1,171 @@
+{
+  "generated_by": "tools/generate-actuator-test-vectors.py",
+  "vectors": [
+    {
+      "case": "targets",
+      "message": "HAMMER_ACTUATOR_TEST",
+      "message_id": 200010,
+      "crc_extra": 45,
+      "full_payload_length": 136,
+      "header": {
+        "system_id": 255,
+        "component_id": 190,
+        "sequence": 30
+      },
+      "fields": {
+        "motor_value": [
+          0.125,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.25
+        ],
+        "servo_angle": [
+          0.0,
+          0.0,
+          0.5,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          -0.5
+        ],
+        "motor_mask": 32769,
+        "servo_mask": 32772,
+        "timeout_ms": 500,
+        "target_system": 42,
+        "target_component": 7
+      },
+      "frame_hex": "fd8800001effbe4a0d030000003e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000803e00000000000000000000003f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000bf01800480f4012a07a6f9"
+    },
+    {
+      "case": "stop",
+      "message": "HAMMER_ACTUATOR_TEST",
+      "message_id": 200010,
+      "crc_extra": 45,
+      "full_payload_length": 136,
+      "header": {
+        "system_id": 255,
+        "component_id": 190,
+        "sequence": 31
+      },
+      "fields": {
+        "motor_value": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "servo_angle": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "motor_mask": 0,
+        "servo_mask": 0,
+        "timeout_ms": 0,
+        "target_system": 42,
+        "target_component": 7
+      },
+      "frame_hex": "fd8800001fffbe4a0d0300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002a073ab3"
+    },
+    {
+      "case": "accepted",
+      "message": "HAMMER_ACTUATOR_TEST_ACK",
+      "message_id": 200011,
+      "crc_extra": 171,
+      "full_payload_length": 3,
+      "header": {
+        "system_id": 42,
+        "component_id": 7,
+        "sequence": 32
+      },
+      "fields": {
+        "target_system": 255,
+        "target_component": 190,
+        "result": 0
+      },
+      "frame_hex": "fd020000202a074b0d03ffbe8136"
+    },
+    {
+      "case": "invalid_argument",
+      "message": "HAMMER_ACTUATOR_TEST_ACK",
+      "message_id": 200011,
+      "crc_extra": 171,
+      "full_payload_length": 3,
+      "header": {
+        "system_id": 42,
+        "component_id": 7,
+        "sequence": 33
+      },
+      "fields": {
+        "target_system": 255,
+        "target_component": 190,
+        "result": 1
+      },
+      "frame_hex": "fd030000212a074b0d03ffbe016bf5"
+    },
+    {
+      "case": "denied",
+      "message": "HAMMER_ACTUATOR_TEST_ACK",
+      "message_id": 200011,
+      "crc_extra": 171,
+      "full_payload_length": 3,
+      "header": {
+        "system_id": 42,
+        "component_id": 7,
+        "sequence": 34
+      },
+      "fields": {
+        "target_system": 255,
+        "target_component": 190,
+        "result": 2
+      },
+      "frame_hex": "fd030000222a074b0d03ffbe026aab"
+    }
+  ]
+}

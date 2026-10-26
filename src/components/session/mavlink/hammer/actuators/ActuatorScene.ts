@@ -24,6 +24,7 @@ export class ActuatorScene {
   private geometry: ActuatorGeometry | null = null;
   private layout: ActuatorLayout | null = null;
   private selection: ActuatorSelection | null = null;
+  private motorValues: Record<number, number> | undefined;
   private center = new Vector3();
   private scale = 1;
   private signature = '';
@@ -61,8 +62,9 @@ export class ActuatorScene {
     this.model.refreshTheme(); this.schedule();
   };
 
-  update(config: ActuatorConfiguration, layout: ActuatorLayout, selection: ActuatorSelection | null) {
+  update(config: ActuatorConfiguration, layout: ActuatorLayout, selection: ActuatorSelection | null, motorValues?: Record<number, number>) {
     this.config = config; this.layout = layout; this.selection = selection;
+    this.motorValues = motorValues;
     this.geometry = { motors: config.motors, servoCount: config.servos.length };
     const signature = JSON.stringify(config.motors.map(motor => [motor.position, activeMotorJoints(motor)]));
     if (signature !== this.signature) { this.signature = signature; this.fit(); }
@@ -76,6 +78,7 @@ export class ActuatorScene {
     this.model.root.scale.setScalar(this.scale);
     this.model.update(this.geometry, this.layout, {
       markerScale: 1 / this.scale, selection: this.selection,
+      motorTargets: this.motorValues && new Map(config.motors.map(motor => [motor.index, (this.motorValues?.[motor.index] ?? 0) * .35 / this.scale])),
       title: owner => `${actuatorCode(owner)} · OUT${owner.kind === 'motor' ? config.motors[owner.index]?.port : config.servos[owner.index]?.port}`,
     });
   }

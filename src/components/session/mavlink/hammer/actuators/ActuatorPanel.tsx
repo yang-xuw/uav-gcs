@@ -1,4 +1,4 @@
-import { Check, MoreHorizontal, RefreshCw, RotateCcw, Square, Waypoints } from 'lucide-react';
+import { Check, MoreHorizontal, RefreshCw, Square, Waypoints } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { ACTUATOR_FIELD_BY_ID, ACTUATOR_FIELDS, COMMON_FIELDS, actuatorCode, actuatorName, sameActuator, sameActuatorValue,
   type ActuatorSelection, type ActuatorValues } from '../../../../../models/mavlink/hammer/actuators';
@@ -7,6 +7,7 @@ import { activeSelections, actuatorConfiguration, actuatorSnapshot, assignActuat
 import { resolveActuatorLayout } from '../../../../../services/mavlink/hammer/actuators/kinematics';
 import { validateActuators } from '../../../../../services/mavlink/hammer/actuators/validation';
 import { dshotOptions } from '../../../../../services/mavlink/hammer/actuators/capabilities';
+import { actuatorTestValues } from '../../../../../services/mavlink/hammer/actuators/testing';
 import { cancelParameterBatch, saveParameterBatch } from '../../../../../services/SessionBridge';
 import { useSessionStore } from '../../../../../store/useSessionStore';
 import ConfigurationMenu from '../../common/parameters/ConfigurationMenu';
@@ -14,7 +15,8 @@ import type { ParameterDevice } from '../../common/parameters/useParameterDevice
 import ActuatorChanges from './ActuatorChanges';
 import { MotorGeometry, PortField, ScalarField, ServoCalibration } from './ActuatorFields';
 import OutputMap from './OutputMap';
-import ServoPreview from './ServoPreview';
+import ActuatorTestPanel from './ActuatorTestPanel';
+import { useActuatorTest } from './useActuatorTest';
 import { useActuatorPreview } from './useActuatorPreview';
 import './ActuatorPanel.css';
 
@@ -48,6 +50,7 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
   const conflicts = useMemo(() => Object.keys(edits).map(Number).filter(id => snapshot.values[id] !== undefined
     && !sameActuatorValue(id, draft?.base[id], snapshot.values[id]) && !sameActuatorValue(id, edits[id], snapshot.values[id])), [draft?.base, edits, snapshot.values]);
   const targets = draft?.preview ?? EMPTY_PREVIEW;
+  const [motors, setMotors] = useState<Record<number, number>>({});
   const angles = useActuatorPreview(config, targets);
   const layout = useMemo(() => resolveActuatorLayout(config, angles), [angles, config]);
   const changeCount = Object.keys(edits).length;
@@ -56,11 +59,22 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
   const complete = snapshot.missing.length === 0 && draft?.signature === snapshot.signature && draft.generation === generation;
   const block = !live || !peerConnected ? 'Connect to save' : !disarmed ? heartbeat?.armed ? 'Disarm to save' : 'Waiting for heartbeat'
     : busy ? 'Parameter operation in progress' : !complete ? 'Read complete parameter definitions' : !capabilities || !device.definitions?.metadataHash ? capabilitiesMessage : conflicts.length ? 'Review changed device values' : issues.length ? 'Resolve configuration issues' : '';
-  const disabled = busy || !complete;
+  const testValues = useMemo(() => actuatorTestValues(config, motors, targets), [config, motors, targets]);
+  let testBlock = '';
+  if (!live || !peerConnected) testBlock = 'Connect to send test targets';
+  else if (!disarmed) testBlock = 'Disarm the vehicle to send test targets';
+  else if (busy) testBlock = 'Finish the parameter operation before testing';
+  else if (!complete) testBlock = 'Read actuator configuration before testing';
+  else if (changeCount || conflicts.length) testBlock = 'Save or discard configuration changes before sending';
+  else if (issues.length) testBlock = 'Resolve configuration issues before sending';
+  else if (!(testValues.motorMask || testValues.servoMask)) testBlock = 'Assign an output port to send test targets';
+  const test = useActuatorTest(source ? { sessionId, generation, peerId: source.peerId, systemId: source.systemId, componentId: source.componentId } : null, testValues, testBlock);
+  const disabled = busy || !complete || test.sending;
+  const resetTests = () => { setMotors({}); updateView({ preview: {} }); };
   const progressCount = batch?.items.filter(item => ['saved', 'verified'].includes(item.state)).length ?? 0;
   const progressText = batch?.state === 'checking' ? 'Checking current values…' : batch?.state === 'verifying' ? 'Verifying saved values…' : `Saving ${progressCount} / ${batch?.items.length ?? 0}`;
   const submit = async () => {
-    if (!draft || !source || block || !changeCount) return;
+    if (!draft || !source || block || !changeCount || test.sending) return;
     const batchId = crypto.randomUUID();
     const writes = Object.entries(edits).map(([id, value]) => ({ parameterId: Number(id), value }));
     const started: ParameterBatchProgress = { sessionId, peerId: source.peerId, systemId: source.systemId, componentId: source.componentId,
@@ -81,7 +95,7 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
       {draft && <ConfigurationMenu label="Configuration changes" width={430} button={<span className={`text-xs ${issues.length || conflicts.length ? 'text-amber-400' : 'text-slate-400'}`}>{changeCount ? `${changeCount} changed` : 'Changes'}{issues.length + conflicts.length > 0 ? ` · ${issues.length + conflicts.length} issues` : ''}</span>} className="rounded px-1.5 py-2 hover:bg-slate-900">
         {close => <ActuatorChanges sessionId={sessionId} target={target} draft={draft} current={snapshot.values} conflicts={conflicts} issues={issues} batch={batch} disabled={disabled} onSelect={select} close={close} />}
       </ConfigurationMenu>}
-      <button type="button" aria-label="Read actuator configuration" title="Read configuration" disabled={busy || !live || !peerConnected} onClick={() => void device.refresh()} className="actuator-icon p-2"><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button>
+      <button type="button" aria-label="Read actuator configuration" title="Read configuration" disabled={busy || !live || !peerConnected || test.sending} onClick={() => void device.refresh()} className="actuator-icon p-2"><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button>
       <ConfigurationMenu label="Output settings" width={330} button={<MoreHorizontal size={17} />} className="actuator-icon p-2">
         {close => <div className="text-xs">
           <div className="grid grid-cols-2 gap-3"><ScalarField {...fieldProps} id={COMMON_FIELDS.motorCount.id} /><ScalarField {...fieldProps} id={COMMON_FIELDS.servoCount.id} /></div>
@@ -94,7 +108,7 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
         </div>}
       </ConfigurationMenu>
       {active ? <button type="button" onClick={stop} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 px-3 text-xs text-slate-300"><Square size={12} />Stop save</button>
-        : <button type="button" onClick={() => void submit()} disabled={Boolean(block) || !changeCount} title={block || 'Save changed parameters'} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-700 px-3 text-xs font-medium text-emerald-50 hover:bg-emerald-600 disabled:bg-slate-800 disabled:text-slate-500"><Check size={13} />Save changes</button>}
+        : <button type="button" onClick={() => void submit()} disabled={Boolean(block) || !changeCount || test.sending} title={block || 'Save changed parameters'} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-700 px-3 text-xs font-medium text-emerald-50 hover:bg-emerald-600 disabled:bg-slate-800 disabled:text-slate-500"><Check size={13} />Save changes</button>}
     </header>
     {!loading && !capabilities && <div role="status" className="border-t border-slate-800 px-5 py-2 text-2xs text-amber-400">{capabilitiesMessage}</div>}
     {(active || loading || batch?.message || batch?.state === 'complete' || draft?.needsRestart || !live || !disarmed) && <div role="status" className="flex shrink-0 items-center gap-3 border-t border-slate-800 bg-slate-900/40 px-5 py-1.5 text-2xs text-slate-400">
@@ -105,11 +119,15 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
       <section className="actuator-scene flex min-h-0 min-w-0 flex-col">
         <div className="flex shrink-0 items-center justify-between px-5 pt-4"><div className="inline-flex gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
           {(['layout', 'outputs'] as const).map(view => <button type="button" key={view} aria-pressed={draft.view === view} onClick={() => updateView({ view })} className={`rounded-md px-3 py-1 text-2xs ${draft.view === view ? 'bg-slate-700 text-slate-100' : 'text-slate-500'}`}>{view === 'layout' ? 'Layout' : 'Outputs'}</button>)}
-        </div><button type="button" title="Reset preview angles" aria-label="Reset all tilt previews" className="actuator-icon" onClick={() => updateView({ preview: {} })}><RotateCcw size={13} /></button></div>
+        </div></div>
         {draft.view === 'outputs' ? <OutputMap capabilities={capabilities} config={config} selected={selected} onSelect={select} disabled={disabled} onAssign={port => selected && edit(assignActuatorPort(values, selected, port, capabilities?.limits.exclusivePorts))} />
-          : <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-slate-500">Loading 3D view…</div>}><ActuatorCanvas config={config} layout={layout} selection={selected} onSelect={select} /></Suspense>}
+          : <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-slate-500">Loading 3D view…</div>}><ActuatorCanvas config={config} layout={layout} selection={selected} motorValues={motors} onSelect={select} /></Suspense>}
         {owners.length === 0 && <div className="px-5 pb-5 text-xs text-slate-500">No enabled outputs. Set motor and servo counts in Output settings.</div>}
         {snapshot.missing.length > 0 && !loading && <p role="alert" className="px-5 pb-4 text-xs text-amber-400">Missing or incompatible parameters: {snapshot.missing.slice(0, 3).join(', ')}{snapshot.missing.length > 3 ? ` (+${snapshot.missing.length - 3})` : ''}</p>}
+        {owners.length > 0 && <ActuatorTestPanel config={config} motors={motors} targets={targets} angles={angles}
+          onMotor={(index, value) => setMotors(previous => ({ ...previous, [index]: value }))}
+          onServo={(index, value) => updateView({ preview: { ...targets, [index]: value } })}
+          onSelect={select} onReset={resetTests} sending={test.sending} blocked={testBlock} error={test.error} onToggle={test.toggle} />}
       </section>
       <aside className="actuator-detail plot-scrollbar min-h-0 overflow-y-auto border-l border-slate-800 bg-slate-900/30 p-5" aria-label="Actuator details">
         {selected ? <>
@@ -118,10 +136,8 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
               {owners.map(owner => <option key={`${owner.kind}:${owner.index}`} value={`${owner.kind}:${owner.index}`}>{actuatorName(owner)}</option>)}
             </select></div>
           <PortField {...fieldProps} owner={selected} config={config} capabilities={capabilities} />
-          {selected.kind === 'motor' ? <MotorGeometry {...fieldProps} index={selected.index} servoCount={config.servos.length} /> : <>
-            <ServoCalibration {...fieldProps} index={selected.index} config={config} capabilities={capabilities} />
-            <ServoPreview servo={config.servos[selected.index]} target={targets[selected.index] ?? 0} applied={angles[selected.index] ?? 0} onTarget={angle => updateView({ preview: { ...targets, [selected.index]: angle } })} onReset={() => updateView({ preview: {} })} />
-          </>}
+          {selected.kind === 'motor' ? <MotorGeometry {...fieldProps} index={selected.index} servoCount={config.servos.length} />
+            : <ServoCalibration {...fieldProps} index={selected.index} config={config} capabilities={capabilities} />}
           {issues.filter(issue => issue.fieldIds.some(id => sameActuator(ACTUATOR_FIELD_BY_ID.get(id)?.owner ?? null, selected))).map((issue, i) => <p key={i} role="alert" className="mt-3 text-2xs leading-4 text-amber-400">{issue.message}</p>)}
         </> : <p className="text-xs text-slate-500">Enable an output to edit its configuration.</p>}
       </aside>

@@ -204,6 +204,9 @@ impl MavlinkAdapter {
         &mut self,
         payload: Option<&Value>,
     ) -> Result<Vec<Vec<u8>>, String> {
+        if self.actuator_test.active() {
+            return Err("Stop actuator testing before saving parameters".into());
+        }
         if self.parameters.busy() {
             return Err("A parameter operation is already in progress".into());
         }

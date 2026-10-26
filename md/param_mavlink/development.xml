@@ -2,6 +2,11 @@
 <mavlink>
   <include>common.xml</include>
   <enums>
+    <enum name="HAMMER_ACTUATOR_TEST_RESULT">
+      <entry value="0" name="HAMMER_ACTUATOR_TEST_RESULT_ACCEPTED"><description>The test target or stop request was accepted.</description></entry>
+      <entry value="1" name="HAMMER_ACTUATOR_TEST_RESULT_INVALID_ARGUMENT"><description>An output, target value or timeout is invalid.</description></entry>
+      <entry value="2" name="HAMMER_ACTUATOR_TEST_RESULT_DENIED"><description>Testing is not permitted, for example while armed or when outputs are unavailable.</description></entry>
+    </enum>
     <enum name="HAMMER_MOTOR_SETPOINT_UNIT">
       <entry value="0" name="HAMMER_MOTOR_SETPOINT_UNIT_NORMALIZED"><description>Normalized motor command in [0, 1]. This does not imply a linear RPM relationship.</description></entry>
       <entry value="1" name="HAMMER_MOTOR_SETPOINT_UNIT_RPM"><description>Nonnegative target shaft speed in revolutions per minute.</description></entry>
@@ -102,6 +107,22 @@
       <field type="uint32_t" name="time_boot_ms" units="ms">Allocation output time since boot.</field>
       <field type="uint8_t" name="count">Number of logical servos, 0..16.</field>
       <field type="float[16]" name="angle" units="rad">Logical servo-shaft angle targets. Only the first count entries are used; unused entries are zero.</field>
+    </message>
+    <message id="200010" name="HAMMER_ACTUATOR_TEST">
+      <description>Set the complete current actuator test targets while disarmed. Each accepted message replaces the previous selection and restarts the timeout. Timeout expiry or timeout_ms=0 stops testing. Removed motors stop and removed servos return to logical zero using configured rate limits. No parameter writes. See md/actuator-test-protocol.md.</description>
+      <field type="float[16]" name="motor_value">Normalized logical motor commands in [0,1], where 0 stops the motor. Bit i of motor_mask selects entry i for logical motor i+1. Unselected entries are ignored.</field>
+      <field type="float[16]" name="servo_angle" units="rad">Logical servo-shaft angle targets before trim, reversal and PWM conversion. Bit i of servo_mask selects entry i for logical servo i+1. Unselected entries are ignored.</field>
+      <field type="uint16_t" name="motor_mask">Motors to test, bit i for logical motor i+1. Clearing a previously selected bit stops that motor.</field>
+      <field type="uint16_t" name="servo_mask">Servos to test, bit i for logical servo i+1. Clearing a previously selected bit returns that servo to logical zero.</field>
+      <field type="uint16_t" name="timeout_ms" units="ms">Test duration from receipt, 1..3000 ms. Zero stops all current tests immediately and ignores masks and arrays.</field>
+      <field type="uint8_t" name="target_system">Destination system ID.</field>
+      <field type="uint8_t" name="target_component">Destination component ID.</field>
+    </message>
+    <message id="200011" name="HAMMER_ACTUATOR_TEST_ACK">
+      <description>Reply to each HAMMER_ACTUATOR_TEST on the requesting link. Reports acceptance or rejection, not measured actuator motion.</description>
+      <field type="uint8_t" name="target_system">Requesting system ID.</field>
+      <field type="uint8_t" name="target_component">Requesting component ID.</field>
+      <field type="uint8_t" name="result" enum="HAMMER_ACTUATOR_TEST_RESULT">Request result.</field>
     </message>
   </messages>
 </mavlink>

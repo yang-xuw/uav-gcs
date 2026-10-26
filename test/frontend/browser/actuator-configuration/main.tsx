@@ -2,7 +2,7 @@ import { mockIPC } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
-import { Scene, Vector3 } from 'three';
+import { ArrowHelper, Scene, Vector3 } from 'three';
 import '../../../../src/index.css';
 import WorkspaceSidebar from '../../../../src/components/WorkspaceSidebar';
 import SessionToolbar from '../../../../src/components/session/SessionToolbar';
@@ -30,6 +30,7 @@ function motorDirection(index: number): Vector3 | null {
 }
 const data = actuatorParameters(), base = { sessionId: 'actuators', generation: 0 };
 let readCount = 0, lastBatch: BatchRequest | null = null;
+const testCommands: ProtocolCommandRequest[] = [];
 const deliver = (event: SessionEvent) => emit('session-event', event);
 async function progress(patch: Partial<ParameterBatchProgress>) {
   const current = useSessionStore.getState().parameterBatchesBySession.actuators['local:2/1'];
@@ -51,6 +52,7 @@ mockIPC(async (command, args) => {
   if (command === 'acknowledge_session_events') return;
   if (command !== 'send_session_protocol_command') throw new Error(`Unexpected preview command ${command}`);
   const { request } = args as { request: ProtocolCommandRequest };
+  if (request.commandId.startsWith('mavlink.actuator-test.')) { testCommands.push(request); return; }
   if (request.commandId === 'mavlink.params.refresh') {
     readCount++;
     await deliver({ ...base, name: 'session-mavlink-param-activity', payload: [{ sessionId: 'actuators', systemId: 2, componentId: 1, protocol: 'hammer', state: 'loading', received: 0, total: data.length, timestampMs: Date.now() }] });
@@ -110,7 +112,7 @@ function change(element: HTMLInputElement | HTMLSelectElement, value: string) {
 }
 async function page(name: 'Actuator' | 'Parameters') { button(name).click(); await settle(); }
 async function select(value: string) { change(control<HTMLSelectElement>('Selected actuator'), value); await settle(); }
-async function run() {
+async function run(theme: 'dark' | 'light' = 'dark') {
   const result: Record<string, unknown> = {};
   const assert = (condition: boolean, message: string) => { if (!condition) throw new Error(message); };
   try {
@@ -154,20 +156,40 @@ async function run() {
     const beforePreview = motorDirection(0)!.clone();
     let intermediateUpdates = 0;
     for (const angle of [-50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50]) {
-      change(control<HTMLInputElement>('Preview servo angle'), String(angle));
+      change(control<HTMLInputElement>('Servo 2 test angle'), String(angle));
       await frame();
       if (motorDirection(0)!.distanceTo(beforePreview) > .01) intermediateUpdates++;
     }
     assert(intermediateUpdates > 2, 'Continuous slider input did not update the model while dragging');
     const finalDirection = new Vector3(Math.sin(50 * Math.PI / 180), 0, Math.cos(50 * Math.PI / 180));
     await until(() => (motorDirection(0)?.distanceTo(finalDirection) ?? Infinity) < 1e-6);
-    control<HTMLButtonElement>('Reset preview angles').click();
+    control<HTMLButtonElement>('Reset actuator test values').click();
     await until(() => (motorDirection(0)?.distanceTo(new Vector3(0, 0, 1)) ?? Infinity) < 1e-6);
-    change(control<HTMLInputElement>('Preview servo angle'), '30');
+    change(control<HTMLInputElement>('Servo 2 test angle'), '30');
     await until(() => Boolean(document.body.textContent?.includes('1667 μs')));
     await until(() => (motorDirection(0)?.distanceTo(new Vector3(.5, 0, Math.sqrt(.75))) ?? Infinity) < 1e-6);
     assert(useSessionStore.getState().configurationBySession.actuators.targets['local:2/1'].preview[1] === 30, 'Preview angle did not persist');
     result.kinematicPreview = true;
+    change(control<HTMLInputElement>('Motor 1 test output'), '25'); await settle();
+    const motor = renderedScene?.getObjectByName('actuator-model')?.children.find(object => object.userData.owner?.kind === 'motor' && object.userData.owner.index === 0);
+    assert(motor?.children.some(child => child instanceof ArrowHelper && child.visible) === true, 'Motor preview did not respond immediately');
+    assert(testCommands.length === 0, 'Local preview sent actuator commands');
+    button('Send to flight controller').click(); await until(() => testCommands.some(request => request.commandId.endsWith('.start')));
+    const start = testCommands[0].payload!;
+    assert(Array.isArray(start.motorValue) && start.motorValue[0] === .25, 'Motor target was not sent');
+    assert(Array.isArray(start.servoAngle) && Math.abs(Number(start.servoAngle[1]) - Math.PI / 6) < 1e-6, 'Servo target was not converted to radians');
+    change(control<HTMLInputElement>('Motor 1 test output'), '40');
+    await until(() => testCommands.some(request => request.commandId.endsWith('.update') && Array.isArray(request.payload?.motorValue) && request.payload.motorValue[0] === .4));
+    button('Stop sending').click(); await until(() => testCommands.at(-1)?.commandId.endsWith('.stop') === true);
+    const stopped = testCommands.length;
+    for (let frameIndex = 0; frameIndex < 15; frameIndex++) await frame();
+    assert(testCommands.length === stopped, 'Sending continued after stop');
+    assert(control<HTMLInputElement>('Motor 1 target').value === '40', 'Stop cleared local preview');
+    button('Send to flight controller').click(); await until(() => testCommands.at(-1)?.commandId.endsWith('.start') === true);
+    await page('Parameters'); await until(() => testCommands.at(-1)?.commandId.endsWith('.stop') === true);
+    await page('Actuator'); await until(() => Boolean(control('Motor 1 test output')));
+    assert(button('Send to flight controller').getAttribute('aria-pressed') === 'false', 'Sending resumed after returning to the page');
+    result.actuatorTesting = true;
     button('Outputs').click(); await settle();
     assert(document.querySelectorAll('[aria-label="Output connections"] button').length === 12, 'Output map is incomplete');
     button('Layout').click(); await settle(); await select('motor:0');
@@ -209,10 +231,10 @@ async function run() {
     assert(preview.scrollWidth <= Math.ceil(preview.getBoundingClientRect().width), 'Narrow layout overflows horizontally');
     preview.style.maxWidth = ''; applyTheme('light'); await settle();
     assert(document.documentElement.dataset.theme === 'light', 'Light theme failed'); applyTheme('dark'); await settle(); result.responsiveAndTheme = true;
-    await select('motor:0'); control<HTMLButtonElement>('Reset all tilt previews').click(); await settle();
+    await select('motor:0'); control<HTMLButtonElement>('Reset actuator test values').click(); await settle();
     result.passed = true;
   } catch (error) { result.passed = false; result.error = String(error); }
-  await settle(); clearInterval(heartbeatTimer);
+  applyTheme(theme); await settle(); clearInterval(heartbeatTimer);
   const native = window as unknown as { webkit?: { messageHandlers?: { result?: { postMessage: (message: string) => void } } } };
   native.webkit?.messageHandlers?.result?.postMessage(JSON.stringify(result));
 }

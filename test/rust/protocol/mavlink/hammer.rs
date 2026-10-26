@@ -2,6 +2,8 @@ use super::super::codec::{extract_packet, Packet};
 use super::*;
 use std::collections::VecDeque;
 
+#[path = "hammer/actuator_test_messages.rs"]
+mod actuator_test_messages;
 #[path = "hammer/bulk.rs"]
 mod bulk;
 

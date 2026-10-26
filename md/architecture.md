@@ -84,6 +84,8 @@ ULG、HLOG、HLG 共用 `protocol/message_history.rs` 的记录索引，按消�
 
 Rust 共用 MAVLink 编解码、标准参数、消息频率和日志服务。`protocol/mavlink/px4.rs` 与 `px4/shell.rs` 管理 PX4 身份、版本和 NSH；`hammer/` 管理扩展参数及自研遥测。`hammer/telemetry.rs` 使用 XML 生成的消息类型，将三条控制遥测交给共用的 `mavlink/telemetry.rs` 发布字段和数值通道，保持原有通道命名和接收时间契约。坐标转换与目标可视化不进入线协议解析层。
 
+[执行器测试协议](actuator-test-protocol.md)的 200010/200011 消息从同一 XML 生成。`ActuatorTestPanel` 汇集电机／舵机滑块，`useActuatorTest` 管理当前页面的发送开关；`services/mavlink/hammer/actuators/testing.ts` 将原始目标转换成完整数组，经现有带 generation/peer/设备地址的协议命令 IPC 更新 `hammer/actuator_test.rs`。Rust 按 20 Hz 发送最新目标，页面每 100 ms 更新目标及活跃意图；500 ms 无页面更新、1 s 无 ACK、飞控拒绝或心跳解锁／过期时停止。停止先取消周期发送，再发 `timeout_ms=0`。切换页面或目标会关闭发送，断线不恢复；飞控仍独立负责其 500 ms 超时停止。ACK 不表示真实运动反馈，舵机模型继续采用本地限速模拟。
+
 消息频率由 `services/mavlink/messageIntervals.ts` 协调来源校验、Hz 换算及 Hammer 最小间隔；公共右键组件只接收已确定的目标。Rust `message_interval.rs` 持有 COMMAND_LONG/ACK 事务，通过 `session-mavlink-message-interval` 同步到 `messageIntervalSlice`。ACK 不包含消息 ID，因此一个链路只允许一个待确认频率操作；超时只能重试相同设置，发生重试后的最终回复还会开启短暂等待期，降低重复 ACK 与后续操作串线的风险。前端关闭弹窗不取消原生事务，重新连接清除临时状态，文件归档不保存这些控制状态。
 
 Hammer 参数文件由 `services/mavlink/hammer/parameters/profile.ts` 负责有版本的 JSON 契约、默认值比较和兼容性检查。差异文件沿用 `uav-gcs-parameter-diff`，全部参数文件使用 `uav-gcs-parameters`，条目结构与恢复流程共用。`profileActions.ts` 校验会话/连接/peer，在导出预览前同时捕获当前值和默认值，保存时使用该快照；导入时重新校验当前设备，并将用户勾选的参数交给现有原生批量保存。

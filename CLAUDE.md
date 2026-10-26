@@ -102,6 +102,13 @@ See [README.md](README.md) for development commands and code entry points,
   missing-index retries. `hammer/` handles private transactions, metadata paging
   and whole typed values. `build.rs` generates its codec from
   `md/param_mavlink/development.xml`; do not duplicate field layouts or CRC extras.
+  `hammer/actuator_test.rs` sends XML-generated 200010 targets at 20 Hz and handles
+  200011 ACKs; see `md/actuator-test-protocol.md`. Existing protocol-command IPC
+  starts, updates or stops the native sender. A 500 ms UI-update deadline prevents
+  indefinite resending after the view disappears; ACK rejection, a 1 s ACK gap or
+  an armed or stale heartbeat stops sending. Stop uses timeout_ms=0. No extra
+  wire handshake or session fields. `tools/generate-actuator-test-vectors.py`
+  regenerates independent Python/C wire fixtures; normal Rust tests require no Python.
   `hammer/bulk.rs` prefers INFO/METADATA/SNAPSHOT/VALUES, falling back to legacy
   LIST/READ for unsupported or unanswered INFO. `metadata.rs` validates gzip,
   SHA-256, types and contiguous snapshot offsets; `metadata_cache.rs` stores only
@@ -506,7 +513,17 @@ for budget scope, defaults, queue sizes and failure behavior.
   ranges from parameter metadata. Enum keys become typed values, with 64-bit keys kept
   as decimal strings; labels never enter SET payloads. Unknown optional JSON fields are ignored.
   Geometry remains editable regardless of current firmware allocator support.
-  Local previews never send actuator commands.
+  `ActuatorTestPanel` shares motor and servo controls below the model. Motor arrows
+  respond immediately; servo curves and rate-limited values remain local estimates.
+  Keep the test area compact with a bounded scrolling body. Motor percentage inputs
+  sit beside their sliders; servo plot endpoints align with slider thumb centres.
+  Servo curves are 72 px high; their applied-value dots use fixed CSS-pixel circles
+  outside the SVG transform so resizing the plot cannot stretch them.
+  `services/mavlink/hammer/actuators/testing.ts` converts raw degree targets to radians,
+  excludes unassigned outputs and serializes start/update/stop on the existing peer
+  connection. Only explicit Send enables TX; stop preserves local preview values.
+  Leaving the view, changing target/generation or invalidating its send conditions
+  closes the sender. Never send the simulated rate-limited angle as the target.
 - Actuator drafts, conflicts and batch results live in `configurationSlice`, scoped
   by session and device. `hammer/batch.rs` performs a fresh baseline read, sequential
   SET acknowledgements and final readback. Count reductions precede other writes;

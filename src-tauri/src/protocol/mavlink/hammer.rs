@@ -1,5 +1,7 @@
 //! Generated product dialect and the sequential parameter client.
 include!(concat!(env!("OUT_DIR"), "/hammer_module.rs"));
+mod actuator_test;
+pub(super) use actuator_test::ActuatorTest;
 mod batch;
 mod bulk;
 pub(super) mod capabilities;
@@ -391,6 +393,8 @@ impl MavlinkAdapter {
                 meta: Some(serde_json::json!({ "messageId": frame.msg.message_id(), "systemId": header.system_id,
                     "componentId": header.component_id, "packetSequence": header.sequence })),
             });
+        } else if let hammer::dialect::MavMessage::HAMMER_ACTUATOR_TEST_ACK(ack) = &frame.msg {
+            self.handle_actuator_test_ack(ack, &header, output);
         } else {
             self.publish_hammer_telemetry(&frame, output);
         }
