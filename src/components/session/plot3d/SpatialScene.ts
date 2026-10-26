@@ -219,15 +219,18 @@ export class SpatialScene {
     const commands = config.actuation;
     const standalone = !config.position && !config.attitude && Boolean(commands && (this.geometry || this.data?.actuation?.range));
     const oriented = Boolean(attitude && (!config.position || position)) || standalone;
-    this.actuation.root.visible = oriented;
-    this.marker.visible = Boolean(position && !oriented);
+    // A captured airframe remains inspectable before pose telemetry starts (for example, disarmed).
+    // Missing references use an explicit origin/neutral preview; target vectors still need their pose.
+    this.actuation.root.visible = oriented || Boolean(this.geometry);
+    this.marker.visible = Boolean(position && !this.actuation.root.visible);
     const point = position ? new Vector3().fromArray(position).sub(this.origin) : new Vector3();
     this.marker.position.copy(point);
     this.actuation.root.position.copy(point);
     if (attitude) this.actuation.root.quaternion.set(attitude[1], attitude[2], attitude[3], attitude[0]);
-    else if (standalone) this.actuation.root.quaternion.identity();
+    else this.actuation.root.quaternion.identity();
     const actuation = commands ?? fallbackActuation;
-    this.actuation.update(actuation, sampleActuation(actuation, this.data?.actuation ?? null, time, freshnessTime));
+    const frame = sampleActuation(actuation, this.data?.actuation ?? null, time, freshnessTime);
+    this.actuation.update(actuation, oriented ? frame : { ...frame, thrust: null, torque: null, motors: null });
     if (this.actuation.root.visible && !this.manualCamera && !config.camera) {
       const extent = (this.bounds.isEmpty() ? 0 : this.bounds.getSize(new Vector3()).length() / 2) + Math.max(this.modelRadius, this.actuation.extent);
       if (extent > this.radius * 1.05) { this.radius = extent; this.updateHelpers(); this.fit(); }

@@ -19,6 +19,8 @@ export default function SpatialTimeline({ playback, data, config, live, disabled
   const position = samplePosition(data?.position ?? null, config.position, time, live);
   const attitude = sampleAttitude(data?.attitude ?? null, config.attitude, time, live);
   const missing = [config.position && !position ? 'Position' : null, config.attitude && !attitude ? 'Attitude' : null].filter(Boolean);
+  const modelPreview = config.actuation?.model === 'actuator' && config.actuation.geometry
+    ? [config.position && !position ? 'Model at origin' : null, config.attitude && !attitude ? 'Neutral model attitude' : null].filter(Boolean) : [];
   const active = state.playing || state.followLive;
   return <div className="space-y-1.5 border-t border-slate-800 bg-slate-900 px-2 py-2">
     {!linked && <div className="flex items-center gap-2">
@@ -49,7 +51,7 @@ export default function SpatialTimeline({ playback, data, config, live, disabled
         <span aria-label="Grid spacing" className="ml-3">Grid: 1 m</span>
         <span aria-label="Displayed coordinates" className="ml-3">World: ENU · Body: FLU</span>
       </span>
-      {available && missing.length > 0 ? <span role="status" className="text-amber-500">{missing.join(' + ')} unavailable at this time</span>
+      {!disabled && missing.length > 0 ? <span role="status" className="text-amber-500">{missing.join(' + ')} unavailable at this time{modelPreview.length > 0 ? ` · ${modelPreview.join(' · ')}` : ''}</span>
         : <span>{config.position ? `${data?.position?.length.toLocaleString() ?? 0} position frames` : ''}
           {config.position && config.attitude ? ' · ' : ''}{config.attitude ? `${data?.attitude?.length.toLocaleString() ?? 0} attitude frames` : ''}</span>}
     </div>

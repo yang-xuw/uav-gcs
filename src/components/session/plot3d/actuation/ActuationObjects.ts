@@ -50,7 +50,7 @@ export class ActuationObjects {
     const layout = resolveActuatorGeometry(this.geometry, {});
     this.markerScale = Math.max(.1, actuatorModelBounds(this.geometry, layout, this.bodyLines).getSize(new Vector3()).length());
     this.model.update(this.geometry, layout, {
-      markerScale: this.markerScale, bodyLines: this.bodyLines, showActuatorLabels: this.hasGeometry,
+      markerScale: this.markerScale, bodyLines: this.bodyLines, showActuatorLabels: false,
     });
     const bounds = this.model.bounds();
     const size = bounds.getSize(new Vector3());
@@ -68,17 +68,24 @@ export class ActuationObjects {
       this.torque.visible && frame.torque ? Math.min(10, Math.hypot(...frame.torque) * (config.torque?.scale ?? 0)) + .04 : 0);
     // Default models illustrate attitude; guessed rotor positions must not receive real actuator targets.
     if (!this.hasGeometry) return;
-    const angles = Object.fromEntries(Array.from({ length: this.geometry.servoCount }, (_, index) => [index,
-      config.servos?.enabled ? frame.servos?.[index] ?? NaN : 0]));
+    // Missing targets leave joints at the model's defined zero pose, not a measured angle.
+    // Keep the telemetry nullable so the readout can distinguish this preview from valid targets.
+    const angles: Record<number, number> = {};
+    if (config.servos?.enabled) {
+      for (const [index, value] of (frame.servos ?? []).entries()) {
+        if (Number.isFinite(value)) angles[index] = value;
+      }
+    }
     const layout = resolveActuatorGeometry(this.geometry, angles);
     const peak = frame.motors?.unit === 'rpm' ? Math.max(1, ...frame.motors.values) : 1;
     const targets = config.motors?.enabled ? new Map<number, number>() : undefined;
     for (const motor of layout.motors) {
       const value = frame.motors?.values[motor.index];
-      if (targets && value !== undefined) targets.set(motor.index, Math.min(10, Math.max(0, value / peak * (config.motors?.scale ?? 0))));
+      const knownDirection = !config.servos?.enabled || motor.servos.every(servo => Object.hasOwn(angles, servo - 1));
+      if (targets && value !== undefined && knownDirection) targets.set(motor.index, Math.min(10, Math.max(0, value / peak * (config.motors?.scale ?? 0))));
       this.extent = Math.max(this.extent, Math.hypot(...motor.position) + .2 * this.markerScale + (targets?.get(motor.index) ?? 0));
     }
-    this.model.update(this.geometry, layout, { markerScale: this.markerScale, motorTargets: targets });
+    this.model.update(this.geometry, layout, { markerScale: this.markerScale, motorTargets: targets, showActuatorLabels: false });
   }
 
   refreshTheme() {

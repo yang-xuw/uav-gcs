@@ -450,8 +450,9 @@ for budget scope, defaults, queue sizes and failure behavior.
   converts its degree-based preview at that boundary. `scene/ActuatorModel` is the
   single renderer for rotor disks, spin markers, arms, joints, body axes and HTML
   labels in both views. Editing owns camera normalization/selection; Plot owns
-  the FLU-to-ENU pose, metre scale and FLU target overlays. Readonly labels must not intercept
-  Plot navigation. Keep defaults in `models/vehicleModels`: implement
+  the FLU-to-ENU pose, metre scale and FLU target overlays. Plot suppresses motor/servo
+  number labels on every update and theme refresh, while retaining body XYZ labels;
+  editor selection labels remain enabled. Keep defaults in `models/vehicleModels`: implement
   `DefaultVehicleModel` and register the definition, without adding scene/UI branches.
   Use stable IDs for persistence; preserve unknown IDs and render the fallback.
   Standard native MAVLink pose selections use their NED/FRD, body-to-world contract;
@@ -464,8 +465,12 @@ for budget scope, defaults, queue sizes and failure behavior.
   snapshots and bindings in UGS and validate their shape, units and active chains.
   `Quadrotor(default)` has a 20-cm XY reference span, including its rotor markers.
   Default models use the same renderer; their decorative rotors must not be treated
-  as actual actuator bindings. Draw real motor arrows only where geometry is known, and hide
-  branches whose enabled servo targets are missing rather than substituting zero.
+  as actual actuator bindings. Missing enabled servo targets must not hide the airframe:
+  render affected joints at the model's neutral pose, keep their telemetry unavailable,
+  identify the preview, and withhold motor target arrows whose joint angles are unknown.
+  Captured models remain visible when pose telemetry is absent, at the origin/neutral
+  attitude for missing references. Report these fallbacks and withhold target vectors
+  until the configured pose is available; unreferenced body-frame views remain supported.
   Commands use previous-value sampling with bounded freshness. Repeated time_boot_ms
   retains the first tuple and its original receive time. Live wall time expires stopped
   streams even when the timeline stops advancing; paused/history views use cursor time.

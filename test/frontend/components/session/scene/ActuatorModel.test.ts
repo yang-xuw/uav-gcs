@@ -19,7 +19,7 @@ const models: Array<{ dispose: () => void }> = [];
 const host = () => { const div = document.createElement('div'); document.body.append(div); return div; };
 afterEach(() => { models.splice(0).forEach(model => model.dispose()); document.body.replaceChildren(); });
 
-it('draws six rotors and their joints with the same materials, spin shapes and labels in editing and playback', () => {
+it('shares rotor and joint appearance while reserving actuator number labels for the editor', () => {
   const editLabels = host(), plotLabels = host();
   const editor = new ActuatorModel(editLabels, () => {}), plot = new ActuationObjects(plotLabels);
   models.push(editor, plot);
@@ -42,9 +42,16 @@ it('draws six rotors and their joints with the same materials, spin shapes and l
   expect(plotLabels.querySelector('button')).toBeNull();
   expect(plotLabels.querySelectorAll('[data-readonly="true"]')).toHaveLength(7);
   expect(editLabels.querySelectorAll('button')).toHaveLength(7);
+  const camera = new PerspectiveCamera(45, 1.5, .001, 100);
+  camera.up.set(0, 0, 1); camera.position.set(1, -2, 2); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
+  editor.root.updateMatrixWorld(true); plot.root.updateMatrixWorld(true);
+  editor.projectLabels(camera, 600, 400); plot.projectLabels(camera, 600, 400);
+  expect(editLabels.querySelectorAll('.actuator-label:not([hidden])')).toHaveLength(7);
+  expect(plotLabels.querySelectorAll('.actuator-label:not([hidden])')).toHaveLength(0);
+  expect(plotLabels.querySelectorAll('.actuator-axis-label:not([hidden])')).toHaveLength(3);
 });
 
-it('keeps geometry in metres, applies servo targets, projects labels through the body pose and hides stale branches', () => {
+it('keeps all geometry visible at neutral joint angles when servo targets are missing and keeps number labels hidden', () => {
   const labels = host(), plot = new ActuationObjects(labels); models.push(plot);
   plot.setGeometry(geometry);
   const config = { ...defaultActuationConfig(), model: 'actuator' as const,
@@ -56,17 +63,46 @@ it('keeps geometry in metres, applies servo targets, projects labels through the
   camera.up.set(0, 0, 1); camera.position.set(1, -2, 2); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
   const project = () => { plot.root.updateMatrixWorld(true); plot.projectLabels(camera, 600, 400); };
   project();
-  const label = [...labels.querySelectorAll<HTMLElement>('.actuator-label')].find(label => label.textContent === 'M1')!;
+  const label = [...labels.querySelectorAll<HTMLElement>('.actuator-axis-label')].find(label => label.textContent === 'X')!;
   const first = label.style.transform;
   expect(label.hidden).toBe(false);
   plot.root.position.x = .4; plot.root.rotation.z = .2; project();
   expect(label.style.transform).not.toBe(first);
   plot.update(config, emptyFrame); project();
-  expect(motor.visible).toBe(false); expect(label.hidden).toBe(true);
-  expect(markers(plot.root).filter(marker => marker.visible && marker.userData.owner.kind === 'motor')).toHaveLength(5);
+  expect(motor.visible).toBe(true);
+  expect(motor.position.x).toBeCloseTo(.3, 10); expect(motor.position.y).toBeCloseTo(0, 10);
+  expect(markers(plot.root).filter(marker => marker.visible && marker.userData.owner.kind === 'motor')).toHaveLength(6);
+  expect(emptyFrame.servos).toBeNull();
+  plot.refreshTheme(); project();
+  expect(labels.querySelectorAll('.actuator-label:not([hidden])')).toHaveLength(0);
+  plot.update(config, { ...emptyFrame, servos: [Math.PI / 2] }); project();
+  expect(motor.position.x).toBeCloseTo(0, 10); expect(motor.position.y).toBeCloseTo(.3, 10);
+  expect(labels.querySelectorAll('.actuator-label:not([hidden])')).toHaveLength(0);
   plot.root.visible = false; project();
   expect([...labels.children].every(label => (label as HTMLElement).hidden)).toBe(true);
   plot.dispose(); expect(labels.children).toHaveLength(0); models.pop();
+});
+
+it('keeps partial or zero-count target arrays from hiding the model or inventing motor arrow directions', () => {
+  const plot = new ActuationObjects(); models.push(plot);
+  const twoServos = { ...geometry, servoCount: 2, motors: geometry.motors.map(motor => motor.index === 1
+    ? { ...motor, joints: [{ servo: 2, axis: [0, 0, 1] as [number, number, number], origin: [0, 0, 0] as [number, number, number], ratio: 1 }] } : motor) };
+  plot.setGeometry(twoServos);
+  const config = { ...defaultActuationConfig(), model: 'actuator' as const,
+    servos: { enabled: true, messageName: 'servo', fields: ['s1', 's2'], clock: '', count: 'count', unit: 'rad' as const },
+    motors: { enabled: true, messageName: 'motor', fields: ['m1', 'm2'], clock: '', count: 'count', unitField: '', unit: 'normalized' as const, scale: 1 } };
+  const motors = () => markers(plot.root).filter(marker => marker.userData.owner.kind === 'motor');
+  const arrow = (motor: Group) => motor.children.find(child => child instanceof ArrowHelper)!;
+  plot.update(config, { ...emptyFrame, servos: [Math.PI / 2], motors: { unit: 'normalized', values: [.5, .5] } });
+  expect(motors().every(motor => motor.visible)).toBe(true);
+  expect(arrow(motors()[0]).visible).toBe(true);
+  expect(arrow(motors()[1]).visible).toBe(false);
+  expect(motors()[1].position.toArray()).toEqual(twoServos.motors[1].position);
+  plot.update(config, { ...emptyFrame, servos: [], motors: { unit: 'normalized', values: [] } });
+  expect(motors()).toHaveLength(6);
+  expect(motors().every(motor => motor.visible && !arrow(motor).visible)).toBe(true);
+  plot.update(config, { ...emptyFrame, servos: [0, Math.PI / 4], motors: { unit: 'normalized', values: [.5, .5] } });
+  expect(arrow(motors()[1]).visible).toBe(true);
 });
 
 it('uses the registered fallback for missing IDs without projecting real targets onto decorative rotors', () => {

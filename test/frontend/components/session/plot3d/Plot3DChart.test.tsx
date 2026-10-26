@@ -45,6 +45,20 @@ function Harness({ show = true, initialConfig = initial, save = () => {}, messag
 }
 
 describe('3D chart controls', () => {
+  it('keeps a captured model inspectable without telemetry and identifies the neutral preview without reporting zero targets', () => {
+    render(<Harness data={{}} initialConfig={{ ...initial, spatial: { ...initial.spatial!,
+      actuation: { ...defaultActuationConfig(), model: 'actuator',
+        geometry: { label: 'Captured airframe', capturedAt: '', metadataHash: null,
+          geometry: { servoCount: 1, motors: [{ index: 0, position: [.3, 0, 0], direction: [0, 0, 1], km: .03,
+            joints: [{ servo: 1, axis: [0, 0, 1], origin: [0, 0, 0], ratio: 1 }] }] } },
+        servos: { enabled: true, messageName: 'servo', fields: ['s1'], count: '', clock: '', unit: 'rad' },
+      } } }} />);
+    expect(screen.queryByRole('button', { name: 'Configure 3D references' })).toBeNull();
+    expect(screen.getByText('Position + Attitude unavailable at this time · Model at origin · Neutral model attitude')).toBeTruthy();
+    expect(screen.getByText('Missing servo targets · affected joints shown at neutral angles.')).toBeTruthy();
+    expect(screen.getByText('Unavailable')).toBeTruthy();
+    expect(screen.queryByText('S1 0.0°')).toBeNull();
+  });
   it('uses MAVLink conventions for new live-message bindings and can restore saved overrides explicitly', () => {
     useAppPreferencesStore.getState().updatePreferences({ plot3DWorldFrame: 'enu', plot3DBodyFrame: 'flu', plot3DRotationDirection: 'world-to-body' });
     const save = vi.fn();

@@ -193,7 +193,9 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
       <div onMouseDown={resize} title="Resize chart" className="absolute bottom-0 left-0 right-0 z-10 h-1 cursor-row-resize hover:bg-emerald-500/40" />
     </div>
     {incomplete.length > 0 && data?.range && <p className="bg-slate-900 px-3 py-1 text-2xs text-amber-500">{emptyMessage}</p>}
-    {(hasTargets || hasGeometry) && spatial.position && !spatial.attitude && <p role="status" className="bg-slate-900 px-3 py-1 text-2xs text-amber-400">An attitude reference is required to orient the model and target arrows.</p>}
+    {(hasTargets || hasGeometry) && spatial.position && !spatial.attitude && <p role="status" className="bg-slate-900 px-3 py-1 text-2xs text-amber-400">{hasGeometry
+      ? 'Model shown at neutral attitude. Select an attitude reference to orient the model and target arrows.'
+      : 'An attitude reference is required to orient the model and target arrows.'}</p>}
     {!geometryMatches && <p className="bg-slate-900 px-3 py-1 text-2xs text-amber-400">The model belongs to another device. Using the generic model.</p>}
     {hasTargets && sceneConfig.actuation && <ActuationReadout config={sceneConfig.actuation} data={actuation} playback={playback} live={live} startedAt={props.sessionStartedAtMs} />}
     <SpatialTimeline playback={playback} data={data} config={spatial} live={live} linked={linked} disabled={Boolean(error) || props.sourceReady === false} />

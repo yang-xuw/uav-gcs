@@ -209,7 +209,9 @@ WebGL 不可用、初始化或分配失败、坐标超出支持范围时，二�
 
 三维控制目标保存在 `SpatialPlotConfig.actuation`，向量、数组、有效数量、单位和采样时钟各自绑定通道。`plot3d/actuation` 增量组装同帧分量，按游标取前值；重复设备时间戳保留原始元组和首次接收时间，超过有效期则隐藏目标。它与位置／姿态的时间范围取并集，复用播放和跨视图时间联动。实时跟随额外检查本机时钟，使整个链路停止后也能标出过期；不会把开机时间直接当作本机时间轴。
 
-`services/actuatorGeometry.ts` 统一计算 FLU、米、弧度的倾转链；Actuator 编辑器在入口转换角度单位，Plot 按目标角直接使用。`components/session/scene/ActuatorModel` 是两处唯一的机体绘制实现，负责圆盘、旋转箭头、机臂、关节、机体轴及屏幕标签。ActuatorScene 负责编辑选择与归一化相机；Plot 的 ActuationObjects 使用同一 FLU 机体系，负责真实尺寸与控制目标图层，SpatialScene 负责轨迹和世界姿态。Plot 的标签只读，不阻挡轨道操作。
+`services/actuatorGeometry.ts` 统一计算 FLU、米、弧度的倾转链；Actuator 编辑器在入口转换角度单位，Plot 按目标角直接使用。`components/session/scene/ActuatorModel` 是两处唯一的机体绘制实现，负责圆盘、旋转箭头、机臂、关节、机体轴及屏幕标签。ActuatorScene 负责编辑选择与归一化相机；Plot 的 ActuationObjects 使用同一 FLU 机体系，负责真实尺寸与控制目标图层，每次更新都关闭执行器编号标注，保留机体 XYZ。SpatialScene 负责轨迹和世界姿态。
+
+模型几何与控制目标的可用性独立。未收到、过期或数量不足的舵机目标保持为空，ActuationObjects 只在绘制时使用受影响关节的模型零位，ActuationReadout 标明示意状态；未知关节角不用于电机目标方向箭头。已捕获设备模型在配置的位置／姿态参考缺失时继续显示，SpatialScene 使用原点／零姿态作为缺失分量的示意，SpatialTimeline 同步提示；完整配置位姿到来后才绘制世界空间目标箭头。未选择位姿参考的机体坐标视图沿用原有行为。
 
 默认模型通过 `models/vehicleModel.ts` 的 `DefaultVehicleModel` 定义稳定 ID、名称、参考尺寸、几何和可选机身线条，再加入 `models/vehicleModels/registry.ts`。模型选项直接来自注册表，新增定义无需修改绘图或下拉框分支。默认模型的 XY 外廓按参考尺寸缩放；设备模型直接使用米制坐标。`Quadrotor(default)` 参考尺寸为 20 cm。UGS 保存 `defaultModelId`；旧归档缺少 ID 时选择默认四旋翼，未知 ID 保留并提示回退。旧实体模型与 Plot 专用四旋翼绘制已移除。
 

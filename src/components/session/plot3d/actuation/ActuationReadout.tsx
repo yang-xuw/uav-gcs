@@ -18,6 +18,8 @@ export default function ActuationReadout({ config, data, playback, live, started
   const frame = sampleActuation(config, data, time, live && state.followLive ? Math.max(time, (now - startedAt) / 1000) : time);
   const vector = (values: number[] | null) => values ? values.map(value => value.toFixed(3)).join(', ') : 'Unavailable';
   const geometry = config.model === 'actuator' ? config.geometry?.geometry : null;
+  const neutralJoints = config.servos?.enabled && geometry?.motors.some(motor =>
+    motor.joints.some(joint => joint.servo > 0 && !Number.isFinite(frame.servos?.[joint.servo - 1])));
   return <div className="space-y-1.5 border-t border-slate-800 bg-slate-900/60 px-3 py-2 text-2xs text-slate-400" aria-label="Actuator targets">
     <div className="flex flex-wrap gap-x-5 gap-y-1 font-mono tabular-nums">
       {config.thrust?.enabled && <span className="text-emerald-400">Thrust cmd · FLU: {vector(frame.thrust)}</span>}
@@ -35,6 +37,7 @@ export default function ActuationReadout({ config, data, playback, live, started
       {frame.servos ? frame.servos.map((value, index) => <span key={index} className="font-mono tabular-nums text-violet-400">S{index + 1} {(value * 180 / Math.PI).toFixed(1)}°</span>) : <span>Unavailable</span>}
       {frame.servos && frame.servos.length === 0 && <span>No active servos</span>}
     </div>}
+    {neutralJoints && <p className="text-amber-400">Missing servo targets · affected joints shown at neutral angles.</p>}
     {!geometry && (config.motors?.enabled || config.servos?.enabled) && <p className="text-slate-500">{resolveDefaultVehicleModel(config.defaultModelId).name} · actuator positions are not configured</p>}
     {geometry && frame.motors && frame.motors.values.length !== geometry.motors.length && <p className="text-amber-400">Motor count differs from the model snapshot.</p>}
   </div>;

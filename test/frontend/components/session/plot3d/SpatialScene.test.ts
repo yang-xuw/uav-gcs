@@ -7,6 +7,7 @@ import { defaultSpatialConfig } from '@src/components/session/plot3d/config';
 import type { SpatialPlotConfig } from '@src/models/spatialPlot';
 import { defaultActuationConfig } from '@src/components/session/plot3d/actuation/config';
 import { ActuationDataBuilder } from '@src/components/session/plot3d/actuation/data';
+import type { ActuatorGeometry } from '@src/models/actuatorGeometry';
 
 const surface = vi.hoisted(() => ({ draw: vi.fn(), release: vi.fn() }));
 vi.mock('@src/components/session/scene/SceneSurface', () => ({ SceneSurface: { acquire: () => ({ surface, release: surface.release }) } }));
@@ -103,6 +104,38 @@ it('builds a 20 cm schematic quadrotor with a nose marker, in metre coordinates'
   expect(size.z).toBeLessThan(0.1);
   expect(model.scale.toArray()).toEqual([1, 1, 1]);
   objects.dispose();
+});
+
+it('keeps a captured model visible before telemetry starts and returns to an explicit neutral preview when pose disappears', async () => {
+  const { view, rendered, dispose } = createView();
+  const geometry: ActuatorGeometry = { servoCount: 1, motors: [{ index: 0, position: [.3, 0, 0], direction: [0, 0, 1], km: .03,
+    joints: [{ servo: 1, axis: [0, 0, 1], origin: [0, 0, 0], ratio: 1 }] }] };
+  const spatial: SpatialPlotConfig = { ...config('m'), actuation: { ...defaultActuationConfig(), model: 'actuator',
+    geometry: { geometry, label: 'Device model', metadataHash: null, capturedAt: '' },
+    servos: { enabled: true, messageName: 'servos', fields: ['s1'], clock: '', count: '', unit: 'rad' } } };
+  try {
+    view.setData(spatial, null); view.setTime(0, true); await vi.advanceTimersByTimeAsync(32);
+    expect(rendered().bodyMarker.visible).toBe(true);
+    expect(rendered().bodyMarker.position.toArray()).toEqual([0, 0, 0]);
+    expect(rendered().bodyMarker.quaternion.toArray()).toEqual([0, 0, 0, 1]);
+    const motor = rendered().scene.getObjectByName('actuator-model')!.children.find(child => child.userData.owner?.kind === 'motor')!;
+    expect(motor.visible).toBe(true);
+    expect(motor.position.toArray()).toEqual([.3, 0, 0]);
+
+    const frames = data(4);
+    frames.attitude.append(1, [0, 0, Math.PI / 2]);
+    view.setData(spatial, frames); view.setTime(1, true); await vi.advanceTimersByTimeAsync(32);
+    expect(rendered().bodyMarker.visible).toBe(true);
+    expect(rendered().bodyMarker.position.toArray()).toEqual([4, 0, 0]);
+    expect(rendered().bodyMarker.quaternion.toArray()).not.toEqual([0, 0, 0, 1]);
+    expect(motor.visible).toBe(true);
+
+    view.setData(spatial, null); await vi.advanceTimersByTimeAsync(32);
+    expect(rendered().bodyMarker.visible).toBe(true);
+    expect(rendered().bodyMarker.position.toArray()).toEqual([0, 0, 0]);
+    expect(rendered().bodyMarker.quaternion.toArray()).toEqual([0, 0, 0, 1]);
+    expect(motor.visible).toBe(true);
+  } finally { dispose(); }
 });
 
 it.each([undefined, 'm', 'cm', 'mm'] as const)('keeps real dimensions while zooming in attitude/position mode with %s units', async unit => {
