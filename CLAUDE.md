@@ -379,6 +379,11 @@ for budget scope, defaults, queue sizes and failure behavior.
   zero means disabled. All six mode-map elements survive editor switches and SET.
   Three-position edits update indices 0..2, 3..4 and 5 only after an explicit choice.
   Receiver enum labels and ranges come from metadata; no board UART table.
+  `rc.tilt.reset` is an optional UINT32 channel mapping in Tilt controls, labeled
+  Reset Roll / Pitch, for zeroing full-actuation attitude targets. Use the current
+  metadata ID and bounds; zero disables the mapping. Editing it only changes the
+  draft until Save changes, and missing/incompatible/read-only definitions disable
+  that control without disabling the other radio settings.
 - `services/mavlink/parameters` shares typed draft parsing. Hammer configuration
   reconciliation lives in `services/mavlink/hammer/parameters`. Match batch field
   names as well as IDs; keep storage errors and

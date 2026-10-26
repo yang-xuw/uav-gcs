@@ -43,6 +43,36 @@ it('uses firmware enum labels and intersects element bounds for a three-position
   expect(supportsThreePositions([1, 1, 1, 2, 2, 3])).toBe(true);
   expect(supportsThreePositions([0, 1, 2, 3, 4, 5])).toBe(false);
 });
+it('binds the optional tilt reset channel by name and validates its device-specific limits', () => {
+  const records = radioParameters();
+  const reset = records.find(record => record.name === 'rc.tilt.reset')!;
+  reset.parameterId = 0x7abc;
+  reset.value = 7;
+  reset.metadata = { defaultValue: 0, min: 0, max: 12 };
+  const snapshot = radioSnapshot(records);
+  expect(snapshot.bindings.tiltReset.param?.parameterId).toBe(0x7abc);
+  expect(configurationValue(snapshot, snapshot.values, 'tiltReset')).toBe(7);
+  expect(channelOptions(snapshot, 'tiltReset')).toEqual(Array.from({ length: 13 }, (_, index) => index));
+  expect(validateRadio(snapshot, { [reset.parameterId]: 0 })).toEqual([]);
+  expect(validateRadio(snapshot, { [reset.parameterId]: 10 })).toEqual([]);
+  for (const value of [-1, 1.5, 13]) expect(validateRadio(snapshot, { [reset.parameterId]: value })).toHaveLength(1);
+});
+it('keeps other radio settings available when tilt reset is missing or has an incompatible definition', () => {
+  const records = radioParameters();
+  const reset = records.find(record => record.name === 'rc.tilt.reset')!;
+  for (const patch of [
+    { paramType: 'HAMMER_PARAM_TYPE_1', valueSize: 1, value: false },
+    { elementCount: 2, valueSize: 8, value: [0, 0] },
+  ]) {
+    const snapshot = radioSnapshot(records.map(record => record === reset ? { ...record, ...patch } : record));
+    expect(snapshot.bindings.tiltReset.error).toContain('Incompatible');
+    expect(configurationValue(snapshot, snapshot.values, 'tiltReset')).toBeUndefined();
+    expect(validateRadio(snapshot, { [records[0].parameterId!]: 2 })).toEqual([]);
+  }
+  const missing = radioSnapshot(records.filter(record => record !== reset));
+  expect(missing.bindings.tiltReset.error).toContain('Not supported');
+  expect(missing.values[reset.parameterId!]).toBeUndefined();
+});
 it('rejects incomplete numeric drafts, malformed arrays, read-only fields and per-element range violations', () => {
   const records = radioParameters(), rate = records.find(record => record.name === 'control.attitude.tilt_rate')!, timeout = records.find(record => record.name === 'rc.timeout_ms')!;
   timeout.metadata!.readOnly = true;

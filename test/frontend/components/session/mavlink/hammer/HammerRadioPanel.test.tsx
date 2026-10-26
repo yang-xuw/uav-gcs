@@ -103,6 +103,58 @@ it('retains incomplete input without writing invalid or out-of-range values', as
   fireEvent.change(screen.getByLabelText('Roll rate limit'), { target: { value: '90' } });
   expect(saveButton().disabled).toBe(false); expect(bridge.save).not.toHaveBeenCalled();
 });
+it('configures the reset switch as an optional channel and saves its discovered ID after an explicit save', async () => {
+  record('rc.tilt.reset').parameterId = 0x7abc;
+  record('rc.tilt.reset').value = 12;
+  await open();
+  fireEvent.click(screen.getByText('Tilt controls'));
+  const reset = screen.getByLabelText('Reset Roll / Pitch channel') as HTMLSelectElement;
+  expect(reset.value).toBe('12');
+  select('Reset Roll / Pitch channel', '10');
+  expect(screen.getByLabelText('Reset Roll / Pitch shares its channel')).toBeTruthy();
+  expect(screen.getByLabelText('Reset Roll / Pitch input').textContent).toBe('988');
+  select('Reset Roll / Pitch channel', '0');
+  expect(screen.queryByLabelText('Reset Roll / Pitch input')).toBeNull();
+  expect(bridge.save).not.toHaveBeenCalled();
+  fireEvent.click(saveButton());
+  await waitFor(() => expect(bridge.save).toHaveBeenCalledOnce());
+  expect(bridge.save.mock.calls[0][4]).toEqual([{ parameterId: 0x7abc, value: 0 }]);
+});
+it('retains a reset-channel draft across page navigation and confirms only verified saves', async () => {
+  const panel = await open();
+  fireEvent.click(screen.getByText('Tilt controls'));
+  select('Reset Roll / Pitch channel', '12');
+  panel.unmount();
+  await open();
+  expect((screen.getByLabelText('Reset Roll / Pitch channel') as HTMLSelectElement).value).toBe('12');
+  fireEvent.click(saveButton());
+  await waitFor(() => expect(bridge.save).toHaveBeenCalledOnce());
+  const reset = record('rc.tilt.reset');
+  expect(bridge.save.mock.calls[0][4]).toEqual([{ parameterId: reset.parameterId, value: 12 }]);
+  const batch = useSessionStore.getState().parameterBatchesBySession.radio[target];
+  act(() => useSessionStore.getState().applyMavlinkParams([{ ...reset, value: 12 }]));
+  expect(draft().edits[reset.parameterId!]).toBe(12);
+  progress({ state: 'complete', items: batch.items.map(item => ({ ...item, state: 'verified' })) });
+  await waitFor(() => expect(draft().edits).toEqual({}));
+});
+it('disables only tilt reset on older firmware or when its metadata marks it read-only', async () => {
+  records = records.filter(param => param.name !== 'rc.tilt.reset');
+  const panel = await open();
+  fireEvent.click(screen.getByText('Tilt controls'));
+  expect(screen.getByLabelText('Reset Roll / Pitch channel')).toHaveProperty('disabled', true);
+  expect(screen.getByText('Not supported by this firmware')).toBeTruthy();
+  expect(screen.getByLabelText('Roll increment channel')).toHaveProperty('disabled', false);
+  panel.unmount();
+  const readOnly = radioParameters().find(param => param.name === 'rc.tilt.reset')!;
+  readOnly.metadata = { ...readOnly.metadata, readOnly: true };
+  act(() => useSessionStore.getState().applyMavlinkParams([readOnly]));
+  await open();
+  expect(screen.getByLabelText('Reset Roll / Pitch channel')).toHaveProperty('disabled', true);
+  expect(screen.getByLabelText('Reset Roll / Pitch channel')).toHaveProperty('title', 'Read-only parameter');
+  select('Roll increment channel', '12');
+  expect(saveButton().disabled).toBe(false);
+  expect(bridge.save).not.toHaveBeenCalled();
+});
 it('does not invent absent parameters and keeps other supported controls usable', async () => {
   records = records.filter(param => param.name !== 'rc.kill');
   await open(); expect((screen.getByLabelText('Emergency stop channel') as HTMLSelectElement).disabled).toBe(true);

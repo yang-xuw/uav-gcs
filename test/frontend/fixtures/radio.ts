@@ -11,6 +11,7 @@ export function radioParameters(sessionId = 'radio'): MavlinkParameterValue[] {
     { name: 'rc.port', value: 1, metadata: { min: 0, max: 5 } },
     { name: 'rc.timeout_ms', value: 100, metadata: { min: 20, max: 1000 } },
     { name: 'control.attitude.tilt_rate', value: [.5, .5], paramType: 'HAMMER_PARAM_TYPE_6', elementCount: 2, valueSize: 8, metadata: { min: [0, 0], max: [6, 6] } },
+    channel('rc.tilt.reset', 0, true),
   ];
   return records.map((record, index) => ({ sessionId, systemId: 2, componentId: 1, protocol: 'hammer', parameterId: 0x2100 + index * 3,
     paramIndex: index, paramCount: records.length, paramType: 'HAMMER_PARAM_TYPE_3', elementCount: 1, valueSize: 4, timestampMs: Date.now(), ...record }) as MavlinkParameterValue);

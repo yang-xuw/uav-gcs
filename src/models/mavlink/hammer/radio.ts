@@ -12,6 +12,7 @@ export const RADIO_FIELDS = {
   tiltRoll: { name: 'rc.tilt.roll', label: 'Roll increment', type: 3, count: 1, channel: true, optional: true },
   tiltPitch: { name: 'rc.tilt.pitch', label: 'Pitch increment', type: 3, count: 1, channel: true, optional: true },
   reuse: { name: 'rc.tilt.reuse', label: 'Reuse Roll / Pitch sticks', type: 3, count: 1, channel: true, optional: true },
+  tiltReset: { name: 'rc.tilt.reset', label: 'Reset Roll / Pitch', type: 3, count: 1, channel: true, optional: true },
   modeMap: { name: 'rc.mode_map', label: 'Flight modes', type: 3, count: 6 },
   deadband: { name: 'rc.deadband', label: 'Centered input deadband', type: 6, count: 1 },
   port: { name: 'rc.port', label: 'Receiver port', type: 3, count: 1, restart: true },

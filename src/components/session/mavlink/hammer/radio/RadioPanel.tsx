@@ -43,7 +43,9 @@ export default function RadioPanel({ device }: { device: ParameterDevice }) {
           <RadioSection>Switches</RadioSection>{(['mode', 'arm', 'actuation', 'kill'] as const).map(key => <ChannelRow key={key} {...controls} fieldKey={key} channels={telemetry.channels} />)}</>}
         {view === 'modes' && <RadioModes {...controls} channels={telemetry.channels} editor={draft?.modeEditor ?? 'six'} setEditor={modeEditor => radio.updateView({ modeEditor })} />}
         {view === 'tilt' && <><RadioSection>Independent tilt inputs</RadioSection>{(['tiltRoll', 'tiltPitch'] as const).map(key => <ChannelRow key={key} {...controls} fieldKey={key} channels={telemetry.channels} />)}
-          <RadioSection>Stick reuse</RadioSection><ChannelRow {...controls} fieldKey="reuse" channels={telemetry.channels} />
+          <RadioSection>Tilt switches</RadioSection><ChannelRow {...controls} fieldKey="reuse" channels={telemetry.channels} />
+          <ChannelRow {...controls} fieldKey="tiltReset" channels={telemetry.channels} />
+          <p className="mt-1 text-2xs text-slate-500">Use the reset switch to zero the Roll and Pitch attitude targets in full actuation.</p>
           <RadioSection>Target angle rate</RadioSection><div className="radio-rate-row"><span className="text-xs text-slate-300">Rate limit</span>{(['Roll', 'Pitch'] as const).map((label, index) => <div key={label}><span className="radio-field-label">{label}</span><RadioNumber {...controls} fieldKey="tiltRate" label={`${label} rate limit`} index={index} unit="°/s" scale={180 / Math.PI} /></div>)}</div>
           <p className="mt-4 text-2xs text-slate-500">Full actuation · Attitude, Altitude and Position modes</p>
         </>}
