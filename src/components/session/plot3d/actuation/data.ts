@@ -1,6 +1,7 @@
 import type { PlotAxisRange } from '../../../../models/plot';
 import type { MotorCommandReference, ServoCommandReference, SpatialActuationConfig, VectorCommandReference } from '../../../../models/spatialActuation';
 import type { Vector3Tuple } from '../../../../models/spatialPlot';
+import { vectorToModelBody } from '../../../../services/spatialCoordinates';
 import { FrameTrackBuilder, type FrameTrack, type ScalarSeries } from '../frames';
 
 type Reference = VectorCommandReference | MotorCommandReference | ServoCommandReference;
@@ -75,6 +76,7 @@ export class ActuationDataBuilder {
 }
 
 export interface ActuationFrame {
+  /** Body FLU vectors; source messages retain their wire-frame values. */
   thrust: Vector3Tuple | null;
   torque: Vector3Tuple | null;
   motors: { values: number[]; unit: 'normalized' | 'rpm' } | null;
@@ -85,7 +87,7 @@ export function sampleActuation(config: SpatialActuationConfig, data: ActuationD
   const vector = (reference: VectorCommandReference | null, track: CommandTrack | null | undefined): Vector3Tuple | null => {
     const values = reference?.enabled && track?.sample(time, freshnessTime);
     if (!values || !reference) return null;
-    return reference.bodyFrame === 'flu' ? [values[0], -values[1], -values[2]] : values.slice(0, 3) as Vector3Tuple;
+    return vectorToModelBody(values, reference.bodyFrame);
   };
   const array = (reference: MotorCommandReference | ServoCommandReference | null, track: CommandTrack | null | undefined) => {
     const values = reference?.enabled && track?.sample(time, freshnessTime);

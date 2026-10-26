@@ -20,8 +20,8 @@ export default function ActuationReadout({ config, data, playback, live, started
   const geometry = config.model === 'actuator' ? config.geometry?.geometry : null;
   return <div className="space-y-1.5 border-t border-slate-800 bg-slate-900/60 px-3 py-2 text-2xs text-slate-400" aria-label="Actuator targets">
     <div className="flex flex-wrap gap-x-5 gap-y-1 font-mono tabular-nums">
-      {config.thrust?.enabled && <span className="text-emerald-400">Thrust cmd: {vector(frame.thrust)}</span>}
-      {config.torque?.enabled && <span className="text-amber-400">Torque cmd: {vector(frame.torque)}</span>}
+      {config.thrust?.enabled && <span className="text-emerald-400">Thrust cmd · FLU: {vector(frame.thrust)}</span>}
+      {config.torque?.enabled && <span className="text-amber-400">Torque cmd · FLU: {vector(frame.torque)}</span>}
     </div>
     {config.motors?.enabled && <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       <span>Motor targets{frame.motors?.unit === 'rpm' ? ' · RPM' : ''}</span>

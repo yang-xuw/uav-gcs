@@ -157,7 +157,11 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 
 PX4 通常选择 `vehicle_local_position` 的 x／y／z 和 `vehicle_attitude` 的 q[0]～q[3]，保持 NED、FRD、Body → World。其他设备可调整世界坐标、机体坐标和旋转方向。
 
-在 **Settings → 3D Plot** 中可以保存世界坐标、机体坐标和旋转方向的默认值，之后新选的位置和姿态参考会自动使用这些设置。每张图可以单独修改；直接切换话题或姿态格式时保留该参考已有的坐标约定。更改全局默认值不会修改已有图表及导入的 UGS 配置。
+在 **Settings → 3D Plot** 中可以保存世界坐标、机体坐标和旋转方向的默认值，用于没有已知协议约定的原始话题。选择原生 MAVLink 的 `LOCAL_POSITION_NED` 时自动使用 NED／m；选择 `ATTITUDE`、`ATTITUDE_QUATERNION` 或 `ATTITUDE_TARGET` 时自动使用 NED／FRD、Body → World，欧拉角为 rad。四元数同时识别 `q1…q4`、`q_0…q_3` 和 `q[0]…q[3]` 字段。
+
+图表设置中的轴选项描述**输入数据**；画布的世界轴统一为 ENU，模型几何、机体 XYZ 轴和三维推力／力矩读数统一为 FLU。Body → World 表示 `v_world = R · v_body`；World → Body 表示输入的是逆变换。欧拉角按内禀 ZYX，即 `Rz(yaw) Ry(pitch) Rx(roll)` 构造，四元数按 Hamilton WXYZ 读取、归一化并进行最短弧插值。标准定义可核对 [MAVLink ATTITUDE](https://mavlink.io/en/messages/common.html#ATTITUDE) 和 [PX4 VehicleAttitude](https://docs.px4.io/main/en/msg_docs/VehicleAttitude)。
+
+已有图表和 UGS 不会被全局设置或自动识别改写。若已有 MAVLink 图表的约定不同，Chart settings 中会提供 **Use MAVLink attitude convention** 或 **Use MAVLink position convention** 恢复按钮；仍允许手动指定。普通原始话题切换或姿态格式切换保留该参考已有的坐标约定。MAVLink 的本地 North/East 只有在飞控具有对应航向参考时才代表地理方向；仅有本地估计时，地图航向不能由这些字段推定。
 
 位置和姿态允许不同采样频率，播放时分别进行位置插值和四元数球面插值；长时间缺数据时断开轨迹并提示缺少参考。HLOG、ULG、HLG 在打开时完整加载数值样本，2D、XY 和 3D 共用缓存，缩放和播放期间无需重新读取文件或切换采样密度。实时数据增量加入缓存；UGS 使用快照中实际保存的样本，旧快照无法补回此前未保存的数据。三维配置、时间和视角随 UGS 保存。
 

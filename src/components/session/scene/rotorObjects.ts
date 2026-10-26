@@ -18,4 +18,3 @@ export function rotorRotationArrow(material: MeshBasicMaterial, rotorRadius: num
   shape.closePath();
   return new Mesh(new ShapeGeometry(shape, 64), material);
 }
-

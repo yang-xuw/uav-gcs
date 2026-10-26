@@ -136,8 +136,9 @@ See [README.md](README.md) for development commands and code entry points,
   context across charts, composites into uPlot's canvas, and releases buffers on teardown.
 - `plot3d/` loads only when a chart switches to 3D. Every source uses the same
   complete numeric cache as 2D plots, with no per-view disk queries. `frames` joins
-  same-timestamp components in Float64 blocks; `pose` converts NED/ENU and FRD/FLU,
-  interpolates position and uses quaternion slerp. `SpatialPlayback` owns time,
+  same-timestamp components in Float64 blocks; `services/spatialCoordinates` converts
+  source conventions to scene ENU and model FLU. `pose` interpolates positions and
+  uses quaternion slerp. `SpatialPlayback` owns time,
   `SpatialScene` owns camera and geometry, and `session/scene/SceneSurface` shares a Three.js
   WebGL context across 3D charts and actuator configuration. Playback frames update the scene/timeline without
   writing the session store each frame. References, cursor, speed and camera are
@@ -449,10 +450,15 @@ for budget scope, defaults, queue sizes and failure behavior.
   converts its degree-based preview at that boundary. `scene/ActuatorModel` is the
   single renderer for rotor disks, spin markers, arms, joints, body axes and HTML
   labels in both views. Editing owns camera normalization/selection; Plot owns
-  the FRD pose, metre scale and target overlays. Readonly labels must not intercept
+  the FLU-to-ENU pose, metre scale and FLU target overlays. Readonly labels must not intercept
   Plot navigation. Keep defaults in `models/vehicleModels`: implement
   `DefaultVehicleModel` and register the definition, without adding scene/UI branches.
   Use stable IDs for persistence; preserve unknown IDs and render the fallback.
+  Standard native MAVLink pose selections use their NED/FRD, body-to-world contract;
+  unknown raw-log topics use preferences. Never rewrite saved reference conventions.
+  Restore incompatible saved MAVLink conventions only through the settings action.
+  Euler rotations are intrinsic ZYX; source quaternions are Hamilton WXYZ, while
+  Three.js constructors use XYZW. All frame flips belong in `spatialCoordinates`.
   Model snapshots read confirmed device parameters, never actuator drafts; file models
   require the active geometry fields but no port table or PWM configuration. Persist
   snapshots and bindings in UGS and validate their shape, units and active chains.

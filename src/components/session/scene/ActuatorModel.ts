@@ -94,7 +94,7 @@ export class ActuatorModel {
         const element = document.createElement('span'); element.className = 'actuator-axis-label';
         element.hidden = true;
         element.textContent = ['X', 'Y', 'Z'][index];
-        element.setAttribute('aria-label', `${element.textContent} axis · ${['forward', 'left', 'up'][index]}`);
+        element.setAttribute('aria-label', `Body FLU · ${element.textContent} ${['forward', 'left', 'up'][index]}`);
         element.style.color = `#${color.getHexString()}`; this.labels.append(element);
         this.axisLabels.push({ element, tip: direction.clone().multiplyScalar(.285) });
       }

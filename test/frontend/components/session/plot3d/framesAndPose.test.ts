@@ -96,7 +96,7 @@ describe('spatial conventions and interpolation', () => {
   it('honours pitch, radians, FRD/FLU and normalizes Hamilton quaternions', () => {
     near(nose(sampleAttitude(track([0], [[0, Math.PI / 2, 0]]), { ...attitude, unit: 'rad' }, 0, false)), [0, 0, 1]);
     const q = sampleAttitude(track([0], [[2, 0, 0, 0]]), { ...quaternion, frame: 'enu', bodyFrame: 'flu' }, 0, false)!;
-    near(new Vector3(0, 0, 1).applyQuaternion(new Quaternion(q[1], q[2], q[3], q[0])).toArray(), [0, 0, -1]);
+    near(new Vector3(0, 0, 1).applyQuaternion(new Quaternion(q[1], q[2], q[3], q[0])).toArray(), [0, 0, 1]);
     expect(sampleAttitude(track([0], [[0, 0, 0, 0]]), quaternion, 0, false)).toBeNull();
   });
   it('takes the short arc across Euler wrap and quaternion sign changes', () => {

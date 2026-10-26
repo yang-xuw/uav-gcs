@@ -47,6 +47,7 @@ export default function SpatialTimeline({ playback, data, config, live, disabled
       <span className="font-mono tabular-nums">{linked ? 'Linked' : range ? `${(time - range.min).toFixed(2)} / ${(range.max - range.min).toFixed(2)} s` : 'No timeline'}
         {(range || linked) && <span className="ml-3">t = {time.toFixed(3)} s</span>}
         <span aria-label="Grid spacing" className="ml-3">Grid: 1 m</span>
+        <span aria-label="Displayed coordinates" className="ml-3">World: ENU · Body: FLU</span>
       </span>
       {available && missing.length > 0 ? <span role="status" className="text-amber-500">{missing.join(' + ')} unavailable at this time</span>
         : <span>{config.position ? `${data?.position?.length.toLocaleString() ?? 0} position frames` : ''}

@@ -199,7 +199,7 @@ export default function SettingsDialog({ open, onClose }: Props) {
       <SettingSection
         icon={Box}
         title="3D Plot"
-        description="Coordinate defaults for new position and attitude references. Each chart can override them."
+        description="Defaults for data without a known coordinate convention. Standard MAVLink references use their message definitions."
       >
         <SettingRow label="World axes" description="NED: North / East / Down. ENU: East / North / Up (Z up).">
           <select

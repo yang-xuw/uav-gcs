@@ -12,6 +12,7 @@ import { buildMessageOptions } from '@src/components/session/plot/channelOptions
 import { hammerTelemetryChannels, hammerTelemetrySamples } from '../../../fixtures/hammerTelemetry.generated';
 import { defaultActuationConfig } from '@src/components/session/plot3d/actuation/config';
 import { defaultVehicleModels } from '@src/models/vehicleModels/registry';
+import { spatialTelemetryMessages } from '../../../fixtures/spatialTelemetry';
 
 const scene = vi.hoisted(() => ({ created: vi.fn(), setData: vi.fn(), setTime: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('@src/components/session/plot3d/SpatialScene', () => ({ SpatialScene: class {
@@ -44,6 +45,28 @@ function Harness({ show = true, initialConfig = initial, save = () => {}, messag
 }
 
 describe('3D chart controls', () => {
+  it('uses MAVLink conventions for new live-message bindings and can restore saved overrides explicitly', () => {
+    useAppPreferencesStore.getState().updatePreferences({ plot3DWorldFrame: 'enu', plot3DBodyFrame: 'flu', plot3DRotationDirection: 'world-to-body' });
+    const save = vi.fn();
+    render(<Harness initialConfig={{ ...initial, spatial: defaultSpatialConfig(false) }} messageOptions={spatialTelemetryMessages} save={save} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
+    fireEvent.change(screen.getByLabelText('Position'), { target: { value: 'LOCAL_POSITION_NED' } });
+    fireEvent.change(screen.getByLabelText('Attitude'), { target: { value: 'ATTITUDE' } });
+    const latest = () => save.mock.lastCall![0].spatial;
+    expect(latest()).toMatchObject({ position: { frame: 'ned', unit: 'm' },
+      attitude: { frame: 'ned', bodyFrame: 'frd', direction: 'body-to-world', unit: 'rad' } });
+    fireEvent.change(screen.getByLabelText('Body axes'), { target: { value: 'flu' } });
+    fireEvent.change(screen.getByLabelText('Angle unit'), { target: { value: 'deg' } });
+    expect(latest().attitude).toMatchObject({ bodyFrame: 'flu', unit: 'deg' });
+    fireEvent.click(screen.getByRole('button', { name: 'Use MAVLink attitude convention' }));
+    expect(latest().attitude).toMatchObject({ bodyFrame: 'frd', unit: 'rad' });
+    expect(screen.queryByRole('button', { name: 'Use MAVLink attitude convention' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Position axes'), { target: { value: 'enu' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Use MAVLink position convention' }));
+    expect(latest().position.frame).toBe('ned');
+    fireEvent.change(screen.getByLabelText('Attitude'), { target: { value: 'ATTITUDE_TARGET' } });
+    expect(latest().attitude).toMatchObject({ kind: 'quaternion', w: 'mavlink.ATTITUDE_TARGET.q_0', z: 'mavlink.ATTITUDE_TARGET.q_3' });
+  });
   it('offers registered default models and preserves unavailable IDs until a replacement is selected', () => {
     const save = vi.fn();
     render(<Harness initialConfig={{ ...initial, spatial: { ...initial.spatial!,

@@ -40,7 +40,9 @@ export function inferPosition(message: PlotMessageOption): PositionReference {
 
 export function inferAttitude(message: PlotMessageOption, preferred?: 'euler' | 'quaternion'): AttitudeReference {
   const quaternion = findFields(message, [
-    ...['q', 'quat', 'quaternion', 'orientation', 'q_d'].map(prefix => [0, 1, 2, 3].map(index => `${prefix}[${index}]`)),
+    ...['q', 'quat', 'quaternion', 'orientation', 'q_d'].flatMap(prefix => [
+      [0, 1, 2, 3].map(index => `${prefix}[${index}]`), [0, 1, 2, 3].map(index => `${prefix}_${index}`),
+    ]),
     ['q1', 'q2', 'q3', 'q4'], ['qw', 'qx', 'qy', 'qz'], ['w', 'x', 'y', 'z'],
   ]);
   const base = { messageName: message.messageName, frame: 'ned' as const, bodyFrame: 'frd' as const, direction: 'body-to-world' as const };

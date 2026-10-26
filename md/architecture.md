@@ -201,11 +201,15 @@ WebGL 不可用、初始化或分配失败、坐标超出支持范围时，二�
 
 `PlotChartConfig.spatial` 保存独立的位置、姿态绑定，以及时间、倍速、实时跟随和相机。位置支持本地 NED／ENU 与长度单位；姿态支持 ZYX 欧拉角、Hamilton WXYZ 四元数、FRD／FLU 机体轴和旋转方向。每个参考内部只组合同一时间戳的完整分量，再沿各自时间线做线性位置插值与四元数球面插值。不同参考采用时间范围并集；长缺口不插值，实时末端仅在有限时效内保持最新值，缺失参考明确提示。
 
+`services/spatialCoordinates.ts` 是绘图坐标转换的唯一入口：世界坐标转为场景 ENU，姿态输出模型 FLU→场景 ENU 的 Hamilton 四元数，推力和力矩转为机体 FLU。姿态关系为 `R_scene,model = C_scene,world · R_world,body · C_body,model`；逆向输入先取逆，欧拉角采用 `Rz(yaw) Ry(pitch) Rx(roll)`。模型不再通过额外的 180° 父节点旋转补偿 FRD/FLU。舵机角度是绕其关节轴的标量，不随坐标换基改变符号。
+
+`services/mavlink/common/spatialConventions.ts` 仅根据原生 MAVLink 通道识别标准位置／姿态约定，不能凭原始日志的话题同名套用。新选标准消息优先采用协议定义，未知消息使用用户默认值；已保存图表不迁移坐标含义，仅在设置中提供显式恢复入口。`POSITION_TARGET_LOCAL_NED` 的帧和有效轴还取决于逐帧字段，不能仅凭名称推断为绝对 NED。
+
 三维图从共享完整样本缓存增量组帧；完成后的文件帧通过弱引用缓存复用，切换页面无需重新组装。会话代次、清空操作或参考字段改变时使旧帧缓存失效。读取链路与日志格式无关；旧 UGS 只能恢复归档中实际保留的样本。
 
 三维控制目标保存在 `SpatialPlotConfig.actuation`，向量、数组、有效数量、单位和采样时钟各自绑定通道。`plot3d/actuation` 增量组装同帧分量，按游标取前值；重复设备时间戳保留原始元组和首次接收时间，超过有效期则隐藏目标。它与位置／姿态的时间范围取并集，复用播放和跨视图时间联动。实时跟随额外检查本机时钟，使整个链路停止后也能标出过期；不会把开机时间直接当作本机时间轴。
 
-`services/actuatorGeometry.ts` 统一计算 FLU、米、弧度的倾转链；Actuator 编辑器在入口转换角度单位，Plot 按目标角直接使用。`components/session/scene/ActuatorModel` 是两处唯一的机体绘制实现，负责圆盘、旋转箭头、机臂、关节、机体轴及屏幕标签。ActuatorScene 负责编辑选择与归一化相机；Plot 的 ActuationObjects 负责 FLU→FRD、真实尺寸与控制目标图层，SpatialScene 负责轨迹和世界姿态。Plot 的标签只读，不阻挡轨道操作。
+`services/actuatorGeometry.ts` 统一计算 FLU、米、弧度的倾转链；Actuator 编辑器在入口转换角度单位，Plot 按目标角直接使用。`components/session/scene/ActuatorModel` 是两处唯一的机体绘制实现，负责圆盘、旋转箭头、机臂、关节、机体轴及屏幕标签。ActuatorScene 负责编辑选择与归一化相机；Plot 的 ActuationObjects 使用同一 FLU 机体系，负责真实尺寸与控制目标图层，SpatialScene 负责轨迹和世界姿态。Plot 的标签只读，不阻挡轨道操作。
 
 默认模型通过 `models/vehicleModel.ts` 的 `DefaultVehicleModel` 定义稳定 ID、名称、参考尺寸、几何和可选机身线条，再加入 `models/vehicleModels/registry.ts`。模型选项直接来自注册表，新增定义无需修改绘图或下拉框分支。默认模型的 XY 外廓按参考尺寸缩放；设备模型直接使用米制坐标。`Quadrotor(default)` 参考尺寸为 20 cm。UGS 保存 `defaultModelId`；旧归档缺少 ID 时选择默认四旋翼，未知 ID 保留并提示回退。旧实体模型与 Plot 专用四旋翼绘制已移除。
 

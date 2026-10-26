@@ -8,7 +8,8 @@ import type { SpatialCameraState, SpatialPlotConfig, Vector3Tuple } from '../../
 import { THEME_CHANGE_EVENT } from '../../../services/theme';
 import type { SpatialData } from './data';
 import type { FrameTrack } from './frames';
-import { positionScale, sampleAttitude, samplePosition, worldPosition } from './pose';
+import { positionScale, sampleAttitude, samplePosition } from './pose';
+import { positionToScene } from '../../../services/spatialCoordinates';
 import { axisLabel, createMeterGrid, disposeSceneObject } from './sceneObjects';
 import { SceneSurface } from '../scene/SceneSurface';
 import { ActuationObjects } from './actuation/ActuationObjects';
@@ -142,7 +143,7 @@ export class SpatialScene {
       this.builtFrames = 0; this.segmentEnds = []; this.bounds.makeEmpty();
       const previousOrigin = this.origin.clone();
       this.origin.set(0, 0, 0);
-      if (track?.length && config.position) this.origin.fromArray(worldPosition(track.values(0), config.position.frame, positionScale(config.position)));
+      if (track?.length && config.position) this.origin.fromArray(positionToScene(track.values(0), config.position.frame, positionScale(config.position)));
       if (this.manualCamera) {
         const shift = previousOrigin.sub(this.origin);
         this.camera.position.add(shift); this.controls.target.add(shift);
@@ -156,7 +157,7 @@ export class SpatialScene {
     }
     if (track && config.position && track.length > this.builtFrames) {
       const previousCount = this.segmentEnds.length;
-      const point = (index: number) => new Vector3().fromArray(worldPosition(track.values(index), config.position!.frame, positionScale(config.position!))).sub(this.origin);
+      const point = (index: number) => new Vector3().fromArray(positionToScene(track.values(index), config.position!.frame, positionScale(config.position!))).sub(this.origin);
       for (let index = this.builtFrames; index < track.length; index++) {
         const current = point(index);
         if (![current.x, current.y, current.z].every(value => Number.isFinite(value) && Math.abs(value) < 1e30)) throw new Error('Position span is too large for the 3D view.');
@@ -224,7 +225,7 @@ export class SpatialScene {
     this.marker.position.copy(point);
     this.actuation.root.position.copy(point);
     if (attitude) this.actuation.root.quaternion.set(attitude[1], attitude[2], attitude[3], attitude[0]);
-    else if (standalone) this.actuation.root.quaternion.set(1, 0, 0, 0);
+    else if (standalone) this.actuation.root.quaternion.identity();
     const actuation = commands ?? fallbackActuation;
     this.actuation.update(actuation, sampleActuation(actuation, this.data?.actuation ?? null, time, freshnessTime));
     if (this.actuation.root.visible && !this.manualCamera && !config.camera) {

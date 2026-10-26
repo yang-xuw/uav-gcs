@@ -17,7 +17,7 @@ function setArrow(arrow: ArrowHelper, vector: Vector3Tuple | null, scale: number
   arrow.setLength(shown, Math.min(shown * .25, .06), Math.min(shown * .12, .025));
 }
 
-/** Converts the shared FLU model to Plot's FRD pose and adds telemetry overlays. */
+/** Adds body FLU telemetry overlays to the shared model. The parent supplies its world pose. */
 export class ActuationObjects {
   readonly root = new Group();
   private presentation = new Group();
@@ -33,8 +33,8 @@ export class ActuationObjects {
 
   constructor(labels?: HTMLElement) {
     this.root.name = 'plot-airframe';
+    this.thrust.name = 'thrust-command'; this.torque.name = 'torque-command';
     this.model = new ActuatorModel(labels);
-    this.presentation.rotation.x = Math.PI;
     this.presentation.add(this.model.root);
     this.root.add(this.presentation, this.thrust, this.torque);
     this.thrust.visible = this.torque.visible = false;

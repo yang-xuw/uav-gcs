@@ -26,8 +26,8 @@ it('uses native decoded channels, logical counts and wire units without inventin
   expect(messages).toHaveLength(3);
   expect(messages[0].mavlinkSource).toMatchObject({ peerId: 'device', systemId: 7, componentId: 2 });
   const frame = sampleActuation(config, data, 100.002);
-  expect(frame.thrust![2]).toBeCloseTo(-.6);
-  expect(frame.torque).toEqual([2.5, -3, .25]);
+  expect(frame.thrust![2]).toBeCloseTo(.6);
+  expect(frame.torque).toEqual([2.5, 3, -.25]);
   expect(frame.motors).toEqual({ values: [.25, .5, .75], unit: 'normalized' });
   expect(frame.servos).toEqual([.5, -.25]);
   expect(sampleActuation(config, data, 99).thrust).toBeNull();
@@ -65,7 +65,7 @@ it('retains RPM as RPM and rejects unknown units, invalid counts and out-of-rang
 it('keeps a joint angle sign while converting explicit FLU vectors and degree-valued servo logs', () => {
   const { config, data } = telemetry();
   const frame = sampleActuation({ ...config, thrust: { ...config.thrust, bodyFrame: 'flu' }, servos: { ...config.servos, unit: 'deg' } }, data, 100.002);
-  expect(frame.thrust![2]).toBeCloseTo(.6);
+  expect(frame.thrust![2]).toBeCloseTo(-.6);
   expect(frame.servos![1]).toBeCloseTo(-.25 * Math.PI / 180);
 });
 

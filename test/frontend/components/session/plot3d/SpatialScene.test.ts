@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { Box3, Mesh, PerspectiveCamera, Scene, ShaderMaterial, SphereGeometry, Vector3 } from 'three';
+import { ArrowHelper, Box3, Mesh, PerspectiveCamera, Quaternion, Scene, ShaderMaterial, SphereGeometry, Vector3 } from 'three';
 import { SpatialScene } from '@src/components/session/plot3d/SpatialScene';
 import { ActuationObjects } from '@src/components/session/plot3d/actuation/ActuationObjects';
 import { FrameTrack } from '@src/components/session/plot3d/frames';
 import { defaultSpatialConfig } from '@src/components/session/plot3d/config';
 import type { SpatialPlotConfig } from '@src/models/spatialPlot';
+import { defaultActuationConfig } from '@src/components/session/plot3d/actuation/config';
+import { ActuationDataBuilder } from '@src/components/session/plot3d/actuation/data';
 
 const surface = vi.hoisted(() => ({ draw: vi.fn(), release: vi.fn() }));
 vi.mock('@src/components/session/scene/SceneSurface', () => ({ SceneSurface: { acquire: () => ({ surface, release: surface.release }) } }));
@@ -53,6 +55,43 @@ function data(distance = 0) {
   attitude.append(0, [0, 0, 0]); position.append(0, [0, 0, 0]); position.append(1, [distance, 0, 0]);
   return { position, attitude, range: { min: 0, max: 1 }, revision: 'test' };
 }
+
+it('places FLU rotor geometry and FRD command arrows in the same NED-derived world pose', async () => {
+  const { view, rendered, dispose } = createView();
+  try {
+    const position = new FrameTrack(3), attitude = new FrameTrack(3);
+    position.append(0, [10, 20, -30]); position.append(1, [11, 22, -33]);
+    attitude.append(0, [0, 0, 0]); attitude.append(1, [0, 0, Math.PI / 2]);
+    const actuation = { ...defaultActuationConfig(), model: 'actuator' as const,
+      geometry: { label: 'Single rotor', capturedAt: '', metadataHash: null, geometry: { servoCount: 0,
+        motors: [{ index: 0, position: [.2, .1, 0] as [number, number, number], direction: [0, 0, 1] as [number, number, number], km: .03, joints: [] }] } },
+      thrust: { enabled: true, messageName: 'thrust', fields: ['tx', 'ty', 'tz'] as [string, string, string], clock: '', bodyFrame: 'frd' as const, scale: 1 },
+      torque: { enabled: true, messageName: 'torque', fields: ['rx', 'ry', 'rz'] as [string, string, string], clock: '', bodyFrame: 'frd' as const, scale: 1 },
+    };
+    const values = { tx: 0, ty: 0, tz: -.6, rx: 0, ry: 0, rz: 1 };
+    const commands = new ActuationDataBuilder().update(actuation, new Map(Object.entries(values).map(([key, value]) => [key,
+      { identity: {}, length: 2, at: (index: number) => ({ time: index, value }) }])));
+    const spatial = { ...config('m'), position: { ...config('m').position!, frame: 'ned' as const },
+      attitude: { ...config().attitude!, frame: 'ned' as const }, actuation };
+    view.setData(spatial, { position, attitude, actuation: commands, revision: 'known-pose', range: { min: 0, max: 1 } });
+    view.setTime(1, true); await vi.advanceTimersByTimeAsync(32);
+    const { scene, bodyMarker } = rendered();
+    const near = (actual: number[], expected: number[]) => expected.forEach((value, index) => expect(actual[index]).toBeCloseTo(value, 8));
+    near(bodyMarker.position.toArray(), [2, 1, 3]);
+    const motor = scene.getObjectByName('actuator-model')!.children.find(child => child.userData.owner?.kind === 'motor')!;
+    near(motor.getWorldPosition(new Vector3()).toArray(), [2.2, 1.1, 3]);
+    near(new Vector3(0, 0, 1).applyQuaternion(motor.getWorldQuaternion(new Quaternion())).toArray(), [0, 0, 1]);
+    for (const [name, expected] of [['thrust-command', [0, 0, 1]], ['torque-command', [0, 0, -1]]] as const) {
+      const arrow = scene.getObjectByName(name) as ArrowHelper;
+      expect(arrow.visible).toBe(true);
+      near(new Vector3(0, 1, 0).applyQuaternion(arrow.getWorldQuaternion(new Quaternion())).toArray(), [...expected]);
+    }
+    view.setData({ ...spatial, position: null, attitude: null }, { position: null, attitude: null, actuation: commands, revision: 'body', range: { min: 0, max: 1 } });
+    view.setTime(1, true); await vi.advanceTimersByTimeAsync(32);
+    near(rendered().bodyMarker.quaternion.toArray(), [0, 0, 0, 1]);
+    near(motor.getWorldPosition(new Vector3()).toArray(), [.2, .1, 0]);
+  } finally { dispose(); }
+});
 
 it('builds a 20 cm schematic quadrotor with a nose marker, in metre coordinates', () => {
   const objects = new ActuationObjects();

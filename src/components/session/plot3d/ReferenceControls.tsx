@@ -2,11 +2,11 @@ import type { PlotFieldOption } from '../../../models/plot';
 
 const selectClass = 'h-7 min-w-0 w-full rounded-md border border-slate-700 bg-slate-950 px-1.5 text-xs text-slate-200 outline-none focus:border-emerald-500';
 
-export function Choice({ label, value, choices, onChange }: {
-  label: string; value: string; choices: readonly (readonly [string, string])[]; onChange: (value: string) => void;
+export function Choice({ label, value, choices, onChange, title }: {
+  label: string; value: string; choices: readonly (readonly [string, string])[]; onChange: (value: string) => void; title?: string;
 }) {
   return <label className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
-    <span>{label}</span><select aria-label={label} className={selectClass} value={value} onChange={event => onChange(event.target.value)}>
+    <span>{label}</span><select aria-label={label} title={title} className={selectClass} value={value} onChange={event => onChange(event.target.value)}>
       {choices.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
     </select>
   </label>;
@@ -26,4 +26,3 @@ export function Fields({ fields, bindings, onChange, prefix = '' }: {
     </label>)}
   </div>;
 }
-
