@@ -35,11 +35,6 @@ export default function ParameterBrowser({ device, metadataOverrides = EMPTY_OVE
   const searched = useMemo(() => params.filter(param => matchesParameter(param, meta(param), query.trim().toLowerCase())), [params, meta, query]);
   const groups = useMemo(() => parameterGroups(searched, meta), [searched, meta]);
   const filtered = useMemo(() => searched.filter(param => { const path = parameterGroupParts(param, meta(param)).join('/'); return !group || path === group || path.startsWith(`${group}/`); }), [searched, meta, group]);
-  const grouped = useMemo(() => {
-    const grouped = new Map<string, MavlinkParameterValue[]>();
-    for (const param of filtered) { const path = parameterGroupParts(param, meta(param)).join(' / '); const list = grouped.get(path); if (list) list.push(param); else grouped.set(path, [param]); }
-    return [...grouped].map(([group, params]) => ({ group, params }));
-  }, [filtered, meta]);
   const selected = params.find(param => mavlinkParamKey(param) === selectedKey) ?? (selectedKey === null ? filtered[0] : undefined);
   const total = activity?.total ?? params.reduce((total, param) => Math.max(total, param.paramCount), 0);
   const received = loading ? activity?.received ?? 0 : params.filter(param => param.value !== null || param.readError).length;
@@ -84,7 +79,7 @@ export default function ParameterBrowser({ device, metadataOverrides = EMPTY_OVE
     <div className="parameter-body min-h-0 flex-1">
       <ParameterGroups groups={groups} selected={group} total={searched.length} onSelect={path => { setGroup(path); setSelectedKey(null); }} />
       <div className={`parameter-main min-h-0 min-w-0 ${selected ? 'has-detail' : ''}`}>
-        {filtered.length > 0 ? <VirtualParameterList groups={grouped} metadata={metadata} editingKey={selected ? mavlinkParamKey(selected) : null} resetKey={`${query}:${group}:${source?.key}`}
+        {filtered.length > 0 ? <VirtualParameterList params={filtered} metadata={metadata} editingKey={selected ? mavlinkParamKey(selected) : null} resetKey={`${query}:${group}:${source?.key}`}
           renderParameter={param => {
             const key = mavlinkParamKey(param), details = meta(param), summary = details.summary ?? details.description?.split('\n')[0];
             return <button type="button" onClick={() => setSelectedKey(key)} aria-pressed={selected && mavlinkParamKey(selected) === key} title={param.name}

@@ -4,37 +4,27 @@ import type { ParameterMetadata } from '../../../../models/parameters';
 import type { MavlinkParameterValue } from '../../../../models/session';
 import { mavlinkParamKey } from '../../../../store/session/mavlinkStats';
 
-type Row = { kind: 'group'; key: string; group: string; count: number; }
-  | { kind: 'parameter'; key: string; group: string; param: MavlinkParameterValue; };
-
 interface Props {
-  groups: { group: string; params: MavlinkParameterValue[]; }[];
+  params: MavlinkParameterValue[];
   metadata: Record<string, ParameterMetadata>;
   editingKey: string | null;
   resetKey: string;
-  renderParameter: (param: MavlinkParameterValue, group: string) => ReactNode;
+  renderParameter: (param: MavlinkParameterValue) => ReactNode;
 }
 
-export default function VirtualParameterList({ groups, metadata, editingKey, resetKey, renderParameter }: Props) {
+export default function VirtualParameterList({ params, metadata, editingKey, resetKey, renderParameter }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 420, resetKey });
   if (viewport.resetKey !== resetKey) setViewport({ ...viewport, resetKey, top: 0 });
-  const { rows, heights, byKey } = useMemo(() => {
-    const rows: Row[] = [];
+  const { heights, byKey } = useMemo(() => {
     const heights = new RowHeightIndex();
     const byKey = new Map<string, number>();
-    for (const group of groups) {
-      rows.push({ kind: 'group', key: `group:${group.group}`, group: group.group, count: group.params.length });
-      heights.append(28);
-      for (const param of group.params) {
-        const key = mavlinkParamKey(param);
-        byKey.set(key, rows.length);
-        rows.push({ kind: 'parameter', key, group: group.group, param });
-        heights.append(metadata[param.name]?.summary || metadata[param.name]?.description ? 52 : 40);
-      }
-    }
-    return { rows, heights, byKey };
-  }, [groups, metadata]);
+    params.forEach((param, index) => {
+      byKey.set(mavlinkParamKey(param), index);
+      heights.append(metadata[param.name]?.summary || metadata[param.name]?.description ? 52 : 40);
+    });
+    return { heights, byKey };
+  }, [params, metadata]);
 
   useLayoutEffect(() => {
     const element = host.current;
@@ -52,7 +42,7 @@ export default function VirtualParameterList({ groups, metadata, editingKey, res
 
   const top = Math.min(viewport.top, Math.max(0, heights.total - viewport.height));
   const first = heights.indexAt(Math.max(0, top - 200));
-  const last = Math.min(rows.length, heights.indexAt(top + viewport.height + 200) + 1);
+  const last = Math.min(params.length, heights.indexAt(top + viewport.height + 200) + 1);
   const visible = new Set(Array.from({ length: Math.max(0, last - first) }, (_, offset) => first + offset));
   // Keep the focused editor mounted when it scrolls outside the viewport.
   const editorIndex = editingKey ? byKey.get(editingKey) : undefined;
@@ -66,13 +56,9 @@ export default function VirtualParameterList({ groups, metadata, editingKey, res
     </div>
     <div className="relative" style={{ height: heights.total }}>
       {[...visible].sort((a, b) => a - b).map(index => {
-        const row = rows[index];
-        return <div key={row.key} className="absolute left-0 right-0" style={{ top: heights.offset(index), height: heights.offset(index + 1) - heights.offset(index) }}>
-          {row.kind === 'group'
-            ? <div className="h-full bg-slate-900/45 px-3 py-1.5 text-2xs text-slate-500">
-              {row.group}<span className="ml-2 font-mono text-slate-600">{row.count}</span>
-            </div>
-            : renderParameter(row.param, row.group)}
+        const param = params[index];
+        return <div key={mavlinkParamKey(param)} className="absolute left-0 right-0" style={{ top: heights.offset(index), height: heights.offset(index + 1) - heights.offset(index) }}>
+          {renderParameter(param)}
         </div>;
       })}
     </div>

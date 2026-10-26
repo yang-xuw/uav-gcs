@@ -351,9 +351,10 @@ for budget scope, defaults, queue sizes and failure behavior.
   Session/peer reconnects allow a fresh read; stale command errors cannot overwrite it.
   File sessions, GCS heartbeats and disconnected peers do not trigger reads.
 - Hammer names form parent/child groups; PX4 uses metadata groups and puts missing
-  definitions in Uncategorized, with no prefix-based inference. Parameter
-  rows are virtualized, with a separate detail/editor that stays mounted while
-  scrolling. Protocol and metadata selectors live in the options popover.
+  definitions in Uncategorized, with no prefix-based inference. Groups appear only
+  in the sidebar; the virtualized parameter list shows full names without group
+  header rows. A separate detail/editor stays mounted while scrolling. Protocol
+  and metadata selectors live in the options popover.
 - Enum editors synchronize a current-option dropdown with direct numeric input.
   Save validates and writes directly without a confirmation dialog; device
   acknowledgement handling still determines the resulting status.
