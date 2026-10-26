@@ -2,6 +2,7 @@ import { mockIPC } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
+import { Scene, Vector3 } from 'three';
 import '../../../../src/index.css';
 import WorkspaceSidebar from '../../../../src/components/WorkspaceSidebar';
 import SessionToolbar from '../../../../src/components/session/SessionToolbar';
@@ -17,8 +18,16 @@ import { useSessionEvents } from '../../../../src/services/useSessionEvents';
 import { applyTheme } from '../../../../src/services/theme';
 import { useSessionStore } from '../../../../src/store/useSessionStore';
 import { actuatorDefinitions, actuatorParameters } from '../../fixtures/actuators';
+import { SceneSurface } from '@src/components/session/scene/SceneSurface';
 
 type BatchRequest = { batchId: string; systemId: number; componentId: number; baseline: Array<{ parameterId: number; value: ParameterValue }>; writes: Array<{ parameterId: number; value: ParameterValue }> };
+let renderedScene: Scene | null = null;
+const draw = SceneSurface.prototype.draw;
+SceneSurface.prototype.draw = function (...args) { renderedScene = args[0]; draw.apply(this, args); };
+function motorDirection(index: number): Vector3 | null {
+  const motor = renderedScene?.getObjectByName('actuator-model')?.children.find(object => object.userData.owner?.kind === 'motor' && object.userData.owner.index === index);
+  return motor ? new Vector3(0, 0, 1).applyQuaternion(motor.quaternion) : null;
+}
 const data = actuatorParameters(), base = { sessionId: 'actuators', generation: 0 };
 let readCount = 0, lastBatch: BatchRequest | null = null;
 const deliver = (event: SessionEvent) => emit('session-event', event);
@@ -142,8 +151,21 @@ async function run() {
     assert([...options.options].map(option => option.value).join(',') === '150,300,600,1200', 'DShot options were not generated from metadata');
     document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await settle();
     await select('servo:1');
+    const beforePreview = motorDirection(0)!.clone();
+    let intermediateUpdates = 0;
+    for (const angle of [-50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50]) {
+      change(control<HTMLInputElement>('Preview servo angle'), String(angle));
+      await frame();
+      if (motorDirection(0)!.distanceTo(beforePreview) > .01) intermediateUpdates++;
+    }
+    assert(intermediateUpdates > 2, 'Continuous slider input did not update the model while dragging');
+    const finalDirection = new Vector3(Math.sin(50 * Math.PI / 180), 0, Math.cos(50 * Math.PI / 180));
+    await until(() => (motorDirection(0)?.distanceTo(finalDirection) ?? Infinity) < 1e-6);
+    control<HTMLButtonElement>('Reset preview angles').click();
+    await until(() => (motorDirection(0)?.distanceTo(new Vector3(0, 0, 1)) ?? Infinity) < 1e-6);
     change(control<HTMLInputElement>('Preview servo angle'), '30');
     await until(() => Boolean(document.body.textContent?.includes('1667 μs')));
+    await until(() => (motorDirection(0)?.distanceTo(new Vector3(.5, 0, Math.sqrt(.75))) ?? Infinity) < 1e-6);
     assert(useSessionStore.getState().configurationBySession.actuators.targets['local:2/1'].preview[1] === 30, 'Preview angle did not persist');
     result.kinematicPreview = true;
     button('Outputs').click(); await settle();

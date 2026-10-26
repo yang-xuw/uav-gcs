@@ -450,6 +450,10 @@ for budget scope, defaults, queue sizes and failure behavior.
   Geometry IDs use bases 0x0800 through 0x0860 in steps of 0x10; check names and shapes
   before binding reused IDs. The 192-byte arrays use existing whole-value Hammer reads/writes.
   Preview geometry uses the applied logical angle; reverse affects PWM only.
+  Servo preview keeps one animation clock while slider targets or parameter objects
+  change. Stop only when the limited angle reaches its clamped target; a zero-time
+  first frame or trim saturation does not mean completion. Cancel pending frames on
+  unmount, and verify model geometry during continuous input as well as after release.
 - Actuator layout uses one orbit camera, initially at negative X/negative Y/positive Z
   (rear right). Set Z-up before constructing OrbitControls, which caches the up axis.
   Label body XYZ axes and draw motor spin arrows in the thrust-normal plane; positive
