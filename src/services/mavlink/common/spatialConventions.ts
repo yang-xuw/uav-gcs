@@ -6,13 +6,18 @@ export interface SpatialMessageConventions {
   attitude?: Pick<AttitudeReference, 'frame' | 'bodyFrame' | 'direction'>;
 }
 
-/** Only native MAVLink channels carry this contract; a similarly named raw-log topic does not. */
-export function mavlinkSpatialConventions(message: PlotMessageOption | undefined): SpatialMessageConventions | null {
+/** A similarly named raw-log topic does not carry the native MAVLink contract. */
+export function nativeMavlinkMessageName(message: PlotMessageOption | undefined): string | null {
   if (!message) return null;
   const name = message.sourceMessageName ?? message.messageName;
   const native = Boolean(message.mavlinkSource) || message.fields.some(field =>
     field.channelKey.match(/(?:^|:)mavlink\.([A-Z][A-Z0-9_]*)(?:\/\d+\/\d+)?\./)?.[1] === name);
-  if (!native) return null;
+  return native ? name : null;
+}
+
+export function mavlinkSpatialConventions(message: PlotMessageOption | undefined): SpatialMessageConventions | null {
+  const name = nativeMavlinkMessageName(message);
+  if (!name) return null;
   if (name === 'LOCAL_POSITION_NED') return { position: { frame: 'ned', unit: 'm' } };
   if (['ATTITUDE', 'ATTITUDE_QUATERNION', 'ATTITUDE_TARGET'].includes(name)) {
     return { attitude: { frame: 'ned', bodyFrame: 'frd', direction: 'body-to-world' } };

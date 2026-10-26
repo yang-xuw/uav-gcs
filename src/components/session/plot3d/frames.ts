@@ -21,15 +21,16 @@ export class FrameTrack {
   generation = 0;
   private intervals: number[] = [];
   gapSeconds = 0.5;
+  private preserveGaps: boolean;
 
-  constructor(components: number) { this.components = components; }
+  constructor(components: number, preserveGaps = false) { this.components = components; this.preserveGaps = preserveGaps; }
 
   clear(): void {
     this.chunks = []; this.length = 0; this.generation++; this.intervals = []; this.gapSeconds = 0.5;
   }
 
   append(time: number, values: readonly number[]): void {
-    if (!Number.isFinite(time) || values.length !== this.components || values.some(value => !Number.isFinite(value))) return;
+    if (!Number.isFinite(time) || values.length !== this.components || !this.preserveGaps && values.some(value => !Number.isFinite(value))) return;
     const previous = this.time(this.length - 1);
     if (previous !== undefined && time > previous && this.intervals.length < 64) {
       this.intervals.push(time - previous);

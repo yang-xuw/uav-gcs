@@ -16,6 +16,8 @@ import { useSessionAnalysis } from '../analysis/useSessionAnalysis';
 import { useActuationData } from './actuation/useActuationData';
 import { actuationBindingKey, geometryMatchesTargets } from './actuation/config';
 import ActuationReadout from './actuation/ActuationReadout';
+import { desiredBindingKey, desiredReferenceKeys } from './desired/config';
+import { useDesiredData } from './desired/useDesiredData';
 
 const actionClass = 'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-800 hover:text-slate-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-emerald-500';
 
@@ -56,19 +58,25 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
   const source = useSpatialData({ ...props, config: spatial, generation: props.generation ?? 0, sourceReady: props.sourceReady ?? true });
   const scope = JSON.stringify([props.sessionId, props.generation, props.clearEpoch, props.sessionStartedAtMs, timelineMode]);
   const actuation = useActuationData(spatial.actuation, props.sampleMap, scope, live ? props.sessionStartedAtMs : 0, props.sourceReady ?? true, !live);
+  const desired = useDesiredData(spatial.desired, props.sampleMap, scope, live ? props.sessionStartedAtMs : 0, props.sourceReady ?? true, !live);
   const data = useMemo(() => {
-    if (!source.data && !actuation) return null;
-    const ranges = [source.data?.range, actuation?.range].filter(range => range != null);
+    if (!source.data && !actuation && !desired) return null;
+    const ranges = [source.data?.range, actuation?.range, desired?.range].filter(range => range != null);
     return {
       position: source.data?.position ?? null, attitude: source.data?.attitude ?? null,
       range: ranges.length ? { min: Math.min(...ranges.map(range => range.min)), max: Math.max(...ranges.map(range => range.max)) } : null,
-      revision: source.data?.revision ?? scope, actuation,
+      revision: source.data?.revision ?? scope, actuation, desired,
     };
-  }, [source.data, actuation, scope]);
+  }, [source.data, actuation, desired, scope]);
+  const hasDesired = Boolean(spatial.desired?.position || spatial.desired?.attitude);
+  const desiredValidityMissing = [spatial.desired?.position, spatial.desired?.attitude].some(reference => {
+    const validity = reference?.validity;
+    return validity && [validity.mask, ...('frame' in validity ? [validity.frame] : [])].some(key => !messageOptions.some(message => message.fields.some(field => field.channelKey === key)));
+  });
   const hasTargets = Boolean(spatial.actuation && [spatial.actuation.thrust, spatial.actuation.torque, spatial.actuation.motors, spatial.actuation.servos].some(reference => reference?.enabled));
   const hasGeometry = geometryMatches && spatial.actuation?.model === 'actuator' && Boolean(spatial.actuation.geometry);
   const sourceKey = JSON.stringify([props.sessionId, props.generation, props.clearEpoch, props.sessionStartedAtMs,
-    timelineMode, positionKeys(spatial.position), attitudeKeys(spatial.attitude), spatial.attitude?.kind, actuationBindingKey(spatial.actuation)]);
+    timelineMode, positionKeys(spatial.position), attitudeKeys(spatial.attitude), spatial.attitude?.kind, actuationBindingKey(spatial.actuation), desiredBindingKey(spatial.desired)]);
 
   useEffect(() => {
     try {
@@ -99,12 +107,12 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
       const current = latest.current;
       const live = current.props.timelineMode === 'runtime-relative';
       if (time === null) return;
-      if (current.spatial.actuation) scene.current?.setTime(time, live,
+      if (current.spatial.actuation || current.spatial.desired) scene.current?.setTime(time, live,
         live && state.followLive ? Math.max(time, (Date.now() - current.props.sessionStartedAtMs) / 1000) : time);
       else scene.current?.setTime(time, live);
     };
     const unsubscribe = playback.subscribe(render);
-    const timer = live ? setInterval(() => { if (playback.getSnapshot().followLive && latest.current.spatial.actuation) render(); }, 250) : null;
+    const timer = live ? setInterval(() => { if (playback.getSnapshot().followLive && (latest.current.spatial.actuation || latest.current.spatial.desired)) render(); }, 250) : null;
     render();
     return () => { unsubscribe(); if (timer) clearInterval(timer); };
   }, [linked, localPlayback, playback, commit, live]);
@@ -146,15 +154,17 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
 
   const resize = useChartResize(wrapper, scene, height, height => commit({ height }), 320);
   const changeSettings = (next: SpatialPlotConfig) => {
-    const bindingKey = (value: SpatialPlotConfig) => JSON.stringify([positionKeys(value.position), attitudeKeys(value.attitude), value.attitude?.kind, actuationBindingKey(value.actuation)]);
+    const bindingKey = (value: SpatialPlotConfig) => JSON.stringify([positionKeys(value.position), attitudeKeys(value.attitude), value.attitude?.kind, actuationBindingKey(value.actuation), desiredBindingKey(value.desired)]);
     const { timeSeconds, speed, followLive } = playback.getSnapshot();
     commit({}, { ...next, speed, followLive, timeSeconds: bindingKey(next) === bindingKey(spatial) ? timeSeconds : null });
   };
   const error = source.error ?? rendererError;
   const incomplete = [spatial.position && positionKeys(spatial.position).some(key => !key) ? 'X / Y / Z' : '',
-    spatial.attitude && attitudeKeys(spatial.attitude).some(key => !key) ? (spatial.attitude.kind === 'euler' ? 'Roll / Pitch / Yaw' : 'W / X / Y / Z') : ''].filter(Boolean);
+    spatial.attitude && attitudeKeys(spatial.attitude).some(key => !key) ? (spatial.attitude.kind === 'euler' ? 'Roll / Pitch / Yaw' : 'W / X / Y / Z') : '',
+    spatial.desired?.position && !desiredReferenceKeys(spatial.desired.position).length ? 'Desired X / Y / Z' : '',
+    spatial.desired?.attitude && !desiredReferenceKeys(spatial.desired.attitude).length ? 'Desired attitude' : ''].filter(Boolean);
   const emptyMessage = incomplete.length ? `Select ${incomplete.join(' and ')} fields in Chart settings.`
-    : hasTargets ? 'Select target messages and fields in Chart settings, or wait for target data.'
+    : hasTargets || hasDesired ? 'Select target messages and fields in Chart settings, or wait for target data.'
       : source.configured ? 'No matching frames yet. Components must belong to the same message timestamp.'
       : 'Choose a position reference, an attitude reference, or both.';
   const name = (messageName: string) => messageOptions.find(message => message.messageName === messageName)?.displayName ?? messageName;
@@ -166,6 +176,8 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
         {spatial.position && <span className="truncate" title={name(spatial.position.messageName)}>Position: <span className="text-slate-200">{name(spatial.position.messageName)}</span></span>}
         {spatial.attitude && <span className="truncate" title={name(spatial.attitude.messageName)}>Attitude: <span className="text-slate-200">{name(spatial.attitude.messageName)}</span></span>}
         {(hasTargets || hasGeometry) && <span className="truncate">Model: <span className="text-slate-200">{hasGeometry ? spatial.actuation?.geometry?.label : resolveDefaultVehicleModel(spatial.actuation?.defaultModelId).name}</span></span>}
+        {hasDesired && <span className="flex items-center gap-1.5 text-amber-400" title={[spatial.desired?.position?.messageName, spatial.desired?.attitude?.messageName].filter(value => value !== undefined).map(name).join(' · ')}>
+          <span className="w-4 border-t border-dashed border-amber-400" />Desired pose</span>}
       </div>
       <button type="button" className={actionClass} aria-label="Reset 3D view" title="Reset view" onClick={() => scene.current?.resetView()}><RotateCcw size={15} /></button>
       <button ref={settingsButton} type="button" className={`${actionClass} ${settingsOpen ? 'bg-slate-800 text-slate-100' : ''}`}
@@ -197,7 +209,8 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
       ? 'Model shown at neutral attitude. Select an attitude reference to orient the model and target arrows.'
       : 'An attitude reference is required to orient the model and target arrows.'}</p>}
     {!geometryMatches && <p className="bg-slate-900 px-3 py-1 text-2xs text-amber-400">The model belongs to another device. Using the generic model.</p>}
+    {desiredValidityMissing && <p role="status" className="bg-slate-900 px-3 py-1 text-2xs text-amber-400">Desired pose validity fields are unavailable. Reconnect or reopen the original log to collect them.</p>}
     {hasTargets && sceneConfig.actuation && <ActuationReadout config={sceneConfig.actuation} data={actuation} playback={playback} live={live} startedAt={props.sessionStartedAtMs} />}
-    <SpatialTimeline playback={playback} data={data} config={spatial} live={live} linked={linked} disabled={Boolean(error) || props.sourceReady === false} />
+    <SpatialTimeline playback={playback} data={data} config={spatial} live={live} linked={linked} startedAt={props.sessionStartedAtMs} disabled={Boolean(error) || props.sourceReady === false} />
   </div>;
 }

@@ -72,6 +72,12 @@ describe('session archive round trip', () => {
       attitude: { messageName: 'attitude', kind: 'quaternion' as const, w: 'w', x: 'qx', y: 'qy', z: 'qz',
         frame: 'ned' as const, bodyFrame: 'frd' as const, direction: 'body-to-world' as const },
       timeSeconds: 42.125, speed: 2, camera: { position: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number] },
+      desired: {
+        position: { messageName: 'sp', x: 'sx', y: 'sy', z: 'sz', frame: 'ned' as const, unit: 'm' as const,
+          clock: 'stamp', validity: { kind: 'mavlink-position' as const, mask: 'mask', frame: 'frame' } },
+        attitude: { messageName: 'att_sp', kind: 'euler' as const, roll: 'roll_sp', pitch: 'pitch_sp', yaw: 'yaw_sp', unit: 'rad' as const,
+          frame: 'ned' as const, bodyFrame: 'frd' as const, direction: 'body-to-world' as const },
+      },
       actuation: { ...defaultActuationConfig(), model: 'actuator' as const,
         servos: { enabled: true, messageName: 'servo', clock: '', count: '', fields: ['a', 'b', 'c'], unit: 'rad' as const },
         geometry: { geometry: geometryFromParameters(actuatorParameters()), label: 'Flight configuration', capturedAt: '2026-10-25T00:00:00Z', metadataHash: null } },

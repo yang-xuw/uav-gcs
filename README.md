@@ -167,6 +167,16 @@ PX4 通常选择 `vehicle_local_position` 的 x／y／z 和 `vehicle_attitude` �
 
 实时跟随时，时间游标取位置／姿态中最新的样本时间，较慢的一方暂时保持最后一帧，最多保持 0.5 秒或该消息典型采样间隔的 5 倍（取较大值）。姿态缺失时只显示位置点；位置缺失时隐藏模型，保留已有轨迹，并提示缺少参考。两路都停止时画面停在最后的数据时间。实时 MAVLink 目前按接收时间对齐，不能消除通信延迟导致的设备采样时间偏差。
 
+### 期望位置与期望姿态
+
+在 **Chart settings → Desired pose** 中分别选择 **Desired position** 和 **Desired attitude**，与实际位置／姿态参考独立。支持实时消息、日志和 UGS，共用原有播放条与时间联动；选择及字段映射随工作区保存。
+
+- 期望位置用橙色虚线和空心点表示；期望姿态用橙色半透明模型表示，复用当前设备模型或默认模型，尺寸与实际模型一致。
+- 两项同时启用时，期望模型位于期望位置；只选期望姿态时放在当前实际位置上对比，没有位置参考时放在原点。配置的参考缺失时提示不可用，不把未知位置补为零。
+- 期望值按游标时刻最近一次有效指令保持，不在指令变化之间插值。重复设备时间戳不延长有效期；实时跟随会检查停止更新的目标，日志查看按游标时间判断。
+- MAVLink 通常选择 [`POSITION_TARGET_LOCAL_NED`](https://mavlink.io/en/messages/common.html#POSITION_TARGET_LOCAL_NED) 与 [`ATTITUDE_TARGET`](https://mavlink.io/en/messages/common.html#ATTITUDE_TARGET)。位置必须是绝对 LOCAL_NED 且 XYZ 三轴均有效；仅定高等部分轴目标不会被补零画成三维点。被 `ATTITUDE_IGNORE` 屏蔽的姿态不显示。相对／机体位置目标暂不转换为绝对位置。
+- **Reset view** 同时容纳实际与期望轨迹。旧 UGS 如果没有保留目标有效位和坐标帧数值通道，会提示缺少字段，需要重新连接采集或打开包含这些字段的源日志。
+
 ### 三维控制目标
 
 在三维图的 **Chart settings → Target overlays** 中分别启用 **Thrust command**、**Torque command**、**Motor targets** 和 **Servo targets**。Hammer 的三条目标消息在来源唯一时自动匹配；多设备时选择带 system/component 的具体消息。其他日志可手动选择向量分量、数组和有效数量字段，并设置 FRD／FLU、rad／deg 等约定。图层复用三维播放条、拖动与时间联动，也可以不选位置和姿态，直接在原点观察机体坐标下的控制目标。

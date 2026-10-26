@@ -1,13 +1,9 @@
-import { AmbientLight, AxesHelper, Box3, Color, DirectionalLight, DynamicDrawUsage, Group, InstancedInterleavedBuffer,
-  InterleavedBufferAttribute, Mesh, MeshLambertMaterial, PerspectiveCamera, Scene, SphereGeometry, Vector3 } from 'three';
+import { AmbientLight, AxesHelper, Box3, Color, DirectionalLight, Group,
+  Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, Scene, SphereGeometry, Vector3 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
-import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
-import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import type { SpatialCameraState, SpatialPlotConfig, Vector3Tuple } from '../../../models/spatialPlot';
 import { THEME_CHANGE_EVENT } from '../../../services/theme';
 import type { SpatialData } from './data';
-import type { FrameTrack } from './frames';
 import { positionScale, sampleAttitude, samplePosition } from './pose';
 import { positionToScene } from '../../../services/spatialCoordinates';
 import { axisLabel, createMeterGrid, disposeSceneObject } from './sceneObjects';
@@ -17,6 +13,9 @@ import { sampleActuation } from './actuation/data';
 import type { ActuatorGeometry } from '../../../models/actuatorGeometry';
 import { resolveDefaultVehicleModel } from '../../../models/vehicleModels/registry';
 import { defaultActuationConfig } from './actuation/config';
+import { PositionTrail } from './PositionTrail';
+import { desiredPosition, sampleDesired } from './desired/data';
+import { actuatorThemeColor } from '../scene/ActuatorModel';
 
 interface Callbacks {
   camera: (state: SpatialCameraState | null) => void;
@@ -43,18 +42,12 @@ export class SpatialScene {
   private marker = new Mesh(new SphereGeometry(0.5, 16, 12), new MeshLambertMaterial());
   private markerCameraPosition = new Vector3();
   private helpers = new Group();
-  private fullPath = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ transparent: true, opacity: 0.25, depthWrite: false }));
-  private pastPath = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ transparent: true, depthWrite: false }));
+  private path = new PositionTrail('actual-trajectory');
+  private desiredPath = new PositionTrail('desired-trajectory', true);
+  private desiredModel = new ActuationObjects(undefined, 'desired');
+  private desiredMarker = new Mesh(new SphereGeometry(.5, 12, 8), new MeshBasicMaterial({ wireframe: true, transparent: true, opacity: .85 }));
   private origin = new Vector3();
   private bounds = new Box3();
-  private vertices = new Float32Array(0);
-  private attribute: InstancedInterleavedBuffer | null = null;
-  private segmentEnds: number[] = [];
-  private builtFrames = 0;
-  private track: FrameTrack | null = null;
-  private generation = -1;
-  private gap = 0;
-  private positionSignature = '';
   private data: SpatialData | null = null;
   private config: SpatialPlotConfig | null = null;
   private savedCamera: SpatialCameraState | null = null;
@@ -83,14 +76,14 @@ export class SpatialScene {
     this.controls.addEventListener('end', this.commitCamera);
     this.scene.add(new AmbientLight(0xffffff, 0.8));
     const light = new DirectionalLight(0xffffff, 1.8); light.position.set(3, -4, 8); this.scene.add(light);
-    this.fullPath.geometry.instanceCount = this.pastPath.geometry.instanceCount = 0;
-    this.fullPath.visible = this.pastPath.visible = false;
-    this.pastPath.renderOrder = 1;
-    this.scene.add(this.marker, this.fullPath, this.pastPath, this.helpers, this.actuation.root);
+    this.desiredModel.root.name = 'desired-airframe';
+    this.desiredMarker.name = 'desired-position';
+    this.scene.add(this.marker, this.path.root, this.desiredPath.root, this.helpers, this.actuation.root, this.desiredModel.root, this.desiredMarker);
     try {
       this.surface = SceneSurface.acquire(error => { this.surfaceError = error; callbacks.error(error ?? this.dataError); if (!error) this.schedule(); });
     } catch (error) {
-      this.controls.dispose(); this.scene.remove(this.actuation.root); this.actuation.dispose(); disposeSceneObject(this.scene); throw error;
+      this.controls.dispose(); this.scene.remove(this.actuation.root, this.desiredModel.root);
+      this.actuation.dispose(); this.desiredModel.dispose(); disposeSceneObject(this.scene); throw error;
     }
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas.parentElement ?? canvas);
@@ -109,8 +102,10 @@ export class SpatialScene {
     const colors = this.colors();
     const background = getComputedStyle(this.canvas.parentElement ?? this.canvas).backgroundColor;
     this.scene.background = new Color(background === 'rgba(0, 0, 0, 0)' ? '#0f172a' : background);
-    this.fullPath.material.color.set(colors.line); this.pastPath.material.color.set(colors.line); this.marker.material.color.set(colors.line);
-    this.actuation.refreshTheme();
+    this.path.color(colors.line); this.marker.material.color.set(colors.line);
+    const desiredColor = actuatorThemeColor('amber-400');
+    this.desiredPath.color(`#${desiredColor.getHexString()}`); this.desiredMarker.material.color.copy(desiredColor);
+    this.actuation.refreshTheme(); this.desiredModel.refreshTheme();
     this.updateHelpers(true); this.setTime(this.time, this.live, this.freshnessTime);
   };
 
@@ -128,59 +123,33 @@ export class SpatialScene {
       this.geometry = geometry;
       this.defaultModelId = defaultModelId;
       this.actuation.setGeometry(geometry, defaultModelId);
+      this.desiredModel.setGeometry(geometry, defaultModelId);
       this.modelRadius = geometry ? this.actuation.radius + .075 : resolveDefaultVehicleModel(defaultModelId).referenceSizeMeters;
       this.radius = (this.bounds.isEmpty() ? 0 : this.bounds.getSize(new Vector3()).length() / 2) + this.modelRadius;
       this.updateHelpers(true);
       if (!this.manualCamera && !config.camera) this.fit();
     }
     const track = data?.position ?? null;
-    const signature = JSON.stringify(config.position);
-    let reset = false;
-    if (track !== this.track || (track?.generation ?? -1) !== this.generation || signature !== this.positionSignature
-      || (track?.gapSeconds ?? 0) !== this.gap || (track?.length && this.builtFrames === 0)) {
-      reset = true;
-      this.track = track; this.generation = track?.generation ?? -1; this.positionSignature = signature; this.gap = track?.gapSeconds ?? 0;
-      this.builtFrames = 0; this.segmentEnds = []; this.bounds.makeEmpty();
-      const previousOrigin = this.origin.clone();
-      this.origin.set(0, 0, 0);
-      if (track?.length && config.position) this.origin.fromArray(positionToScene(track.values(0), config.position.frame, positionScale(config.position)));
+    const target = data?.desired?.position ?? null;
+    const first = track?.length && config.position
+      ? positionToScene(track.values(0), config.position.frame, positionScale(config.position))
+      : desiredPosition(target?.first() ?? null, config.desired?.position);
+    const nextOrigin = new Vector3(...(first ?? [0, 0, 0]));
+    if (!nextOrigin.equals(this.origin)) {
       if (this.manualCamera) {
-        const shift = previousOrigin.sub(this.origin);
+        const shift = this.origin.clone().sub(nextOrigin);
         this.camera.position.add(shift); this.controls.target.add(shift);
       }
-      this.radius = this.modelRadius;
-      this.fullPath.geometry.dispose(); this.pastPath.geometry.dispose();
-      this.fullPath.geometry = new LineSegmentsGeometry(); this.pastPath.geometry = new LineSegmentsGeometry();
-      this.vertices = new Float32Array(0); this.attribute = null;
-      this.fullPath.geometry.instanceCount = this.pastPath.geometry.instanceCount = 0;
-      this.fullPath.visible = this.pastPath.visible = false;
+      this.origin.copy(nextOrigin);
     }
-    if (track && config.position && track.length > this.builtFrames) {
-      const previousCount = this.segmentEnds.length;
-      const point = (index: number) => new Vector3().fromArray(positionToScene(track.values(index), config.position!.frame, positionScale(config.position!))).sub(this.origin);
-      for (let index = this.builtFrames; index < track.length; index++) {
-        const current = point(index);
-        if (![current.x, current.y, current.z].every(value => Number.isFinite(value) && Math.abs(value) < 1e30)) throw new Error('Position span is too large for the 3D view.');
-        this.bounds.expandByPoint(current);
-        if (!index || track.time(index)! - track.time(index - 1)! > track.gapSeconds) continue;
-        const previous = point(index - 1);
-        this.reserve(this.segmentEnds.length + 1);
-        const offset = this.segmentEnds.length * 6;
-        previous.toArray(this.vertices, offset); current.toArray(this.vertices, offset + 3);
-        this.segmentEnds.push(index);
-      }
-      this.builtFrames = track.length;
-      this.fullPath.geometry.instanceCount = this.segmentEnds.length;
-      this.fullPath.visible = this.segmentEnds.length > 0;
-      if (this.attribute && this.segmentEnds.length > previousCount) {
-        this.attribute.addUpdateRange(previousCount * 6, (this.segmentEnds.length - previousCount) * 6);
-        this.attribute.needsUpdate = true;
-      }
-      this.radius = this.bounds.getSize(new Vector3()).length() / 2 + this.modelRadius;
-      this.updateHelpers();
-      if (!this.manualCamera && !config.camera) this.fit();
-    }
-    if (reset && !track?.length) {
+    const origin = this.origin.toArray();
+    const actualChanged = this.path.update(track, JSON.stringify([config.position, origin]), this.origin,
+      index => track && config.position ? positionToScene(track.values(index), config.position.frame, positionScale(config.position)) : null);
+    const desiredChanged = this.desiredPath.update(target?.track ?? null, JSON.stringify([config.desired?.position, origin]), this.origin,
+      index => desiredPosition(target?.at(index) ?? null, config.desired?.position));
+    if (actualChanged || desiredChanged) {
+      this.bounds.copy(this.path.bounds).union(this.desiredPath.bounds);
+      this.radius = (this.bounds.isEmpty() ? 0 : this.bounds.getSize(new Vector3()).length() / 2) + this.modelRadius;
       this.updateHelpers();
       if (!this.manualCamera && !config.camera) this.fit();
     }
@@ -196,24 +165,10 @@ export class SpatialScene {
     this.setTime(this.time, this.live, this.freshnessTime);
   }
 
-  private reserve(segments: number): void {
-    if (segments * 6 <= this.vertices.length) return;
-    const array = new Float32Array(Math.max(1024, 2 ** Math.ceil(Math.log2(segments))) * 6);
-    array.set(this.vertices.subarray(0, this.segmentEnds.length * 6)); this.vertices = array;
-    // Both geometries share one attribute and are replaced/disposed together.
-    this.fullPath.geometry.dispose(); this.pastPath.geometry.dispose();
-    this.attribute = new InstancedInterleavedBuffer(array, 6).setUsage(DynamicDrawUsage);
-    const start = new InterleavedBufferAttribute(this.attribute, 3, 0);
-    const end = new InterleavedBufferAttribute(this.attribute, 3, 3);
-    this.fullPath.geometry = new LineSegmentsGeometry().setAttribute('instanceStart', start).setAttribute('instanceEnd', end);
-    this.pastPath.geometry = new LineSegmentsGeometry().setAttribute('instanceStart', start).setAttribute('instanceEnd', end);
-    this.fullPath.frustumCulled = this.pastPath.frustumCulled = false;
-  }
-
   setTime(time: number, live: boolean, freshnessTime = time): void {
     this.time = time; this.live = live; this.freshnessTime = freshnessTime;
     const config = this.config;
-    if (!config) { this.marker.visible = this.actuation.root.visible = false; this.schedule(); return; }
+    if (!config) { this.marker.visible = this.actuation.root.visible = this.desiredModel.root.visible = this.desiredMarker.visible = false; this.schedule(); return; }
     const position = samplePosition(this.data?.position ?? null, config.position, time, live);
     const attitude = sampleAttitude(this.data?.attitude ?? null, config.attitude, time, live);
     const commands = config.actuation;
@@ -235,11 +190,16 @@ export class SpatialScene {
       const extent = (this.bounds.isEmpty() ? 0 : this.bounds.getSize(new Vector3()).length() / 2) + Math.max(this.modelRadius, this.actuation.extent);
       if (extent > this.radius * 1.05) { this.radius = extent; this.updateHelpers(); this.fit(); }
     }
-    const frameIndex = this.data?.position?.indexAt(time) ?? -1;
-    let low = 0, high = this.segmentEnds.length;
-    while (low < high) { const mid = (low + high) >>> 1; if (this.segmentEnds[mid] <= frameIndex) low = mid + 1; else high = mid; }
-    this.pastPath.geometry.instanceCount = low;
-    this.pastPath.visible = low > 0;
+    const desired = sampleDesired(config.desired, this.data?.desired, time, freshnessTime);
+    const desiredPoint = config.desired?.position ? desired.position : position;
+    const anchored = desiredPoint !== null || !config.position && !config.desired?.position;
+    this.desiredModel.root.visible = Boolean(desired.attitude && anchored);
+    this.desiredModel.root.position.copy(desiredPoint ? new Vector3(...desiredPoint).sub(this.origin) : new Vector3());
+    if (desired.attitude) this.desiredModel.root.quaternion.set(desired.attitude[1], desired.attitude[2], desired.attitude[3], desired.attitude[0]);
+    this.desiredModel.update({ ...actuation, thrust: null, torque: null, motors: null }, frame);
+    this.desiredMarker.visible = Boolean(desired.position && !this.desiredModel.root.visible);
+    if (desired.position) this.desiredMarker.position.fromArray(desired.position).sub(this.origin);
+    this.path.setTime(time); this.desiredPath.setTime(time);
     this.schedule();
   }
 
@@ -287,7 +247,7 @@ export class SpatialScene {
     const width = Math.max(1, Math.round(rect.width * ratio)), height = Math.max(1, Math.round(rect.height * ratio));
     if (this.canvas.width !== width) this.canvas.width = width;
     if (this.canvas.height !== height) this.canvas.height = height;
-    this.fullPath.material.linewidth = 1.5 * ratio; this.pastPath.material.linewidth = 2 * ratio;
+    this.path.resize(ratio); this.desiredPath.resize(ratio);
     this.camera.aspect = width / height;
     if (!this.manualCamera && !this.config?.camera) this.fit();
     else { this.camera.updateProjectionMatrix(); this.schedule(); }
@@ -297,11 +257,13 @@ export class SpatialScene {
     if (this.disposed || this.frame !== null) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = null;
-      if (this.marker.visible) {
-        this.camera.updateMatrixWorld();
-        const depth = -this.markerCameraPosition.copy(this.marker.position).applyMatrix4(this.camera.matrixWorldInverse).z;
+      this.camera.updateMatrixWorld();
+      for (const marker of [this.marker, this.desiredMarker]) {
+        if (!marker.visible) continue;
+        const depth = -this.markerCameraPosition.copy(marker.position).applyMatrix4(this.camera.matrixWorldInverse).z;
         const viewHeight = 2 * Math.max(0, depth) * Math.tan(this.camera.fov * Math.PI / 360);
-        this.marker.scale.setScalar(POSITION_MARKER_DIAMETER_PX * (window.devicePixelRatio || 1) * viewHeight / this.canvas.height);
+        const diameter = marker === this.marker ? POSITION_MARKER_DIAMETER_PX : 14;
+        marker.scale.setScalar(diameter * (window.devicePixelRatio || 1) * viewHeight / this.canvas.height);
       }
       try {
         this.camera.updateMatrixWorld(); this.scene.updateMatrixWorld(true);
@@ -317,7 +279,8 @@ export class SpatialScene {
     if (this.frame !== null) cancelAnimationFrame(this.frame);
     this.observer.disconnect(); this.controls.dispose();
     window.removeEventListener(THEME_CHANGE_EVENT, this.changeTheme);
-    this.scene.remove(this.actuation.root); this.actuation.dispose();
+    this.scene.remove(this.actuation.root, this.desiredModel.root, this.path.root, this.desiredPath.root);
+    this.actuation.dispose(); this.desiredModel.dispose(); this.path.dispose(); this.desiredPath.dispose();
     disposeSceneObject(this.scene); this.surface.release();
   }
 }

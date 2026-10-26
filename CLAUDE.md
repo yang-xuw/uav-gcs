@@ -143,6 +143,18 @@ See [README.md](README.md) for development commands and code entry points,
   WebGL context across 3D charts and actuator configuration. Playback frames update the scene/timeline without
   writing the session store each frame. References, cursor, speed and camera are
   saved in `PlotChartConfig.spatial`; playback activity itself is not persisted.
+  `spatial.desired` stores independent desired-position/attitude references. Share
+  reference editors and model geometry; use an amber dashed trail and translucent
+  model. Position-only targets use a hollow screen-sized marker; attitude-only
+  targets follow measured position (origin only when no position is configured).
+  Use previous-value sampling for commands, not interpolation. `desired/DesiredTrack`
+  anchors on clock/validity records and preserves missing/invalid frames, so a masked
+  command immediately clears the target even when NaN component channels are absent.
+  Native MAVLink caches numeric target type_mask/coordinate_frame alongside unchanged
+  decoded enum labels. Require valid full XYZ in LOCAL_NED, or ATTITUDE_IGNORE clear;
+  missing validity fields in older archives do not imply valid targets. `PositionTrail`
+  shares incremental GPU path buffers and dash distances; seeking only changes instance
+  counts. Desired references and their validity bindings round-trip through UGS.
 - `protocol/hlog/` separates schema decoding and original-message queries;
   `protocol/ulg/` separates field decoding and flight-derived channels.
 - `protocol/message_history.rs` indexes message timestamps and source offsets for

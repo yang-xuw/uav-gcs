@@ -31,10 +31,10 @@ export class ActuationObjects {
   radius = .2;
   extent = .2;
 
-  constructor(labels?: HTMLElement) {
+  constructor(labels?: HTMLElement, appearance: 'normal' | 'desired' = 'normal') {
     this.root.name = 'plot-airframe';
     this.thrust.name = 'thrust-command'; this.torque.name = 'torque-command';
-    this.model = new ActuatorModel(labels);
+    this.model = new ActuatorModel(labels, undefined, appearance);
     this.presentation.add(this.model.root);
     this.root.add(this.presentation, this.thrust, this.torque);
     this.thrust.visible = this.torque.visible = false;

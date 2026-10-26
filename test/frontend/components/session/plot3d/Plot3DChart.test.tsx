@@ -45,6 +45,27 @@ function Harness({ show = true, initialConfig = initial, save = () => {}, messag
 }
 
 describe('3D chart controls', () => {
+  it('configures desired references in the hidden menu without changing measured bindings and preserves them through playback', () => {
+    const save = vi.fn();
+    render(<Harness messageOptions={[...messages, ...spatialTelemetryMessages]} save={save} />);
+    expect(screen.queryByLabelText('Desired position')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Chart settings' }));
+    fireEvent.click(screen.getByText('Desired pose'));
+    fireEvent.change(screen.getByLabelText('Desired position'), { target: { value: 'POSITION_TARGET_LOCAL_NED' } });
+    fireEvent.change(screen.getByLabelText('Desired attitude'), { target: { value: 'ATTITUDE_TARGET' } });
+    const saved = () => save.mock.lastCall![0].spatial;
+    expect(saved().position).toEqual(initial.spatial!.position);
+    expect(saved().attitude).toEqual(initial.spatial!.attitude);
+    expect(saved().desired).toMatchObject({
+      position: { frame: 'ned', validity: { kind: 'mavlink-position', mask: 'mavlink.POSITION_TARGET_LOCAL_NED.type_mask', frame: 'mavlink.POSITION_TARGET_LOCAL_NED.coordinate_frame' } },
+      attitude: { kind: 'quaternion', bodyFrame: 'frd', w: 'mavlink.ATTITUDE_TARGET.q_0', validity: { kind: 'mavlink-attitude' } },
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '4.25' } });
+    fireEvent.pointerUp(screen.getByRole('slider'));
+    expect(saved().timeSeconds).toBe(4.25);
+    expect(saved().desired.attitude.messageName).toBe('ATTITUDE_TARGET');
+  });
   it('keeps a captured model inspectable without telemetry and identifies the neutral preview without reporting zero targets', () => {
     render(<Harness data={{}} initialConfig={{ ...initial, spatial: { ...initial.spatial!,
       actuation: { ...defaultActuationConfig(), model: 'actuator',

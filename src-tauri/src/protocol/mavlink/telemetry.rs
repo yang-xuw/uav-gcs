@@ -2,6 +2,41 @@
 use super::*;
 
 impl MavlinkAdapter {
+    // Keep enum/bitmask names in Messages, while preserving their numeric wire
+    // values in the shared sample cache for historical target validity checks.
+    pub(super) fn publish_target_metadata(
+        &mut self,
+        header: &MavHeader,
+        message: &MavMessage,
+        timestamp_ms: u64,
+        output: &mut ProtocolOutput,
+    ) {
+        let fields = match message {
+            MavMessage::ATTITUDE_TARGET(data) => {
+                vec![("type_mask", f64::from(data.type_mask.bits()))]
+            }
+            MavMessage::POSITION_TARGET_LOCAL_NED(data) => vec![
+                ("type_mask", f64::from(data.type_mask.bits())),
+                ("coordinate_frame", data.coordinate_frame as u8 as f64),
+            ],
+            _ => return,
+        };
+        for (key, value) in fields {
+            self.publish_numeric_field(
+                header,
+                message.message_name(),
+                timestamp_ms,
+                &DecodedField::Number {
+                    key: key.into(),
+                    value,
+                    unit: None,
+                },
+                output,
+                false,
+            );
+        }
+    }
+
     pub(super) fn publish_telemetry(
         &mut self,
         header: &MavHeader,

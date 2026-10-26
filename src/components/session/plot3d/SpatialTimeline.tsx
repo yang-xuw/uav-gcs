@@ -1,24 +1,34 @@
 import { Pause, Play, Radio, RotateCcw } from 'lucide-react';
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { SpatialPlotConfig } from '../../../models/spatialPlot';
 import type { SpatialData } from './data';
 import { sampleAttitude, samplePosition } from './pose';
 import type { SpatialPlayback } from './SpatialPlayback';
+import { sampleDesired } from './desired/data';
 
 const buttonClass = 'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-slate-300 hover:bg-slate-800 disabled:opacity-35 disabled:hover:bg-transparent';
 
-export default function SpatialTimeline({ playback, data, config, live, disabled, linked = false }: {
+export default function SpatialTimeline({ playback, data, config, live, disabled, linked = false, startedAt = 0 }: {
   playback: SpatialPlayback; data: SpatialData | null; config: SpatialPlotConfig; live: boolean; disabled: boolean;
   linked?: boolean;
+  startedAt?: number;
 }) {
   const state = useSyncExternalStore(playback.subscribe, playback.getSnapshot);
   const range = data?.range;
   const time = state.timeSeconds ?? range?.min ?? 0;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!live || !state.followLive || !config.desired) return;
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, [live, state.followLive, config.desired]);
+  const desired = sampleDesired(config.desired, data?.desired, time, live && state.followLive ? Math.max(time, (now - startedAt) / 1000) : time);
   const available = !disabled && Boolean(range);
   const canPlay = available && range!.max > range!.min;
   const position = samplePosition(data?.position ?? null, config.position, time, live);
   const attitude = sampleAttitude(data?.attitude ?? null, config.attitude, time, live);
-  const missing = [config.position && !position ? 'Position' : null, config.attitude && !attitude ? 'Attitude' : null].filter(Boolean);
+  const missing = [config.position && !position ? 'Position' : null, config.attitude && !attitude ? 'Attitude' : null,
+    config.desired?.position && !desired.position ? 'Desired position' : null, config.desired?.attitude && !desired.attitude ? 'Desired attitude' : null].filter(Boolean);
   const modelPreview = config.actuation?.model === 'actuator' && config.actuation.geometry
     ? [config.position && !position ? 'Model at origin' : null, config.attitude && !attitude ? 'Neutral model attitude' : null].filter(Boolean) : [];
   const active = state.playing || state.followLive;

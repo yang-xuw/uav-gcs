@@ -32,6 +32,19 @@ export interface SpatialCameraState {
   target: Vector3Tuple;
 }
 
+export interface DesiredReferenceTiming {
+  clock?: string;
+  validity?: { kind: 'mavlink-position'; mask: string; frame: string }
+    | { kind: 'mavlink-attitude'; mask: string };
+}
+
+export type DesiredPositionReference = PositionReference & DesiredReferenceTiming;
+export type DesiredAttitudeReference = AttitudeReference & DesiredReferenceTiming;
+export interface DesiredPoseReferences {
+  position: DesiredPositionReference | null;
+  attitude: DesiredAttitudeReference | null;
+}
+
 export interface SpatialPlotConfig {
   position: PositionReference | null;
   attitude: AttitudeReference | null;
@@ -40,6 +53,7 @@ export interface SpatialPlotConfig {
   followLive: boolean;
   camera: SpatialCameraState | null;
   actuation?: SpatialActuationConfig;
+  desired?: DesiredPoseReferences;
 }
 
 export type SpatialBindings = Pick<SpatialPlotConfig, 'position' | 'attitude'>;

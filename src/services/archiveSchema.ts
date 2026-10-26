@@ -4,7 +4,7 @@ import {
   MIN_RAW_FRAMES,
 } from '../models/bufferLimits';
 import type { DecodedField, JsonValue, TransportConfig } from '../models/session';
-import type { AttitudeReference, Vector3Tuple } from '../models/spatialPlot';
+import type { DesiredAttitudeReference, DesiredReferenceTiming, AttitudeReference, Vector3Tuple } from '../models/spatialPlot';
 import { compileExpression } from '../components/session/analysis/expression';
 import { spatialActuationSchema } from './spatialActuationSchema';
 import { ARCHIVE_FORMAT, ARCHIVE_VERSION, type SessionArchiveV1 } from './archiveFormat';
@@ -85,8 +85,16 @@ const vector3: Reader<Vector3Tuple> = (value, path) => {
 const attitudeBase = {
   messageName: text, frame: oneOf('ned', 'enu'), bodyFrame: oneOf('frd', 'flu'), direction: oneOf('body-to-world', 'world-to-body'),
 };
+const positionFields = { messageName: text, x: text, y: text, z: text, frame: oneOf('ned', 'enu'), unit: oneOf('m', 'cm', 'mm') };
+const targetTiming = {
+  clock: optional(text),
+  validity: optional(tagged<'kind', NonNullable<DesiredReferenceTiming['validity']>>('kind', {
+    'mavlink-position': object({ kind: oneOf('mavlink-position'), mask: text, frame: text }),
+    'mavlink-attitude': object({ kind: oneOf('mavlink-attitude'), mask: text }),
+  })),
+};
 const spatial = object({
-  position: nullable(object({ messageName: text, x: text, y: text, z: text, frame: oneOf('ned', 'enu'), unit: oneOf('m', 'cm', 'mm') })),
+  position: nullable(object(positionFields)),
   attitude: nullable(tagged<'kind', AttitudeReference>('kind', {
     euler: object({ ...attitudeBase, kind: oneOf('euler'), roll: text, pitch: text, yaw: text, unit: oneOf('rad', 'deg') }),
     quaternion: object({ ...attitudeBase, kind: oneOf('quaternion'), w: text, x: text, y: text, z: text }),
@@ -94,6 +102,13 @@ const spatial = object({
   timeSeconds: nullable(number), speed: between(0.1, 16), followLive: boolean,
   camera: nullable(object({ position: vector3, target: vector3 })),
   actuation: optional(spatialActuationSchema),
+  desired: optional(object({
+    position: nullable(object({ ...positionFields, ...targetTiming })),
+    attitude: nullable(tagged<'kind', DesiredAttitudeReference>('kind', {
+      euler: object({ ...attitudeBase, ...targetTiming, kind: oneOf('euler'), roll: text, pitch: text, yaw: text, unit: oneOf('rad', 'deg') }),
+      quaternion: object({ ...attitudeBase, ...targetTiming, kind: oneOf('quaternion'), w: text, x: text, y: text, z: text }),
+    })),
+  })),
 });
 const chart = object({
   id: text, title: optional(text), selectedMessageName: text, selectedChannelKeys: strings,

@@ -106,6 +106,8 @@ fn tuning_telemetry_fixture_matches_wire_decoding() {
     ];
     let mut adapter = MavlinkAdapter::new();
     let mut decoded = Vec::new();
+    let mut channels = Vec::new();
+    let mut samples = Vec::new();
     for (index, message) in messages.into_iter().enumerate() {
         let mut raw = MAVLinkV2MessageRaw::new();
         raw.serialize_message(
@@ -116,14 +118,23 @@ fn tuning_telemetry_fixture_matches_wire_decoding() {
             },
             &message,
         );
-        let output = adapter.on_rx(raw.as_slice(), 0);
+        let mut output = adapter.on_rx(raw.as_slice(), 0);
         assert_eq!(output.decoded_messages.len(), 1);
+        for channel in &mut output.new_channels {
+            channel.session_id = "tuning".into();
+        }
+        for sample in &mut output.channel_samples {
+            sample.session_id = "tuning".into();
+            sample.timestamp_ms = 100_000.0 + index as f64;
+        }
+        channels.extend(output.new_channels);
+        samples.extend(output.channel_samples);
         let mut message = output.decoded_messages.into_iter().next().unwrap();
         message.session_id = "tuning".into();
         message.timestamp_ms = 100_000 + index as u64;
         decoded.push(message);
     }
-    let rendered = format!("// Generated from MAVLink wire decoding. Update with UPDATE_TUNING_TELEMETRY=1 cargo test tuning_telemetry_fixture.\nimport type {{ DecodedMessage }} from '@src/models/session';\n\nexport const tuningTelemetryMessages = {} satisfies DecodedMessage[];\n", serde_json::to_string_pretty(&decoded).unwrap());
+    let rendered = format!("// Generated from MAVLink wire decoding. Update with UPDATE_TUNING_TELEMETRY=1 cargo test tuning_telemetry_fixture.\nimport type {{ ChannelDescriptor, ChannelSample, DecodedMessage }} from '@src/models/session';\n\nexport const tuningTelemetryMessages = {} satisfies DecodedMessage[];\n\nexport const tuningTelemetryChannels = {} satisfies ChannelDescriptor[];\n\nexport const tuningTelemetrySamples = {} satisfies ChannelSample[];\n", serde_json::to_string_pretty(&decoded).unwrap(), serde_json::to_string_pretty(&channels).unwrap(), serde_json::to_string_pretty(&samples).unwrap());
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../test/frontend/fixtures/tuningTelemetry.generated.ts");
     if std::env::var_os("UPDATE_TUNING_TELEMETRY").is_some() {
@@ -795,3 +806,6 @@ fn corrupted_mavlink_checksums_are_rejected_for_both_wire_versions() {
         );
     }
 }
+
+#[path = "mavlink/spatial_targets.rs"]
+mod spatial_targets;

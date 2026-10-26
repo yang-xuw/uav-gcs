@@ -70,8 +70,10 @@ export class ActuatorModel {
   private state: { geometry: ActuatorGeometry; layout: ActuatorLayout; options: ActuatorModelOptions } | null = null;
   private labels?: HTMLElement;
   private onSelect?: (owner: ActuatorElement) => void;
+  private appearance: 'normal' | 'desired';
 
-  constructor(labels?: HTMLElement, onSelect?: (owner: ActuatorElement) => void) {
+  constructor(labels?: HTMLElement, onSelect?: (owner: ActuatorElement) => void, appearance: 'normal' | 'desired' = 'normal') {
+    this.appearance = appearance;
     this.labels = labels; this.onSelect = onSelect;
     this.root.name = 'actuator-model';
     this.root.add(this.reference, this.artwork);
@@ -220,6 +222,21 @@ export class ActuatorModel {
           new LineBasicMaterial({ color: this.palette[line.color === 'accent' ? 'amber-400' : 'slate-500'] })));
       }
     }
+    if (this.appearance === 'desired') this.applyDesiredAppearance();
+  }
+
+  private applyDesiredAppearance() {
+    this.root.traverse(object => {
+      if (!(object instanceof Mesh || object instanceof Line)) return;
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) {
+        if (!(material instanceof MeshBasicMaterial || material instanceof LineBasicMaterial)) continue;
+        material.color.copy(this.palette['amber-400']);
+        material.transparent = true; material.depthWrite = false;
+        material.opacity = object instanceof Mesh && object.geometry instanceof CircleGeometry ? .06 : .7;
+        if (material.polygonOffset) material.polygonOffsetFactor = -2;
+      }
+    });
   }
 
   private updateAxes(layout: ActuatorLayout, options: ActuatorModelOptions) {

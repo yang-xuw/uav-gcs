@@ -5,6 +5,8 @@ import { ActuationObjects } from '@src/components/session/plot3d/actuation/Actua
 import { FrameTrack } from '@src/components/session/plot3d/frames';
 import { defaultSpatialConfig } from '@src/components/session/plot3d/config';
 import type { SpatialPlotConfig } from '@src/models/spatialPlot';
+import { DesiredDataBuilder } from '@src/components/session/plot3d/desired/data';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { defaultActuationConfig } from '@src/components/session/plot3d/actuation/config';
 import { ActuationDataBuilder } from '@src/components/session/plot3d/actuation/data';
 import type { ActuatorGeometry } from '@src/models/actuatorGeometry';
@@ -56,6 +58,44 @@ function data(distance = 0) {
   attitude.append(0, [0, 0, 0]); position.append(0, [0, 0, 0]); position.append(1, [distance, 0, 0]);
   return { position, attitude, range: { min: 0, max: 1 }, revision: 'test' };
 }
+
+it('draws and fits the desired path and ghost model without moving the measured pose', async () => {
+  const { view, rendered, dispose } = createView();
+  try {
+    const desired: NonNullable<SpatialPlotConfig['desired']> = {
+      position: { messageName: 'sp', x: 'sx', y: 'sy', z: 'sz', frame: 'enu', unit: 'm' },
+      attitude: { messageName: 'attsp', kind: 'euler', roll: 'sr', pitch: 'sp', yaw: 'sh', frame: 'enu', bodyFrame: 'flu', direction: 'body-to-world', unit: 'deg' },
+    };
+    const values = { sx: [10, 11, 12], sy: [0, 0, 0], sz: [1, 1, 1], sr: [0, 0, 0], sp: [0, 0, 0], sh: [0, 90, 180] };
+    const targets = new DesiredDataBuilder(desired).update(new Map(Object.entries(values).map(([key, values]) => [key,
+      { identity: values, length: values.length, at: (index: number) => ({ time: index, value: values[index] }) }])));
+    const frames = data(2); frames.attitude.append(2, [0, 0, 0]);
+    const spatial = { ...config('m'), camera: null, desired };
+    view.setData(spatial, { ...frames, desired: targets }); view.setTime(.5, false); await vi.advanceTimersByTimeAsync(32);
+    const { scene, bodyMarker, camera } = rendered();
+    expect(bodyMarker.visible).toBe(true); expect(bodyMarker.position.x).toBeCloseTo(1);
+    const ghost = scene.getObjectByName('desired-airframe')!;
+    expect(ghost.visible).toBe(true); expect(ghost.position.toArray()).toEqual([10, 0, 1]);
+    const ghostSize = new Box3().setFromObject(ghost.getObjectByName('actuator-model')!).getSize(new Vector3());
+    expect(Math.max(ghostSize.x, ghostSize.y)).toBeCloseTo(.2);
+    const paths = scene.getObjectByName('desired-trajectory')!.children as LineSegments2[];
+    expect(paths[0].material.dashed).toBe(true); expect(paths[0].geometry.instanceCount).toBe(2);
+    expect(paths[1].geometry.instanceCount).toBe(0);
+    expect(camera.position.length()).toBeGreaterThan(10);
+    view.setTime(1, false); await vi.advanceTimersByTimeAsync(32);
+    expect(paths[1].geometry.instanceCount).toBe(1); expect(ghost.position.toArray()).toEqual([11, 0, 1]);
+    const forward = new Vector3(1, 0, 0).applyQuaternion(ghost.quaternion);
+    expect(forward.x).toBeCloseTo(0); expect(forward.y).toBeCloseTo(1);
+    view.setData({ ...spatial, desired: { ...desired, position: null } }, { ...frames, desired: { ...targets, position: null } });
+    view.setTime(.5, false); await vi.advanceTimersByTimeAsync(32);
+    expect(ghost.position.x).toBeCloseTo(1); // Attitude-only target follows the measured position.
+    view.setData({ ...spatial, desired: { ...desired, attitude: null } }, { ...frames, desired: { ...targets, attitude: null } });
+    view.setTime(.5, false); await vi.advanceTimersByTimeAsync(32);
+    expect(ghost.visible).toBe(false); expect(scene.getObjectByName('desired-position')!.visible).toBe(true);
+    view.setTime(.5, true, 10); await vi.advanceTimersByTimeAsync(32);
+    expect(scene.getObjectByName('desired-position')!.visible).toBe(false);
+  } finally { dispose(); }
+});
 
 it('places FLU rotor geometry and FRD command arrows in the same NED-derived world pose', async () => {
   const { view, rendered, dispose } = createView();

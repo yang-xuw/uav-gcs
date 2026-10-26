@@ -236,6 +236,7 @@ impl ProtocolAdapter for MavlinkAdapter {
                     continue;
                 }
 
+                self.publish_target_metadata(&header, &frame.msg, ts, &mut output);
                 self.publish_telemetry(
                     &header,
                     frame.msg.message_id(),

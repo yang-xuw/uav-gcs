@@ -4,6 +4,7 @@ import type { SpatialBindings } from '../../../models/spatialPlot';
 import { attitudeKeys, positionKeys } from './config';
 import { FrameTrackBuilder, type FrameTrack, type ScalarSeries } from './frames';
 import type { ActuationData } from './actuation/data';
+import type { DesiredPoseData } from './desired/data';
 
 export interface SpatialData {
   position: FrameTrack | null;
@@ -11,6 +12,7 @@ export interface SpatialData {
   range: PlotAxisRange | null;
   revision: string;
   actuation?: ActuationData | null;
+  desired?: DesiredPoseData | null;
 }
 
 export class SpatialDataBuilder {
