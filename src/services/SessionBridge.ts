@@ -163,40 +163,56 @@ export function sessionDeliveryStats(frontendCacheBytes: number): Promise<Sessio
 // Remote log convenience wrappers
 // ---------------------------------------------------------------------------
 
-export function refreshMavlinkRemoteLogs(sessionId: string, peerId?: string): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.logs.refresh' });
+export interface RemoteLogTarget {
+  generation: number;
+  systemId?: number;
+  componentId?: number;
+  protocol?: 'ftp' | 'standard';
+}
+
+export function refreshMavlinkRemoteLogs(sessionId: string, peerId?: string, target?: RemoteLogTarget): Promise<void> {
+  const { generation, ...payload } = target ?? {};
+  return sendSessionProtocolCommand({ sessionId, peerId, generation, commandId: 'mavlink.logs.refresh', ...(target ? { payload } : {}) });
 }
 
 export function downloadMavlinkRemoteLog(
   sessionId: string,
   logId: number,
   peerId?: string,
+  target?: RemoteLogTarget,
 ): Promise<void> {
+  const { generation, ...address } = target ?? {};
   return sendSessionProtocolCommand({
     sessionId,
     peerId,
     commandId: 'mavlink.logs.download',
-    payload: { logId },
+    generation,
+    payload: { ...address, logId },
   });
 }
 
 export function cancelMavlinkRemoteLogDownload(
   sessionId: string,
   peerId?: string,
+  target?: RemoteLogTarget,
 ): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.logs.cancel' });
+  const { generation, ...payload } = target ?? {};
+  return sendSessionProtocolCommand({ sessionId, peerId, generation, commandId: 'mavlink.logs.cancel', ...(target ? { payload } : {}) });
 }
 
 export function deleteMavlinkRemoteLogs(
   sessionId: string,
   logIds: number[],
   peerId?: string,
+  target?: RemoteLogTarget,
 ): Promise<void> {
+  const { generation, ...address } = target ?? {};
   return sendSessionProtocolCommand({
     sessionId,
     peerId,
     commandId: 'mavlink.logs.delete',
-    payload: { logIds },
+    generation,
+    payload: { ...address, logIds },
   });
 }
 

@@ -1,4 +1,4 @@
-import { querySessionMessage, refreshMavlinkParams, saveParameterBatch, setMavlinkParam } from '@src/services/SessionBridge';
+import { querySessionMessage, refreshMavlinkParams, saveParameterBatch, setMavlinkParam, refreshMavlinkRemoteLogs, downloadMavlinkRemoteLog, cancelMavlinkRemoteLogDownload, deleteMavlinkRemoteLogs } from '@src/services/SessionBridge';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -48,4 +48,20 @@ it('passes history query identity and exact microseconds through the IPC contrac
   const request = { sessionId: 's', generation: 2, messageKey: 'sensor', timestampUs: 1_000_001 };
   expect(await querySessionMessage(request)).toEqual(messageResponse);
   expect(invoke).toHaveBeenLastCalledWith('query_session_message', { request });
+});
+
+it('routes every log operation with the connection generation, peer and device address', async () => {
+  const target = { generation: 9, systemId: 7, componentId: 2, protocol: 'ftp' as const };
+  const address = { systemId: 7, componentId: 2, protocol: 'ftp' };
+  await refreshMavlinkRemoteLogs('s', 'p', target);
+  await downloadMavlinkRemoteLog('s', 4, 'p', target);
+  await cancelMavlinkRemoteLogDownload('s', 'p', target);
+  await deleteMavlinkRemoteLogs('s', [4], 'p', target);
+  const calls = invoke.mock.calls.slice(-4).map(call => call[1].request);
+  expect(calls).toEqual([
+    { sessionId: 's', peerId: 'p', generation: 9, commandId: 'mavlink.logs.refresh', payload: address },
+    { sessionId: 's', peerId: 'p', generation: 9, commandId: 'mavlink.logs.download', payload: { ...address, logId: 4 } },
+    { sessionId: 's', peerId: 'p', generation: 9, commandId: 'mavlink.logs.cancel', payload: address },
+    { sessionId: 's', peerId: 'p', generation: 9, commandId: 'mavlink.logs.delete', payload: { ...address, logIds: [4] } },
+  ]);
 });

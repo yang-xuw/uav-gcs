@@ -8,6 +8,7 @@ import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
 import { applyNamedConfigurationBatch } from '../../services/mavlink/hammer/parameters/configurationDraft';
 import { interruptMessageIntervals } from './messageIntervalSlice';
+import { interruptLogDownload, interruptLogDelete } from './remoteLogSlice';
 
 export function interruptParameterActivity(activity: ParameterActivity): ParameterActivity {
   if (activity.state === 'writing') return { ...activity, state: 'unconfirmed', message: 'Connection closed before save confirmation. Read the value after reconnecting.' };
@@ -68,6 +69,14 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
   if (stopped && state.messageIntervalsBySession[id]) {
     patch.messageIntervalsBySession = { ...state.messageIntervalsBySession,
       [id]: interruptMessageIntervals(state.messageIntervalsBySession[id]) };
+  }
+  if (stopped) {
+    patch.remoteLogDownloadsBySession = { ...state.remoteLogDownloadsBySession, [id]: Object.fromEntries(
+      Object.entries(state.remoteLogDownloadsBySession[id] ?? {}).map(([key, progress]) => [key, interruptLogDownload(progress)]),
+    ) };
+    patch.remoteLogDeletesBySession = { ...state.remoteLogDeletesBySession, [id]: Object.fromEntries(
+      Object.entries(state.remoteLogDeletesBySession[id] ?? {}).map(([key, progress]) => [key, interruptLogDelete(progress)]),
+    ) };
   }
   if ((starting || stopped) && state.parameterBatchesBySession[id]) {
     patch.parameterBatchesBySession = { ...state.parameterBatchesBySession, [id]: Object.fromEntries(

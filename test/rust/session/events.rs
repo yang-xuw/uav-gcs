@@ -415,6 +415,8 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
             session_id: "s".into(),
             peer_id: Some("p".into()),
             entries: vec![RemoteLogEntry {
+                system_id: None,
+                component_id: None,
                 session_id: "s".into(),
                 peer_id: Some("p".into()),
                 peer_addr: Some("127.0.0.1:1".into()),
@@ -439,6 +441,8 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
         event!(
             "session-remote-log-download-progress",
             vec![RemoteLogDownloadProgress {
+                system_id: None,
+                component_id: None,
                 session_id: "s".into(),
                 peer_id: Some("p".into()),
                 peer_addr: Some("127.0.0.1:1".into()),
@@ -462,6 +466,8 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
         event!(
             "session-remote-log-delete-progress",
             vec![RemoteLogDeleteProgress {
+                system_id: None,
+                component_id: None,
                 session_id: "s".into(),
                 peer_id: Some("p".into()),
                 peer_addr: Some("127.0.0.1:1".into()),

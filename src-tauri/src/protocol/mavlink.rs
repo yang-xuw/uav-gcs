@@ -10,6 +10,7 @@ mod parameters;
 use download::log_request_count;
 mod delete;
 mod files;
+mod ftp;
 use files::remote_log_directory_for_extension;
 mod codec;
 #[cfg(test)]
@@ -113,6 +114,7 @@ pub struct MavlinkAdapter {
     catalog: catalog::LogCatalogState,
     download: download::LogDownloadState,
     deletion: delete::LogDeletionState,
+    ftp: ftp::FtpLogs,
     download_root: Option<PathBuf>,
     shell: Option<px4::shell::ShellSession>,
     actuator_test: hammer::ActuatorTest,
@@ -132,6 +134,7 @@ impl MavlinkAdapter {
             catalog: Default::default(),
             download: Default::default(),
             deletion: Default::default(),
+            ftp: Default::default(),
             download_root: None,
             shell: None,
             actuator_test: Default::default(),
@@ -159,6 +162,7 @@ impl ProtocolAdapter for MavlinkAdapter {
                 .sum::<usize>()
             + self.catalog.entries.capacity() * 128
             + self.download.missing.capacity() * 32
+            + self.ftp.retained_bytes()
             + self.parameters.hammer.retained_bytes()
             + self.message_intervals.retained_bytes()
             + self
@@ -212,14 +216,22 @@ impl ProtocolAdapter for MavlinkAdapter {
                     MavMessage::COMMAND_ACK(data) => {
                         self.handle_message_interval_ack(data, &header, &mut output);
                     }
-                    MavMessage::LOG_ENTRY(data) => {
+                    MavMessage::LOG_ENTRY(data)
+                        if self.ftp.target.is_none() && self.log_source_matches(&header) =>
+                    {
                         self.handle_log_entry(data);
                     }
-                    MavMessage::LOG_DATA(data) => {
+                    MavMessage::LOG_DATA(data)
+                        if self.ftp.target.is_none() && self.log_source_matches(&header) =>
+                    {
                         self.handle_log_data(data);
                     }
                     MavMessage::FILE_TRANSFER_PROTOCOL(data) => {
-                        suppress_decoded = self.handle_ftp_response(data, &header, &mut output);
+                        suppress_decoded = if self.ftp.target.is_some() {
+                            self.ftp_response(data, &header, &mut output)
+                        } else {
+                            self.handle_ftp_response(data, &header, &mut output)
+                        };
                     }
                     MavMessage::PARAM_VALUE(data) => {
                         self.handle_param_value(data, &header, ts, &mut output);
@@ -289,18 +301,10 @@ impl ProtocolAdapter for MavlinkAdapter {
                 0.0,
             )
             .map(|bytes| vec![bytes]),
-            "mavlink.logs.refresh" => self.handle_refresh(),
-            "mavlink.logs.download" => {
-                let log_id = request
-                    .payload
-                    .as_ref()
-                    .and_then(|p| p.get("logId"))
-                    .and_then(|v| v.as_u64())
-                    .ok_or_else(|| "Missing or invalid logId".to_string())?;
-                self.handle_download(log_id as u32)
-            }
-            "mavlink.logs.cancel" => self.handle_cancel(),
-            "mavlink.logs.delete" => self.handle_delete_logs(request.payload.as_ref()),
+            "mavlink.logs.refresh"
+            | "mavlink.logs.download"
+            | "mavlink.logs.cancel"
+            | "mavlink.logs.delete" => self.handle_log_command(request),
             "mavlink.params.refresh" => self.start_parameter_refresh(request.payload.as_ref()),
             "mavlink.telemetry.interval" => self.set_message_interval(request.payload.as_ref()),
             "mavlink.params.cancel" => self.cancel_parameter_refresh(),
@@ -318,7 +322,11 @@ impl ProtocolAdapter for MavlinkAdapter {
     }
 
     fn on_idle(&mut self, timestamp_ms: u64) -> ProtocolOutput {
-        let mut output = self.process_idle();
+        let mut output = if self.ftp.target.is_some() {
+            self.ftp_idle(timestamp_ms)
+        } else {
+            self.process_idle()
+        };
         self.shell_idle(timestamp_ms, &mut output);
         self.parameter_idle(timestamp_ms, &mut output);
         self.message_interval_idle(timestamp_ms, &mut output);
@@ -327,6 +335,10 @@ impl ProtocolAdapter for MavlinkAdapter {
     }
 
     fn on_disconnect(&mut self) {
+        self.cleanup_download();
+        self.ftp = Default::default();
+        self.catalog = Default::default();
+        self.deletion = Default::default();
         self.shell = None;
         self.actuator_test = Default::default();
         self.parameters = Default::default();

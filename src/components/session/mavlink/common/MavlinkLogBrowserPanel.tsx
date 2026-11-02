@@ -22,6 +22,8 @@ import {
 import { requestConfirmation } from '../../../../store/useConfirmDialogStore';
 import { useSessionStore } from '../../../../store/useSessionStore';
 import { showToast } from '../../../../store/useToastStore';
+import type { RemoteLogTarget } from '../../../../services/SessionBridge';
+import { useVehicleTargets } from '../useVehicleTargets';
 
 interface Props {
   sessionId: string;
@@ -47,7 +49,8 @@ function isOpenableDownloadedLog(path: string): boolean {
     lower.endsWith('.hlog') ||
     lower.endsWith('.partial.hlog') ||
     lower.endsWith('.ulg') ||
-    lower.endsWith('.partial.ulg')
+    lower.endsWith('.partial.ulg') ||
+    lower.endsWith('.hlg')
   );
 }
 
@@ -63,20 +66,43 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     (s) => s.remoteLogDeletesBySession[sessionId] ?? null,
   );
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
+  const generation = useSessionStore((s) => s.sessionGenerationById[sessionId] ?? 0);
+  const targets = useVehicleTargets(sessionId);
+  const [selectedTargetKey, setSelectedTargetKey] = useState('');
+  const source = targets.find(target => target.key === selectedTargetKey) ?? targets[0];
+  const peerId = source?.peerId ?? selectedPeerId ?? undefined;
+  const peer = useSessionStore(state => state.peersBySession[sessionId]?.find(entry => entry.peerId === peerId));
+  const systemId = source?.systemId;
+  const componentId = source?.componentId;
+  const protocol = source?.family === 'hammer' ? 'ftp' : 'standard';
+  const commandTarget = useMemo<RemoteLogTarget>(() => ({ generation, systemId, componentId, protocol }), [generation, systemId, componentId, protocol]);
+  const matchesSource = useCallback((entry: { systemId?: number; componentId?: number }) =>
+    systemId === undefined || entry.systemId === undefined || (entry.systemId === systemId && entry.componentId === componentId), [systemId, componentId]);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
   const catalog = useMemo(
-    () => filterRemoteLogCatalogByPeer(unfilteredCatalog, selectedPeerId),
-    [unfilteredCatalog, selectedPeerId],
+    () => filterRemoteLogCatalogByPeer(unfilteredCatalog, peerId ?? null).filter(matchesSource),
+    [unfilteredCatalog, peerId, matchesSource],
   );
   const downloadProgress = useMemo(
-    () => filterRemoteLogDownloadByPeer(unfilteredDownloadProgress, selectedPeerId),
-    [unfilteredDownloadProgress, selectedPeerId],
+    () => {
+      const progress = filterRemoteLogDownloadByPeer(unfilteredDownloadProgress, peerId ?? null);
+      return progress && matchesSource(progress) ? progress : null;
+    },
+    [unfilteredDownloadProgress, peerId, matchesSource],
   );
   const deleteProgress = useMemo(
-    () => filterRemoteLogDeleteByPeer(unfilteredDeleteProgress, selectedPeerId),
-    [unfilteredDeleteProgress, selectedPeerId],
+    () => {
+      const progress = filterRemoteLogDeleteByPeer(unfilteredDeleteProgress, peerId ?? null);
+      return progress && matchesSource(progress) ? progress : null;
+    },
+    [unfilteredDeleteProgress, peerId, matchesSource],
   );
-  const selectionTargetKey = selectedPeerId ?? '__default__';
+  const selectionTargetKey = `${generation}:${peerId ?? ''}:${peer?.connectedAtMs ?? 0}:${systemId ?? ''}:${componentId ?? ''}:${protocol}`;
+  const activeView = useRef<string | null>(null);
+  useEffect(() => {
+    activeView.current = selectionTargetKey;
+    return () => { activeView.current = null; };
+  }, [selectionTargetKey]);
   const [selection, setSelection] = useState<{
     targetKey: string;
     logIds: Set<number>;
@@ -90,7 +116,7 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
     : new Set<number>();
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
 
-  const isLive = status === 'connected';
+  const isLive = status === 'connected' && peer?.connected !== false;
   const isListing = downloadProgress?.state === 'listing';
   const hasActiveDownload =
     downloadProgress?.state === 'downloading' ||
@@ -113,42 +139,42 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
   const handleRefresh = useCallback(async () => {
     setSessionWorkspaceError(sessionId, null);
     try {
-      await refreshMavlinkRemoteLogs(sessionId, selectedPeerId ?? undefined);
+      await refreshMavlinkRemoteLogs(sessionId, peerId, commandTarget);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setSessionWorkspaceError(sessionId, `Catalog refresh failed: ${msg}`);
+      if (activeView.current === selectionTargetKey) setSessionWorkspaceError(sessionId, `Catalog refresh failed: ${msg}`);
     }
-  }, [selectedPeerId, sessionId, setSessionWorkspaceError]);
+  }, [peerId, commandTarget, sessionId, selectionTargetKey, setSessionWorkspaceError]);
 
   useEffect(() => {
     if (!isLive) {
       autoRefreshTargetRef.current = null;
       return;
     }
-    const targetKey = selectedPeerId ?? '__default__';
+    const targetKey = selectionTargetKey;
     if (autoRefreshTargetRef.current === targetKey) return;
     if (isListing || hasActiveDownload || hasActiveDelete) return;
     autoRefreshTargetRef.current = targetKey;
     void handleRefresh();
-  }, [handleRefresh, hasActiveDelete, hasActiveDownload, isListing, isLive, selectedPeerId]);
+  }, [handleRefresh, hasActiveDelete, hasActiveDownload, isListing, isLive, selectionTargetKey]);
 
   const handleDownload = async (logId: number) => {
     setSessionWorkspaceError(sessionId, null);
     try {
-      await downloadMavlinkRemoteLog(sessionId, logId, selectedPeerId ?? undefined);
+      await downloadMavlinkRemoteLog(sessionId, logId, peerId, commandTarget);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setSessionWorkspaceError(sessionId, `Download failed: ${msg}`);
+      if (activeView.current === selectionTargetKey) setSessionWorkspaceError(sessionId, `Download failed: ${msg}`);
     }
   };
 
   const handleCancel = async () => {
     setSessionWorkspaceError(sessionId, null);
     try {
-      await cancelMavlinkRemoteLogDownload(sessionId, selectedPeerId ?? undefined);
+      await cancelMavlinkRemoteLogDownload(sessionId, peerId, commandTarget);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setSessionWorkspaceError(sessionId, `Cancel failed: ${msg}`);
+      if (activeView.current === selectionTargetKey) setSessionWorkspaceError(sessionId, `Cancel failed: ${msg}`);
     }
   };
 
@@ -198,15 +224,16 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
       confirmLabel: 'Delete Logs',
       tone: 'danger',
     });
-    if (!confirmed) return;
+    if (!confirmed || activeView.current !== selectionTargetKey
+      || useSessionStore.getState().sessionStatusById[sessionId] !== 'connected') return;
 
     setSessionWorkspaceError(sessionId, null);
     setDeleteSubmitting(true);
     try {
-      await deleteMavlinkRemoteLogs(sessionId, logIds, selectedPeerId ?? undefined);
+      await deleteMavlinkRemoteLogs(sessionId, logIds, peerId, commandTarget);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setSessionWorkspaceError(sessionId, `Delete failed: ${message}`);
+      if (activeView.current === selectionTargetKey) setSessionWorkspaceError(sessionId, `Delete failed: ${message}`);
     } finally {
       setDeleteSubmitting(false);
     }
@@ -237,10 +264,17 @@ export default function MavlinkLogBrowserPanel({ sessionId }: Props) {
 
   return (
     <div className="flex h-full flex-col rounded-lg border border-slate-700 bg-slate-800 p-3">
-      <div className="mb-3 flex shrink-0 items-center justify-between">
+      <div className="mb-3 flex shrink-0 flex-wrap gap-2 items-center justify-between">
         <h3 className="text-slate-400 font-semibold text-xs tracking-wider">
           SD LOG BROWSER
         </h3>
+        {targets.length > 1 && (
+          <select aria-label="Log device" value={source?.key} onChange={event => setSelectedTargetKey(event.target.value)}
+            disabled={isListing || hasActiveDownload || hasActiveDelete || deleteSubmitting}
+            className="min-w-0 max-w-full rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-xs text-slate-300">
+            {targets.map(target => <option key={target.key} value={target.key}>{target.label}</option>)}
+          </select>
+        )}
         <div className="flex items-center gap-2">
           <button
             onClick={() => void handleDeleteSelected()}

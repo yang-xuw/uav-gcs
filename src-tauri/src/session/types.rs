@@ -567,6 +567,10 @@ pub struct RemoteLogEntry {
     pub peer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_addr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_id: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_id: Option<u8>,
     pub log_id: u32,
     pub file_name: String,
     pub size_bytes: u64,
@@ -587,6 +591,10 @@ pub struct RemoteLogCatalogSnapshot {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteLogDownloadProgress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_id: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_id: Option<u8>,
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_id: Option<String>,
@@ -615,6 +623,10 @@ pub struct RemoteLogDeleteFailure {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteLogDeleteProgress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_id: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_id: Option<u8>,
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_id: Option<String>,

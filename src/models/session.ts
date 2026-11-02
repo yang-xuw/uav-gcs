@@ -228,6 +228,8 @@ export interface RemoteLogEntry {
   sessionId: string;
   peerId?: string;
   peerAddr?: string;
+  systemId?: number;
+  componentId?: number;
   logId: number;
   fileName: string;
   sizeBytes: number;
@@ -244,6 +246,8 @@ export interface RemoteLogCatalogSnapshot {
 }
 
 export interface RemoteLogDownloadProgress {
+  systemId?: number;
+  componentId?: number;
   sessionId: string;
   peerId?: string;
   peerAddr?: string;
@@ -271,6 +275,8 @@ export interface RemoteLogDeleteFailure {
 }
 
 export interface RemoteLogDeleteProgress {
+  systemId?: number;
+  componentId?: number;
   sessionId: string;
   peerId?: string;
   peerAddr?: string;

@@ -151,6 +151,7 @@ const plotUi = fallback(object({
 }));
 const catalogEntry = object({
   ...source,
+  systemId: optional(count), componentId: optional(count),
   logId: count,
   fileName: text,
   sizeBytes: count,
@@ -159,6 +160,7 @@ const catalogEntry = object({
   localPath: optional(text),
 });
 const download = object({
+  systemId: optional(count), componentId: optional(count),
   ...source, logId: count, state: oneOf('idle', 'listing', 'downloading', 'retrying', 'complete', 'partial', 'cancelled', 'error'),
   expectedSizeBytes: count, receivedSizeBytes: count,
   missingRanges: array((value, path) => {

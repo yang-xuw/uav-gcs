@@ -56,6 +56,29 @@ describe('remote log snapshots', () => {
     useSessionStore.getState().applyRemoteLogCatalog({ sessionId: 'session', peerId: 'a', entries: [] });
     expect(useSessionStore.getState().remoteLogCatalogBySession.session).toEqual([b]);
   });
+
+  it('does not attach an old local file when a catalog id is reused for another file or vehicle', () => {
+    const previous = { ...log('a', 1), systemId: 7, componentId: 2, localPath: '/logs/old.HLG' };
+    for (const change of [{ fileName: 'new.hlg' }, { sizeBytes: 200 }, { systemId: 8 }]) {
+      useSessionStore.setState({ remoteLogCatalogBySession: { session: [previous] } });
+      const entry = { ...log('a', 1), systemId: 7, componentId: 2 };
+      useSessionStore.getState().applyRemoteLogCatalog({ sessionId: 'session', peerId: 'a', entries: [{ ...entry, ...change }] });
+      expect(useSessionStore.getState().remoteLogCatalogBySession.session[0].localPath).toBeUndefined();
+    }
+  });
+
+  it('interrupts active transfers when a peer disconnects and clears its old catalog on reconnect', () => {
+    const peer = { peerId: 'a', peerAddr: '127.0.0.1:1', connected: true, connectedAtMs: 1, rxBytes: 0, txBytes: 0 };
+    useSessionStore.getState().applySessionPeers('session', [peer]);
+    useSessionStore.setState({ remoteLogCatalogBySession: { session: [log('a', 1)] } });
+    useSessionStore.getState().applyRemoteLogDownloadProgress([{ sessionId: 'session', peerId: 'a', logId: 1,
+      state: 'downloading', expectedSizeBytes: 100, receivedSizeBytes: 10, missingRanges: [] }]);
+    useSessionStore.getState().applySessionPeers('session', [{ ...peer, connected: false }]);
+    expect(useSessionStore.getState().remoteLogDownloadsBySession.session.a.state).toBe('error');
+    useSessionStore.getState().applySessionPeers('session', [{ ...peer, connectedAtMs: 3 }]);
+    expect(useSessionStore.getState().remoteLogDownloadsBySession.session.a).toBeUndefined();
+    expect(useSessionStore.getState().remoteLogCatalogBySession.session).toEqual([]);
+  });
 });
 
 describe('closed session events', () => {

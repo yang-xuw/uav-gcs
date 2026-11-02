@@ -23,10 +23,9 @@ impl MavlinkAdapter {
             return Err("A log deletion batch is already active".into());
         }
 
-        let target_system = self
-            .target_system
+        let (target_system, target_component) = self
+            .log_target()
             .ok_or_else(|| "No HEARTBEAT target — cannot delete logs".to_string())?;
-        let target_component = self.target_component();
         let raw_ids = payload
             .and_then(|value| value.get("logIds"))
             .and_then(serde_json::Value::as_array)
@@ -103,8 +102,7 @@ impl MavlinkAdapter {
         if batch.next_index < batch.log_ids.len() {
             let log_id = batch.log_ids[batch.next_index];
             batch.next_index += 1;
-            let target_system = self.target_system.unwrap_or(1);
-            let target_component = self.target_component();
+            let (target_system, target_component) = self.log_target().unwrap_or((1, 0));
             match self.build_delete_request(log_id, target_system, target_component) {
                 Ok(request) => {
                     output.pending_tx.push(request.frame.clone());
@@ -228,8 +226,8 @@ impl MavlinkAdapter {
         let opcode = payload[3];
         let size = payload[4] as usize;
         let request_opcode = payload[5];
-        let expected_system = self.target_system.unwrap_or(header.system_id);
-        let expected_component = self.target_component();
+        let (expected_system, expected_component) =
+            self.log_target().unwrap_or((header.system_id, 0));
         let source_matches = header.system_id == expected_system
             && (expected_component == 0 || header.component_id == expected_component);
         let response_matches = source_matches
@@ -333,6 +331,8 @@ pub(super) fn build_delete_progress(
     message: Option<String>,
 ) -> RemoteLogDeleteProgress {
     RemoteLogDeleteProgress {
+        system_id: None,
+        component_id: None,
         session_id: String::new(),
         peer_id: None,
         peer_addr: None,

@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct LogCatalogState {
+    pub(super) target: Option<(u8, u8)>,
     pub(super) entries: HashMap<u32, CollectedLogEntry>,
     pub(super) start_ms: u64,
     pub(super) last_entry_ms: u64,
@@ -13,6 +14,16 @@ pub(super) struct LogCatalogState {
 }
 
 impl MavlinkAdapter {
+    pub(super) fn log_target(&self) -> Option<(u8, u8)> {
+        self.ftp.target.or(self.catalog.target).or(self
+            .target_system
+            .map(|system| (system, self.target_component())))
+    }
+    pub(super) fn log_source_matches(&self, header: &MavHeader) -> bool {
+        self.log_target().is_none_or(|(system, component)| {
+            system == header.system_id && (component == 0 || component == header.component_id)
+        })
+    }
     pub(super) fn handle_refresh(&mut self) -> Result<Vec<Vec<u8>>, String> {
         if self.deletion.batch.is_some() {
             return Err("Cannot refresh catalog while log deletion is active".into());
@@ -20,10 +31,10 @@ impl MavlinkAdapter {
         self.begin_catalog_refresh()
     }
     pub(super) fn begin_catalog_refresh(&mut self) -> Result<Vec<Vec<u8>>, String> {
-        let target_system = self
-            .target_system
+        let (target_system, target_component) = self
+            .log_target()
             .ok_or_else(|| "No HEARTBEAT target — cannot refresh catalog".to_string())?;
-        let target_component = self.target_component();
+        self.catalog.target = Some((target_system, target_component));
 
         if self.catalog.listing {
             return Err("Catalog refresh already in progress".into());
@@ -93,6 +104,8 @@ impl MavlinkAdapter {
         message: Option<String>,
     ) -> RemoteLogDownloadProgress {
         RemoteLogDownloadProgress {
+            system_id: self.log_target().map(|target| target.0),
+            component_id: self.log_target().map(|target| target.1),
             session_id: String::new(),
             peer_id: None,
             peer_addr: None,
@@ -106,6 +119,9 @@ impl MavlinkAdapter {
         }
     }
     pub(super) fn remote_log_extension(&self) -> &'static str {
+        if self.ftp.target.is_some() {
+            return "hlg";
+        }
         match self.target_autopilot {
             Some(MavAutopilot::MAV_AUTOPILOT_PX4) => "ulg",
             Some(MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA) => "bin",
@@ -113,6 +129,9 @@ impl MavlinkAdapter {
         }
     }
     pub(super) fn remote_log_file_name(&self, log_id: u32) -> String {
+        if let Some(name) = self.ftp.names.get(&log_id) {
+            return name.clone();
+        }
         format!("LOG{:05}.{}", log_id, self.remote_log_extension())
     }
     pub(super) fn remote_log_directory(&self) -> &'static str {

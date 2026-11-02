@@ -60,8 +60,5 @@
 - `ResetSessions`（2）会关闭会话并清空所有客户端槽位，仅用于恢复，正常结束用
   `TerminateSession`。当前没有 `CalcFileCRC32`（14），收到 NAK=7 时不要循环重试。
 
-下载后按 [HLG v1](../src/lib/hlg/hlg-v1.md) 解析并检查内嵌 CRC；参考读取脚本：
-
-```sh
-python3 scripts/hlg/read.py 000001.hlg
-```
+下载后按 [HLG v1](hlg-v1.md) 解析并检查内嵌 CRC。上位机在 Vehicle Logs
+中提供下载、取消、删除和 Open 入口；文件解析复用现有 HLG 读取器。

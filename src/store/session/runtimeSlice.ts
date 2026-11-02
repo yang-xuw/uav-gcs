@@ -3,6 +3,7 @@ import { normalizeBufferLimits } from '../../models/bufferLimits';
 import { appendAppLog } from '../useAppLogStore';
 import { withoutKey } from './buffers';
 import { interruptParameterActivity, removeSessionData, sessionStatusPatch } from './lifecycleState';
+import { interruptLogDownload, interruptLogDelete } from './remoteLogSlice';
 import type { SessionState } from './types';
 import { interruptParameterBatch } from './configurationSlice';
 import { applyNamedConfigurationBatch } from '../../services/mavlink/hammer/parameters/configurationDraft';
@@ -132,6 +133,18 @@ export const createRuntimeSlice: StateCreator<SessionState, [], [], Actions> = (
         && s.peersBySession[sessionId]?.some(previous => previous.peerId === peer.peerId && !previous.connected)).map(peer => peer.peerId));
       const disconnected = new Set([...(s.peersBySession[sessionId] ?? []), ...peers].filter(peer => !connected.has(peer.peerId)).map(peer => peer.peerId));
       const patch: Partial<SessionState> = {};
+      if (disconnected.size || returning.size) {
+        patch.remoteLogDownloadsBySession = { ...s.remoteLogDownloadsBySession, [sessionId]: Object.fromEntries(
+          Object.entries(s.remoteLogDownloadsBySession[sessionId] ?? {}).filter(([peer]) => !returning.has(peer))
+            .map(([peer, progress]) => [peer, disconnected.has(peer) ? interruptLogDownload(progress) : progress]),
+        ) };
+        patch.remoteLogDeletesBySession = { ...s.remoteLogDeletesBySession, [sessionId]: Object.fromEntries(
+          Object.entries(s.remoteLogDeletesBySession[sessionId] ?? {}).filter(([peer]) => !returning.has(peer))
+            .map(([peer, progress]) => [peer, disconnected.has(peer) ? interruptLogDelete(progress) : progress]),
+        ) };
+        patch.remoteLogCatalogBySession = { ...s.remoteLogCatalogBySession,
+          [sessionId]: (s.remoteLogCatalogBySession[sessionId] ?? []).filter(entry => !entry.peerId || !returning.has(entry.peerId)) };
+      }
       const intervals = s.messageIntervalsBySession[sessionId];
       if (intervals && (disconnected.size || returning.size)) {
         const remaining = Object.fromEntries(Object.entries(intervals).filter(([, value]) => !value.peerId || !returning.has(value.peerId)));

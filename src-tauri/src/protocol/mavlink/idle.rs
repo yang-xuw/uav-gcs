@@ -67,6 +67,8 @@ impl MavlinkAdapter {
                     peer_id: None,
                     peer_addr: None,
                     log_id: e.log_id,
+                    system_id: self.log_target().map(|target| target.0),
+                    component_id: self.log_target().map(|target| target.1),
                     file_name: self.remote_log_file_name(e.log_id),
                     size_bytes: e.size_bytes,
                     num_logs: e.num_logs,
@@ -124,8 +126,7 @@ impl MavlinkAdapter {
                         .collect::<Vec<_>>();
 
                     if !retry_ranges.is_empty() {
-                        let target_system = self.target_system.unwrap_or(1);
-                        let target_component = self.target_component();
+                        let (target_system, target_component) = self.log_target().unwrap_or((1, 0));
                         let first_range = retry_ranges.first().cloned();
                         let last_range = retry_ranges.last().cloned();
 
@@ -183,6 +184,8 @@ impl MavlinkAdapter {
                 let expected_size = self.download.expected_size;
                 self.cleanup_download();
                 self.download.pending_progress = Some(RemoteLogDownloadProgress {
+                    system_id: self.log_target().map(|target| target.0),
+                    component_id: self.log_target().map(|target| target.1),
                     session_id: String::new(),
                     peer_id: None,
                     peer_addr: None,

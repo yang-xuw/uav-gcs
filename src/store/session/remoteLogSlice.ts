@@ -1,6 +1,19 @@
 import type { StateCreator } from 'zustand';
 import { withoutKey } from './buffers';
 import type { SessionState } from './types';
+import type { RemoteLogDownloadProgress, RemoteLogDeleteProgress } from '../../models/session';
+
+export function interruptLogDownload(progress: RemoteLogDownloadProgress): RemoteLogDownloadProgress {
+  return ['listing', 'downloading', 'retrying'].includes(progress.state)
+    ? { ...progress, state: 'error', message: 'Log transfer interrupted by disconnection.' }
+    : progress;
+}
+
+export function interruptLogDelete(progress: RemoteLogDeleteProgress): RemoteLogDeleteProgress {
+  return ['deleting', 'refreshing'].includes(progress.state)
+    ? { ...progress, state: 'error', message: 'Log deletion interrupted. Refresh after reconnecting to check the result.' }
+    : progress;
+}
 
 type Actions = Pick<SessionState,
   'applyRemoteLogCatalog'
@@ -16,7 +29,9 @@ export const createRemoteLogSlice: StateCreator<SessionState, [], [], Actions> =
       const existing = s.remoteLogCatalogBySession[sessionId] ?? [];
       const otherPeers = existing.filter((entry) => entry.peerId !== peerId);
       const updated = entries.map((entry) => {
-        const previous = existing.find((item) => item.logId === entry.logId && item.peerId === peerId);
+        const previous = existing.find((item) => item.logId === entry.logId && item.peerId === peerId
+          && item.systemId === entry.systemId && item.componentId === entry.componentId
+          && item.fileName === entry.fileName && item.sizeBytes === entry.sizeBytes);
         return { ...entry, sessionId, peerId, ...(previous?.localPath ? { localPath: previous.localPath } : {}) };
       });
       return { remoteLogCatalogBySession: { ...s.remoteLogCatalogBySession, [sessionId]: [...otherPeers, ...updated] } };
@@ -36,6 +51,7 @@ export const createRemoteLogSlice: StateCreator<SessionState, [], [], Actions> =
           const catalog = nextCatalog[e.sessionId] ?? [];
           const updatedCatalog = catalog.map((entry) =>
             entry.logId === e.logId && entry.peerId === e.peerId
+              && (e.systemId === undefined || (entry.systemId === e.systemId && entry.componentId === e.componentId))
               ? { ...entry, localPath: e.localPath }
               : entry,
           );
@@ -66,7 +82,8 @@ export const createRemoteLogSlice: StateCreator<SessionState, [], [], Actions> =
           const deleted = new Set(event.deletedLogIds);
           const catalog = nextCatalog[event.sessionId] ?? [];
           const filtered = catalog.filter(
-            (entry) => !(entry.peerId === event.peerId && deleted.has(entry.logId)),
+            (entry) => !(entry.peerId === event.peerId && deleted.has(entry.logId)
+              && (event.systemId === undefined || (entry.systemId === event.systemId && entry.componentId === event.componentId))),
           );
           if (filtered.length !== catalog.length) {
             if (nextCatalog === s.remoteLogCatalogBySession) {

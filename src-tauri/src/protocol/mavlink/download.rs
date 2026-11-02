@@ -23,10 +23,9 @@ pub(super) struct LogDownloadState {
 
 impl MavlinkAdapter {
     pub(super) fn handle_download(&mut self, log_id: u32) -> Result<Vec<Vec<u8>>, String> {
-        let target_system = self
-            .target_system
+        let (target_system, target_component) = self
+            .log_target()
             .ok_or_else(|| "No HEARTBEAT target — cannot download".to_string())?;
-        let target_component = self.target_component();
 
         if self.catalog.listing {
             return Err("Catalog refresh is still in progress".into());
@@ -71,6 +70,8 @@ impl MavlinkAdapter {
 
         // Emit "downloading" progress.
         self.download.pending_progress = Some(RemoteLogDownloadProgress {
+            system_id: self.log_target().map(|target| target.0),
+            component_id: self.log_target().map(|target| target.1),
             session_id: String::new(),
             peer_id: None,
             peer_addr: None,
@@ -211,6 +212,8 @@ impl MavlinkAdapter {
         state: RemoteLogDownloadState,
     ) -> RemoteLogDownloadProgress {
         RemoteLogDownloadProgress {
+            system_id: self.log_target().map(|target| target.0),
+            component_id: self.log_target().map(|target| target.1),
             session_id: String::new(),
             peer_id: None,
             peer_addr: None,
@@ -251,6 +254,8 @@ impl MavlinkAdapter {
             Ok(local_path) => {
                 let message = format!("Saved to {}", local_path);
                 self.download.pending_progress = Some(RemoteLogDownloadProgress {
+                    system_id: self.log_target().map(|target| target.0),
+                    component_id: self.log_target().map(|target| target.1),
                     session_id: String::new(),
                     peer_id: None,
                     peer_addr: None,
@@ -277,6 +282,8 @@ impl MavlinkAdapter {
             }
             Err(err) => {
                 self.download.pending_progress = Some(RemoteLogDownloadProgress {
+                    system_id: self.log_target().map(|target| target.0),
+                    component_id: self.log_target().map(|target| target.1),
                     session_id: String::new(),
                     peer_id: None,
                     peer_addr: None,
@@ -349,6 +356,8 @@ impl MavlinkAdapter {
         };
 
         self.download.pending_progress = Some(RemoteLogDownloadProgress {
+            system_id: self.log_target().map(|target| target.0),
+            component_id: self.log_target().map(|target| target.1),
             session_id: String::new(),
             peer_id: None,
             peer_addr: None,
@@ -392,6 +401,8 @@ impl MavlinkAdapter {
         self.discard_temp_download();
 
         self.download.pending_progress = Some(RemoteLogDownloadProgress {
+            system_id: self.log_target().map(|target| target.0),
+            component_id: self.log_target().map(|target| target.1),
             session_id: String::new(),
             peer_id: None,
             peer_addr: None,
@@ -424,11 +435,14 @@ impl MavlinkAdapter {
         self.download.expected_size
     }
     pub(super) fn queue_request_end(&self, output: &mut ProtocolOutput) {
-        if let Some(sysid) = self.target_system {
+        if self.ftp.target.is_some() {
+            return;
+        }
+        if let Some((sysid, component)) = self.log_target() {
             let end_msg = MavMessage::LOG_REQUEST_END(
                 mavlink::dialects::ardupilotmega::LOG_REQUEST_END_DATA {
                     target_system: sysid,
-                    target_component: self.target_component(),
+                    target_component: component,
                 },
             );
             output.pending_tx.push(serialize_message(&end_msg));

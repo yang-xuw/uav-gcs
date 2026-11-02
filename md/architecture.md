@@ -23,6 +23,8 @@ flowchart TD
 
 `ProtocolAdapter` 解析协议，输出通用消息、数值通道、日志，以及参数/远程日志/Shell 字节等业务事件。MAVLink 的参数、目录、下载、删除、文件管理和 Shell 分别放在 `protocol/mavlink/`。协议模块不依赖 React 或 Tauri 事件发送。MAVLink 帧在反序列化前验证 v1/v2 CRC，坏帧不会进入遥测状态。
 
+Vehicle Logs 根据已确认的设备类型选择协议：Hammer 使用 `protocol/mavlink/ftp/` 的目录分页、串行请求及 burst 下载，PX4 使用原有 LOG 消息。两者共用偏移缺口统计、本地临时文件和进度事件。FTP 按目录中的原始名称操作 `@MAV_LOG`，UI 的 `logId` 仅用于关联目录项，不代表飞控文件编号。打开后固定设备地址和 FTP session；收齐字节并确认关闭后才发布完成事件。前端命令保留连接代次和 peer，目录及进度保留 system/component；断开时中止任务并清理临时文件，不能将旧目录项的本地路径复用给另一设备或文件。
+
 HLOG 的 `schema.rs` 解析内嵌格式与记录，解析器分批输出全部数值样本；`messages.rs` 按需读取原始消息详情。ULG 的 `schema.rs` 负责嵌套字段解码，`flight.rs` 负责飞行概览派生通道。Bootloader 的 `wire.rs`、`detection.rs`、`flash.rs` 分别负责线协议、发现设备、刷写流程。
 
 `session/events.rs` 是事件边界：在这里补上 session/peer 标识、给通道和消息键加来源前缀、批量发送。通用 worker 不需要知道参数表或日志目录的字段。

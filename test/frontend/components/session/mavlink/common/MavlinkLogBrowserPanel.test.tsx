@@ -1,7 +1,7 @@
 import MavlinkLogBrowserPanel from '@src/components/session/mavlink/common/MavlinkLogBrowserPanel';
 import ContextMenuHost from '@src/components/ui/ContextMenuHost';
 import { useSessionStore } from '@src/store/useSessionStore';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const bridgeMocks = vi.hoisted(() => ({
@@ -40,9 +40,11 @@ vi.mock('@src/store/useConfirmDialogStore', () => ({
 
 const sessionId = 'mavlink-log-test';
 const downloadedPath = '/tmp/LOG00007.hlog';
+const standardTarget = { generation: 0, protocol: 'standard', systemId: undefined, componentId: undefined };
 
 describe('MavlinkLogBrowserPanel', () => {
   beforeEach(() => {
+    useSessionStore.setState(useSessionStore.getInitialState(), true);
     bridgeMocks.refreshMavlinkRemoteLogs.mockResolvedValue(undefined);
     bridgeMocks.downloadMavlinkRemoteLog.mockResolvedValue(undefined);
     bridgeMocks.cancelMavlinkRemoteLogDownload.mockResolvedValue(undefined);
@@ -77,7 +79,7 @@ describe('MavlinkLogBrowserPanel', () => {
     render(<MavlinkLogBrowserPanel sessionId={sessionId} />);
 
     await waitFor(() =>
-      expect(bridgeMocks.refreshMavlinkRemoteLogs).toHaveBeenCalledWith(sessionId, undefined),
+      expect(bridgeMocks.refreshMavlinkRemoteLogs).toHaveBeenCalledWith(sessionId, undefined, standardTarget),
     );
     expect(bridgeMocks.refreshMavlinkRemoteLogs).toHaveBeenCalledTimes(1);
   });
@@ -116,6 +118,7 @@ describe('MavlinkLogBrowserPanel', () => {
         sessionId,
         [7, 8],
         undefined,
+        standardTarget,
       ),
     );
     expect(confirmMocks.requestConfirmation).toHaveBeenCalledTimes(1);
@@ -147,6 +150,7 @@ describe('MavlinkLogBrowserPanel', () => {
         sessionId,
         [11, 12, 13, 14],
         undefined,
+        standardTarget,
       ),
     );
   });
@@ -178,5 +182,34 @@ describe('MavlinkLogBrowserPanel', () => {
     await waitFor(() =>
       expect(documentMocks.openDocumentPath).toHaveBeenCalledWith(downloadedPath),
     );
+  });
+
+  it('uses FTP for a confirmed Hammer device and opens uppercase HLG downloads', async () => {
+    useSessionStore.setState({
+      sessionGenerationById: { [sessionId]: 4 },
+      hammerDevicesBySession: { [sessionId]: { 'peer:7/2': { peerId: 'peer', systemId: 7, componentId: 2, features: [] } } },
+      remoteLogCatalogBySession: { [sessionId]: [{ sessionId, peerId: 'peer', systemId: 7, componentId: 2,
+        logId: 1, fileName: '000010.HLG', sizeBytes: 239, numLogs: 1, lastLogNum: 0 }] },
+    });
+    render(<MavlinkLogBrowserPanel sessionId={sessionId} />);
+    const target = { generation: 4, protocol: 'ftp', systemId: 7, componentId: 2 };
+    await waitFor(() => expect(bridgeMocks.refreshMavlinkRemoteLogs).toHaveBeenCalledWith(sessionId, 'peer', target));
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(bridgeMocks.downloadMavlinkRemoteLog).toHaveBeenCalledWith(sessionId, 1, 'peer', target));
+    act(() => useSessionStore.setState(state => ({ remoteLogCatalogBySession: { [sessionId]: state.remoteLogCatalogBySession[sessionId].map(entry => ({ ...entry, localPath: '/logs/000010.HLG' })) } })));
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    await waitFor(() => expect(documentMocks.openDocumentPath).toHaveBeenCalledWith('/logs/000010.HLG'));
+  });
+
+  it('does not send deletion after the connection changes while confirmation is open', async () => {
+    let confirm!: (value: boolean) => void;
+    confirmMocks.requestConfirmation.mockReturnValueOnce(new Promise<boolean>(resolve => { confirm = resolve; }));
+    useSessionStore.setState({ remoteLogCatalogBySession: { [sessionId]: [{ sessionId, logId: 1, fileName: 'a.hlg', sizeBytes: 239, numLogs: 1, lastLogNum: 0 }] } });
+    render(<MavlinkLogBrowserPanel sessionId={sessionId} />);
+    fireEvent.click(screen.getByLabelText('Select log 1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete (1)' }));
+    act(() => useSessionStore.setState({ sessionGenerationById: { [sessionId]: 2 } }));
+    await act(async () => { confirm(true); });
+    expect(bridgeMocks.deleteMavlinkRemoteLogs).not.toHaveBeenCalled();
   });
 });
