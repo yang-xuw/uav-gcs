@@ -5,6 +5,7 @@ import type { ParameterScalar } from '../../../../../models/parameters';
 import { activeSelections, assignActuatorPort, numeric, setTiltChain, tiltChainEntries, vector } from '../../../../../services/mavlink/hammer/actuators/configuration';
 import { normalized } from '../../../../../services/actuatorGeometry';
 import { actuatorProtocol } from '../../../../../services/mavlink/hammer/actuators/capabilities';
+import { servoLogicalRange, servoResponse } from '../../../../../services/mavlink/hammer/actuators/kinematics';
 
 import NumericInput from '../../common/parameters/ConfigurationNumberInput';
 
@@ -78,7 +79,9 @@ export function TiltChain({ index, servoCount, ...props }: FieldProps & { index:
   </div>;
 }
 export function ServoCalibration({ index, config, capabilities, ...props }: FieldProps & { index: number; config: ActuatorConfiguration; capabilities?: ActuatorCapabilities }) {
-  const groups: Array<[string, keyof typeof SERVO_FIELDS, keyof typeof SERVO_FIELDS]> = [['Angle range', 'angle_min_deg', 'angle_max_deg'], ['Pulse range', 'pulse_min_us', 'pulse_max_us']];
+  const groups: Array<[string, keyof typeof SERVO_FIELDS, keyof typeof SERVO_FIELDS]> = [['Calibration angle range', 'angle_min_deg', 'angle_max_deg'], ['Pulse range', 'pulse_min_us', 'pulse_max_us']];
+  const servo = config.servos[index], range = servoLogicalRange(servo);
+  const neutral = servoResponse({ ...servo, rate: 0 }, 0, 0, 0);
   const groupId = capabilities?.ports.find(port => port.id === config.servos[index].port)?.group;
   const sharedRate = capabilities?.groups.find(group => group.id === groupId)?.sharedRate;
   return <>
@@ -86,6 +89,10 @@ export function ServoCalibration({ index, config, capabilities, ...props }: Fiel
       {[min, max].map(key => { const field = SERVO_FIELDS[key]; return <NumericInput key={key} label={field.label} value={props.values[field.id + index]} unit={'unit' in field ? field.unit : undefined} disabled={props.disabled} onChange={value => props.onChange({ [field.id + index]: value })} />; })}
     </div></div>)}
     <ScalarField {...props} id={SERVO_FIELDS.trim_deg.id + index} />
+    <div className="mt-2 text-2xs leading-4 text-slate-500">
+      <div>Logical travel <output aria-label={`Servo ${index + 1} logical travel`} className="font-mono text-slate-300">{neutral ? `${Number(range.min.toFixed(2))}° to ${Number(range.max.toFixed(2))}°` : '—'}</output></div>
+      {neutral && <div>{range.min <= 0 && range.max >= 0 ? 'Logical 0°' : `Reset to ${Number(neutral.angle.toFixed(2))}°`} → {neutral.pulse} μs</div>}
+    </div>
     <label className="mt-5 flex items-center justify-between text-xs text-slate-400">Reverse output<input type="checkbox" className="actuator-switch" disabled={props.disabled} checked={props.values[SERVO_FIELDS.reverse.id + index] === true} onChange={event => props.onChange({ [SERVO_FIELDS.reverse.id + index]: event.target.checked })} /></label>
     <details className="mt-5"><summary className="cursor-pointer text-2xs text-slate-500">Advanced</summary>
       <ScalarField {...props} id={SERVO_FIELDS.frequency_hz.id + index} />

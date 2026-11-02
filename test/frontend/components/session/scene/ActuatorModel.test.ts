@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { ArrowHelper, Box3, Group, Mesh, MeshBasicMaterial, PerspectiveCamera, Vector3 } from 'three';
+import { ArrowHelper, Box3, CircleGeometry, Group, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
 import { ActuatorModel, actuatorModelBounds } from '@src/components/session/scene/ActuatorModel';
 import { ActuationObjects } from '@src/components/session/plot3d/actuation/ActuationObjects';
 import { defaultActuationConfig } from '@src/components/session/plot3d/actuation/config';
@@ -18,6 +18,36 @@ const markers = (root: Group) => root.getObjectByName('actuator-model')!.childre
 const models: Array<{ dispose: () => void }> = [];
 const host = () => { const div = document.createElement('div'); document.body.append(div); return div; };
 afterEach(() => { models.splice(0).forEach(model => model.dispose()); document.body.replaceChildren(); });
+
+it('keeps co-located servo labels outside the projected rotor disk while orbiting and zooming', () => {
+  const labels = host(), model = new ActuatorModel(labels, () => {}); models.push(model);
+  const overlapping: ActuatorGeometry = { servoCount: 1, motors: [{ index: 0, position: [0, 0, 0], direction: [0, 0, 1], km: .03,
+    joints: [{ servo: 1, ratio: 1, axis: [0, 1, 0], origin: [0, 0, 0] }] }] };
+  model.update(overlapping, resolveActuatorGeometry(overlapping, { 0: .3 }), { markerScale: 1 });
+  const servo = labels.querySelector<HTMLElement>('[aria-label="Select servo 1"]')!;
+  Object.defineProperties(servo, { offsetWidth: { value: 72 }, offsetHeight: { value: 24 } });
+  const motor = markers(model.root).find(marker => marker.userData.owner.kind === 'motor')!;
+  const disk = motor.children.find(child => child instanceof Mesh && child.geometry instanceof CircleGeometry) as Mesh<CircleGeometry>;
+  const camera = new OrthographicCamera(-.75, .75, .5, -.5, .001, 100);
+  for (const position of [[0, 0, 2], [1, -1, 2]]) for (const zoom of [1, 2.5]) {
+    camera.position.fromArray(position); camera.lookAt(0, 0, 0); camera.zoom = zoom;
+    camera.updateProjectionMatrix(); camera.updateMatrixWorld(true); model.root.updateMatrixWorld(true);
+    model.projectLabels(camera, 600, 400);
+    expect(servo.hidden).toBe(false);
+    const match = servo.style.transform.match(/translate\(([-\d.e+]+)px, ([-\d.e+]+)px\)/)!;
+    const x = Number(match[1]), y = Number(match[2]);
+    const vertices = disk.geometry.getAttribute('position');
+    const projected = Array.from({ length: vertices.count }, (_, index) => {
+      const point = new Vector3().fromBufferAttribute(vertices, index).applyMatrix4(disk.matrixWorld).project(camera);
+      return { x: (point.x + 1) * 300, y: (1 - point.y) * 200 };
+    });
+    const left = Math.min(...projected.map(point => point.x)), right = Math.max(...projected.map(point => point.x));
+    const top = Math.min(...projected.map(point => point.y)), bottom = Math.max(...projected.map(point => point.y));
+    expect(x + 36 <= left || x - 36 >= right || y + 12 <= top || y - 12 >= bottom).toBe(true);
+    expect(x - 36).toBeGreaterThanOrEqual(0); expect(x + 36).toBeLessThanOrEqual(600);
+    expect(y - 12).toBeGreaterThanOrEqual(0); expect(y + 12).toBeLessThanOrEqual(400);
+  }
+});
 
 it('shares rotor and joint appearance while reserving actuator number labels for the editor', () => {
   const editLabels = host(), plotLabels = host();

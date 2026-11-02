@@ -79,15 +79,15 @@ it('can reverse and reset all servo previews while retaining independent servo t
   expect(pending.size).toBe(0); unmount();
 });
 
-it('handles unlimited rate and trim saturation, and cancels active work when unmounted', () => {
+it('handles unlimited rate and shifted logical endpoints, and cancels active work when unmounted', () => {
   const config = configuration(); config.servos[0] = { ...config.servos[0], trim: 10, rate: 0 };
   const { result, rerender, unmount } = renderHook(({ targets }) => useActuatorPreview(config, targets), {
     initialProps: { targets: { 0: 90, 1: 90 } },
   });
   tick(100);
   expect(result.current[0]).toBe(80); expect(pending.size).toBe(1);
-  rerender({ targets: { 0: -90, 1: 90 } }); tick(120);
-  expect(result.current[0]).toBe(-90);
+  rerender({ targets: { 0: -100, 1: 90 } }); tick(120);
+  expect(result.current[0]).toBe(-100);
   unmount(); expect(pending.size).toBe(0);
 });
 
@@ -101,14 +101,31 @@ it('survives StrictMode effect replay without duplicate loops or stale frames af
   unmount(); expect(pending.size).toBe(0);
 });
 
-it('keeps the slew state progressing through trim saturation and reverses after input stops', () => {
+it('limits targets to the shifted travel and reverses from the applied angle', () => {
   const config = configuration(); config.servos[0] = { ...config.servos[0], trim: 10 };
   const { result, rerender, unmount } = renderHook(({ targets }) => useActuatorPreview(config, targets), { initialProps: { targets: { 0: 90 } } });
   for (let time = 100; time <= 1000; time += 100) tick(time);
   expect(result.current[0]).toBe(80); expect(pending.size).toBe(0);
   rerender({ targets: { 0: 0 } }); tick(1100); tick(1200);
-  expect(result.current[0]).toBe(80); expect(pending.size).toBe(1);
-  tick(1300); expect(result.current[0]).toBe(70);
+  expect(result.current[0]).toBe(70); expect(pending.size).toBe(1);
+  tick(1300); expect(result.current[0]).toBe(60);
   for (let time = 1400; time <= 2100; time += 100) tick(time);
   expect(result.current[0]).toBe(0); expect(pending.size).toBe(0); unmount();
+});
+
+it('resets to the nearest reachable zero and settles fractional trim without an endless animation', () => {
+  const config = configuration();
+  config.servos = [{ ...config.servos[0], min: -10, max: 10, trim: 30, rate: 0 }];
+  const { result, rerender, unmount } = renderHook(({ config, targets }) => useActuatorPreview(config, targets), {
+    initialProps: { config, targets: {} as Record<number, number> },
+  });
+  tick(100); expect(result.current[0]).toBe(-20); expect(pending.size).toBe(0);
+  config.servos[0] = { ...config.servos[0], min: -125, max: 125, trim: 90, rate: 100 };
+  rerender({ config: { ...config }, targets: { 0: -215 } });
+  for (let time = 200; time <= 2400; time += 100) tick(time);
+  expect(result.current[0]).toBe(-215); expect(pending.size).toBe(0);
+  config.servos[0] = { ...config.servos[0], trim: .1, rate: 0 };
+  rerender({ config: { ...config }, targets: { 0: .2 } }); tick(2500);
+  expect(result.current[0]).toBeCloseTo(.2); expect(pending.size).toBe(0);
+  unmount();
 });

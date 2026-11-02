@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ActuatorConfiguration } from '../../../../../models/mavlink/hammer/actuators';
-import { servoResponse } from '../../../../../services/mavlink/hammer/actuators/kinematics';
+import { clampServoTarget, servoResponse } from '../../../../../services/mavlink/hammer/actuators/kinematics';
 
 export function useActuatorPreview(config: ActuatorConfiguration, targets: Record<number, number>) {
   const [angles, setAngles] = useState<Record<number, number>>({});
-  const current = useRef<Record<number, number>>({});
   const applied = useRef<Record<number, number>>({});
   const latest = useRef({ config, targets });
   const frame = useRef<number | null>(null);
@@ -29,18 +28,16 @@ export function useActuatorPreview(config: ActuatorConfiguration, targets: Recor
       previousTime = now;
       const { config, targets } = latest.current;
       const previous = applied.current;
-      const next: Record<number, number> = {}, limited: Record<number, number> = {};
+      const next: Record<number, number> = {};
       let moving = false;
       for (const servo of config.servos) {
-        const old = current.current[servo.index] ?? Math.max(servo.min, Math.min(servo.max, 0));
-        const target = Math.max(servo.min, Math.min(servo.max, targets[servo.index] ?? 0));
+        const old = previous[servo.index] ?? clampServoTarget(servo, 0);
+        const target = clampServoTarget(servo, targets[servo.index] ?? 0);
         const response = servoResponse(servo, target, old, dt);
         next[servo.index] = response?.angle ?? 0;
-        limited[servo.index] = response?.limitedAngle ?? 0;
-        // A zero-duration frame is not completion; trim can also hide changes in the slew state.
-        moving ||= Boolean(response && response.limitedAngle !== target);
+        // Adding and subtracting fractional trim can leave roundoff at the final target.
+        moving ||= Boolean(response && Math.abs(response.angle - target) > 1e-9);
       }
-      current.current = limited;
       applied.current = next;
       if (moving) frame.current = requestAnimationFrame(tick);
       if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some(key => next[Number(key)] !== previous[Number(key)])) setAngles(next);

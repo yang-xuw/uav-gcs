@@ -56,6 +56,27 @@ export interface ActuatorModelOptions {
   motorTargets?: ReadonlyMap<number, number>;
 }
 
+interface LabelRect { left: number; top: number; right: number; bottom: number }
+function placeLabel(x: number, y: number, labelWidth: number, labelHeight: number, occupied: LabelRect[], width: number, height: number): LabelRect | null {
+  const halfWidth = labelWidth / 2, halfHeight = labelHeight / 2, gap = 6;
+  if (labelWidth + gap * 2 > width || labelHeight + gap * 2 > height) return null;
+  const candidates = [[x, y]];
+  for (const rect of occupied) {
+    const left = rect.left - halfWidth - gap, right = rect.right + halfWidth + gap;
+    const top = rect.top - halfHeight - gap, bottom = rect.bottom + halfHeight + gap;
+    candidates.push([x, top], [x, bottom], [left, y], [right, y], [left, top], [right, top], [left, bottom], [right, bottom]);
+  }
+  const positions = candidates.map(([cx, cy]) => ({
+    x: Math.max(halfWidth + gap, Math.min(width - halfWidth - gap, cx)),
+    y: Math.max(halfHeight + gap, Math.min(height - halfHeight - gap, cy)),
+  })).sort((a, b) => (a.x - x) ** 2 + (a.y - y) ** 2 - (b.x - x) ** 2 - (b.y - y) ** 2);
+  for (const point of positions) {
+    const rect = { left: point.x - halfWidth, right: point.x + halfWidth, top: point.y - halfHeight, bottom: point.y + halfHeight };
+    if (occupied.every(other => rect.right + 4 <= other.left || rect.left - 4 >= other.right || rect.bottom + 4 <= other.top || rect.top - 4 >= other.bottom)) return rect;
+  }
+  return null;
+}
+
 /** Shared geometry, appearance, labels and hit surfaces. Camera and playback stay with each view. */
 export class ActuatorModel {
   readonly root = new Group();
@@ -284,29 +305,66 @@ export class ActuatorModel {
     return hit ? hit.object.userData.owner as ActuatorElement : null;
   }
 
+  private rotorLabelBounds(camera: Camera, width: number, height: number): LabelRect[] {
+    const bounds: LabelRect[] = [];
+    for (const marker of this.markers) {
+      if (!marker.root.visible || marker.owner.kind !== 'motor') continue;
+      marker.root.updateWorldMatrix(true, false);
+      const rect = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+      // Project the rim itself so the clearance follows camera zoom and rotor tilt.
+      for (let index = 0; index < 32; index++) {
+        const angle = index * Math.PI / 16;
+        const point = new Vector3(Math.cos(angle) * ACTUATOR_ROTOR_RADIUS, Math.sin(angle) * ACTUATOR_ROTOR_RADIUS, 0)
+          .applyMatrix4(marker.root.matrixWorld).project(camera);
+        if (Math.abs(point.z) > 1) continue;
+        const x = (point.x + 1) * width / 2, y = (1 - point.y) * height / 2;
+        rect.left = Math.min(rect.left, x); rect.right = Math.max(rect.right, x);
+        rect.top = Math.min(rect.top, y); rect.bottom = Math.max(rect.bottom, y);
+      }
+      if (rect.right >= 0 && rect.left <= width && rect.bottom >= 0 && rect.top <= height) bounds.push(rect);
+    }
+    return bounds;
+  }
+
   projectLabels(camera: Camera, width: number, height: number) {
     let visible = true;
     for (let parent: Group['parent'] = this.root; parent; parent = parent.parent) visible &&= parent.visible;
-    const occupied: Array<[number, number]> = [];
+    const occupied: LabelRect[] = [];
     for (const label of this.axisLabels) {
       const point = this.reference.localToWorld(label.tip.clone()).project(camera);
       const x = (point.x + 1) * width / 2, y = (1 - point.y) * height / 2;
       label.element.hidden = !visible || point.z < -1 || point.z > 1 || x < 0 || x > width || y < 0 || y > height;
       label.element.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
-      if (!label.element.hidden) occupied.push([x, y]);
+      if (!label.element.hidden) {
+        const halfWidth = (label.element.offsetWidth || 18) / 2, halfHeight = (label.element.offsetHeight || 18) / 2;
+        occupied.push({ left: x - halfWidth, right: x + halfWidth, top: y - halfHeight, bottom: y + halfHeight });
+      }
     }
+    if (!visible || this.state?.options.showActuatorLabels === false) {
+      this.markers.forEach(marker => { if (marker.label) marker.label.hidden = true; });
+      return;
+    }
+    occupied.push(...this.rotorLabelBounds(camera, width, height));
+    const projected: Array<{ element: HTMLElement; x: number; y: number }> = [];
     for (const marker of this.markers) {
       if (!marker.label) continue;
       const point = marker.root.getWorldPosition(new Vector3()).project(camera);
-      marker.label.hidden = !visible || !marker.root.visible || this.state?.options.showActuatorLabels === false
-        || Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || Math.abs(point.z) > 1;
+      marker.label.hidden = !marker.root.visible || Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || Math.abs(point.z) > 1;
       if (marker.label.hidden) continue;
-      let x = Math.max(24, Math.min(width - 24, (point.x + 1) * width / 2));
-      let y = Math.max(16, Math.min(height - 16, (1 - point.y) * height / 2 + (marker.owner.kind === 'motor' ? 30 : -22)));
-      for (let attempt = 0; attempt < 20 && occupied.some(([a, b]) => Math.abs(a - x) < 36 && Math.abs(b - y) < 23); attempt++) {
-        y += y > height / 2 ? -24 : 24; x += attempt % 2 ? 8 : -8;
-      }
-      occupied.push([x, y]); marker.label.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+      projected.push({ element: marker.label, x: (point.x + 1) * width / 2,
+        y: (1 - point.y) * height / 2 + (marker.owner.kind === 'motor' ? 30 : -22) });
+    }
+    // Measure after revealing labels, before writing any positions.
+    const labels = projected.map(label => ({ ...label,
+      width: label.element.offsetWidth || (label.element.textContent?.length ?? 3) * 7 + 14,
+      height: label.element.offsetHeight || 24,
+    }));
+    for (const label of labels) {
+      const rect = placeLabel(label.x, label.y, label.width, label.height, occupied, width, height);
+      label.element.hidden = !rect;
+      if (!rect) continue;
+      occupied.push(rect);
+      label.element.style.transform = `translate(${(rect.left + rect.right) / 2}px, ${(rect.top + rect.bottom) / 2}px) translate(-50%, -50%)`;
     }
   }
 

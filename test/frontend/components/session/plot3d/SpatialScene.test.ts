@@ -59,6 +59,43 @@ function data(distance = 0) {
   return { position, attitude, range: { min: 0, max: 1 }, revision: 'test' };
 }
 
+it('keeps desired rotor planes at neutral while servo targets animate the measured model', async () => {
+  const { view, rendered, dispose } = createView();
+  try {
+    const geometry: ActuatorGeometry = { servoCount: 1, motors: [{ index: 0, position: [.3, 0, 0], direction: [0, 0, 1], km: .03,
+      joints: [{ servo: 1, ratio: 1, axis: [0, 1, 0], origin: [0, 0, 0] }] }] };
+    const actuation = { ...defaultActuationConfig(), model: 'actuator' as const,
+      geometry: { geometry, label: 'Tilt rotor', metadataHash: null, capturedAt: '' },
+      servos: { enabled: true, messageName: 'servos', fields: ['s1'], clock: '', count: '', unit: 'rad' as const } };
+    const desired: NonNullable<SpatialPlotConfig['desired']> = {
+      position: null,
+      attitude: { messageName: 'desired', kind: 'euler', roll: 'dr', pitch: 'dp', yaw: 'dy',
+        frame: 'enu', bodyFrame: 'flu', direction: 'body-to-world', unit: 'rad' },
+    };
+    const series = new Map(Object.entries({ s1: [0, Math.PI / 2, -Math.PI / 4], dr: [0, 0, 0], dp: [0, 0, 0], dy: [0, .5, 1] })
+      .map(([key, values]) => [key, { identity: values, length: values.length, at: (index: number) => ({ time: index, value: values[index] }) }]));
+    const frames = data(); frames.attitude.append(2, [0, 0, 0]);
+    view.setData({ ...config(), actuation, desired }, { ...frames,
+      actuation: new ActuationDataBuilder().update(actuation, series), desired: new DesiredDataBuilder(desired).update(series) });
+    const directions: number[][] = [];
+    for (const time of [0, 1, 2, 0]) {
+      view.setTime(time, false); await vi.advanceTimersByTimeAsync(32);
+      const { scene, bodyMarker } = rendered();
+      const ghost = scene.getObjectByName('desired-airframe')!;
+      const rotor = (root: typeof ghost) => root.getObjectByName('actuator-model')!.children.find(child => child.userData.owner?.kind === 'motor')!;
+      expect(ghost.visible).toBe(true);
+      expect(rotor(ghost).position.toArray()).toEqual([.3, 0, 0]);
+      expect(rotor(ghost).quaternion.toArray()).toEqual([0, 0, 0, 1]);
+      expect(new Vector3(1, 0, 0).applyQuaternion(ghost.quaternion).x).toBeCloseTo(Math.cos(time * .5));
+      directions.push(new Vector3(0, 0, 1).applyQuaternion(rotor(bodyMarker).quaternion).toArray());
+    }
+    expect(directions[0]).toEqual([0, 0, 1]);
+    expect(directions[1][0]).toBeCloseTo(1); expect(directions[1][2]).toBeCloseTo(0);
+    expect(directions[2][0]).toBeCloseTo(-Math.SQRT1_2);
+    expect(directions[3]).toEqual(directions[0]);
+  } finally { dispose(); }
+});
+
 it('draws and fits the desired path and ghost model without moving the measured pose', async () => {
   const { view, rendered, dispose } = createView();
   try {

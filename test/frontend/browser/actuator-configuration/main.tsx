@@ -2,7 +2,7 @@ import { mockIPC } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
-import { ArrowHelper, Scene, Vector3 } from 'three';
+import { ArrowHelper, Camera, CircleGeometry, Mesh, Scene, Vector3 } from 'three';
 import '../../../../src/index.css';
 import WorkspaceSidebar from '../../../../src/components/WorkspaceSidebar';
 import SessionToolbar from '../../../../src/components/session/SessionToolbar';
@@ -22,13 +22,28 @@ import { SceneSurface } from '@src/components/session/scene/SceneSurface';
 
 type BatchRequest = { batchId: string; systemId: number; componentId: number; baseline: Array<{ parameterId: number; value: ParameterValue }>; writes: Array<{ parameterId: number; value: ParameterValue }> };
 let renderedScene: Scene | null = null;
+let renderedCamera: Camera | null = null;
 const draw = SceneSurface.prototype.draw;
-SceneSurface.prototype.draw = function (...args) { renderedScene = args[0]; draw.apply(this, args); };
+SceneSurface.prototype.draw = function (...args) { renderedScene = args[0]; renderedCamera = args[1]; draw.apply(this, args); };
 function motorDirection(index: number): Vector3 | null {
   const motor = renderedScene?.getObjectByName('actuator-model')?.children.find(object => object.userData.owner?.kind === 'motor' && object.userData.owner.index === index);
   return motor ? new Vector3(0, 0, 1).applyQuaternion(motor.quaternion) : null;
 }
 const data = actuatorParameters(), base = { sessionId: 'actuators', generation: 0 };
+if (new URLSearchParams(location.search).has('servo-calibration')) {
+  const calibration: Record<number, number> = {
+    [SERVO_FIELDS.angle_min_deg.id]: -125, [SERVO_FIELDS.angle_max_deg.id]: 125,
+    [SERVO_FIELDS.pulse_min_us.id]: 500, [SERVO_FIELDS.pulse_max_us.id]: 2500, [SERVO_FIELDS.trim_deg.id]: 90,
+    [SERVO_FIELDS.angle_min_deg.id + 2]: -10, [SERVO_FIELDS.angle_max_deg.id + 2]: 10, [SERVO_FIELDS.trim_deg.id + 2]: 30,
+  };
+  for (const parameter of data) if (parameter.parameterId! in calibration) parameter.value = calibration[parameter.parameterId!];
+}
+const overlappingOrigins = new URLSearchParams(location.search).has('overlap');
+if (overlappingOrigins) for (let index = 0; index < 4; index++) {
+  const position = data.find(parameter => parameter.parameterId === MOTOR_FIELDS.position.id + index)!.value;
+  const origins = data.find(parameter => parameter.parameterId === MOTOR_FIELDS.tilt_origins.id + index)!;
+  if (Array.isArray(position) && Array.isArray(origins.value)) origins.value = [...origins.value.slice(0, 3), ...position, ...origins.value.slice(6)];
+}
 let readCount = 0, lastBatch: BatchRequest | null = null;
 const testCommands: ProtocolCommandRequest[] = [];
 const deliver = (event: SessionEvent) => emit('session-event', event);
@@ -121,6 +136,33 @@ async function run(theme: 'dark' | 'light' = 'dark') {
     await until(() => Boolean(document.querySelector('.actuator-label'))); await settle();
     assert(readCount === 1, 'Configuration did not load exactly once');
     const canvas = control<HTMLCanvasElement>('Three-dimensional actuator layout');
+    const checkServoLabels = () => {
+      const area = canvas.getBoundingClientRect();
+      const disks = renderedScene!.getObjectByName('actuator-model')!.children.filter(object => object.userData.owner?.kind === 'motor')
+        .map(motor => motor.children.find(child => child instanceof Mesh && child.geometry instanceof CircleGeometry) as Mesh<CircleGeometry>);
+      const boxes = disks.map(disk => {
+        const positions = disk.geometry.getAttribute('position');
+        const points = Array.from({ length: positions.count }, (_, index) => {
+          const point = new Vector3().fromBufferAttribute(positions, index).applyMatrix4(disk.matrixWorld).project(renderedCamera!);
+          return { x: area.left + (point.x + 1) * area.width / 2, y: area.top + (1 - point.y) * area.height / 2 };
+        });
+        return { left: Math.min(...points.map(point => point.x)), right: Math.max(...points.map(point => point.x)),
+          top: Math.min(...points.map(point => point.y)), bottom: Math.max(...points.map(point => point.y)) };
+      });
+      const labels = [...document.querySelectorAll<HTMLElement>('.actuator-label[aria-label^="Select servo"]')].filter(label => !label.hidden);
+      assert(labels.length > 0, 'All servo labels were hidden');
+      for (const label of labels) {
+        const rect = label.getBoundingClientRect();
+        assert(boxes.every(disk => rect.right <= disk.left || rect.left >= disk.right || rect.bottom <= disk.top || rect.top >= disk.bottom), 'Servo label covers a rotor disk');
+      }
+    };
+    if (overlappingOrigins) {
+      checkServoLabels();
+      for (const deltaY of [-900, 900]) {
+        canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, clientX: 500, clientY: 400, bubbles: true, cancelable: true }));
+        await settle(); checkServoLabels();
+      }
+    }
     const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
     let visible = 0; for (let index = 0; index < pixels.length; index += 4) if (pixels[index + 1] > 80 && pixels[index + 3] > 200) visible++;
     assert(visible > 100, 'The actuator scene is blank'); result.webglPixels = visible;
@@ -145,6 +187,7 @@ async function run(theme: 'dark' | 'light' = 'dark') {
     pointer('pointerup', bounds.width / 2 + 80, bounds.height / 2); await settle();
     assert(rotor.style.transform !== initial, 'Dragging did not rotate the layout');
     assert(control<HTMLSelectElement>('Selected actuator').value === 'motor:3', 'Dragging selected an actuator');
+    if (overlappingOrigins) { checkServoLabels(); result.labelsAvoidRotors = true; }
     canvas.setPointerCapture = capture; canvas.releasePointerCapture = release;
     control<HTMLButtonElement>('Fit actuator layout').click(); await settle(); result.pointerInteraction = true;
     control<HTMLButtonElement>('Output settings').click(); await settle();
@@ -169,6 +212,7 @@ async function run(theme: 'dark' | 'light' = 'dark') {
     await until(() => Boolean(document.body.textContent?.includes('1667 μs')));
     await until(() => (motorDirection(0)?.distanceTo(new Vector3(.5, 0, Math.sqrt(.75))) ?? Infinity) < 1e-6);
     assert(useSessionStore.getState().configurationBySession.actuators.targets['local:2/1'].preview[1] === 30, 'Preview angle did not persist');
+    if (overlappingOrigins) checkServoLabels();
     result.kinematicPreview = true;
     change(control<HTMLInputElement>('Motor 1 test output'), '25'); await settle();
     const motor = renderedScene?.getObjectByName('actuator-model')?.children.find(object => object.userData.owner?.kind === 'motor' && object.userData.owner.index === 0);
@@ -198,7 +242,8 @@ async function run(theme: 'dark' | 'light' = 'dark') {
     const values = useSessionStore.getState().configurationBySession.actuators.targets['local:2/1'].edits;
     assert((values[MOTOR_FIELDS.tilt_servos.id] as number[])[0] === 2, 'Chain ordering was lost');
     assert((values[MOTOR_FIELDS.tilt_axes.id] as number[]).slice(0, 3).join(',') === '0,1,0', 'Joint axis did not move with its servo');
-    assert((values[MOTOR_FIELDS.tilt_origins.id] as number[]).slice(0, 3).join(',') === '0.15,0,0.04', 'Joint origin did not move with its servo');
+    const initialOrigins = data.find(parameter => parameter.parameterId === MOTOR_FIELDS.tilt_origins.id)!.value;
+    assert(Array.isArray(initialOrigins) && (values[MOTOR_FIELDS.tilt_origins.id] as number[]).slice(0, 3).join(',') === initialOrigins.slice(3, 6).join(','), 'Joint origin did not move with its servo');
     control<HTMLButtonElement>('Move tilt stage 2 up').click(); await settle();
     change(control<HTMLInputElement>('Tilt stage 1 origin Y'), '-0.125'); await settle();
     await page('Parameters'); await until(() => Boolean(control('Search parameters')));
@@ -229,6 +274,7 @@ async function run(theme: 'dark' | 'light' = 'dark') {
     preview.style.maxWidth = '600px'; await settle();
     assert(getComputedStyle(document.querySelector('.actuator-content')!).display === 'flex', 'Narrow layout did not stack');
     assert(preview.scrollWidth <= Math.ceil(preview.getBoundingClientRect().width), 'Narrow layout overflows horizontally');
+    if (overlappingOrigins) checkServoLabels();
     preview.style.maxWidth = ''; applyTheme('light'); await settle();
     assert(document.documentElement.dataset.theme === 'light', 'Light theme failed'); applyTheme('dark'); await settle(); result.responsiveAndTheme = true;
     await select('motor:0'); control<HTMLButtonElement>('Reset actuator test values').click(); await settle();
@@ -238,4 +284,48 @@ async function run(theme: 'dark' | 'light' = 'dark') {
   const native = window as unknown as { webkit?: { messageHandlers?: { result?: { postMessage: (message: string) => void } } } };
   native.webkit?.messageHandlers?.result?.postMessage(JSON.stringify(result));
 }
-Object.assign(window, { previewReady: true, runBenchmark: run });
+async function runServoCalibration(theme: 'dark' | 'light' = 'dark') {
+  const result: Record<string, unknown> = {};
+  const assert = (condition: boolean, message: string) => { if (!condition) throw new Error(message); };
+  const limited = () => Number.parseFloat(control('Servo 1 limited angle').textContent ?? '');
+  try {
+    await settle(); useSessionStore.getState().setSessionStatusLocally('actuators', 'connected');
+    await until(() => Boolean(control('Servo 1 test angle')) && !control<HTMLButtonElement>('Read actuator configuration').disabled);
+    await until(() => Boolean(renderedScene));
+    await select('servo:0');
+    const slider = control<HTMLInputElement>('Servo 1 test angle');
+    assert(slider.min === '-215' && slider.max === '35', 'Trim did not shift the full logical travel');
+    assert(control('Servo 1 logical travel').textContent === '-215° to 35°', 'Editor travel differs from test range');
+    assert(control<HTMLInputElement>('Minimum angle').value === '-125' && control<HTMLInputElement>('Maximum angle').value === '125', 'Calibration endpoints changed');
+    const initialDirection = motorDirection(0)!.clone();
+    for (const [angle, pulse] of [[-215, 500], [-90, 1500], [0, 2220], [35, 2500]]) {
+      change(slider, String(angle)); await until(() => limited() === angle); await settle();
+      assert(control('Servo 1 test').textContent?.includes(`${pulse} μs`) === true, `Wrong pulse at ${angle} degrees`);
+      const dot = control('Servo 1 test').querySelector<HTMLElement>('.actuator-test-point')!;
+      assert(Math.abs(parseFloat(dot.style.left) - (angle + 215) / 250 * 100) < .01, 'Curve marker uses calibration instead of logical coordinates');
+      if (angle === -215) assert(motorDirection(0)!.distanceTo(initialDirection) > .1, 'Extended logical angle did not move the 3D model');
+    }
+    result.documentedPulses = true;
+    change(slider, '-215'); await frame(); await frame();
+    assert(limited() > -215, 'Rate limit was bypassed');
+    button('Send to flight controller').click();
+    await until(() => testCommands.some(request => request.commandId.endsWith('.start')));
+    const target = testCommands.find(request => request.commandId.endsWith('.start'))!.payload?.servoAngle;
+    assert(Array.isArray(target) && Math.abs(Number(target[0]) + 215 * Math.PI / 180) < 1e-6, 'Sent angle was trimmed, rate limited or clipped to calibration endpoints');
+    button('Stop sending').click(); await until(() => testCommands.at(-1)?.commandId.endsWith('.stop') === true);
+    result.logicalTargetsSent = true;
+    control<HTMLButtonElement>('Reset actuator test values').click(); await until(() => limited() === 0);
+    assert(control<HTMLInputElement>('Servo 3 target angle').value === '-20', 'Unreachable logical zero did not reset to the closest endpoint');
+    assert(control('Servo 3 limited angle').textContent === '-20.0°', 'Reset preview differs from requested endpoint');
+    result.nearestEndpointReset = true;
+    const preview = document.getElementById('configuration-preview')!;
+    preview.style.maxWidth = '600px'; await settle();
+    assert(preview.scrollWidth <= Math.ceil(preview.getBoundingClientRect().width), 'Calibration UI overflows a narrow window');
+    preview.style.maxWidth = ''; applyTheme(theme); await settle();
+    result.passed = true;
+  } catch (error) { result.passed = false; result.error = String(error); }
+  clearInterval(heartbeatTimer);
+  const native = window as unknown as { webkit?: { messageHandlers?: { result?: { postMessage: (message: string) => void } } } };
+  native.webkit?.messageHandlers?.result?.postMessage(JSON.stringify(result));
+}
+Object.assign(window, { previewReady: true, runBenchmark: run, runServoCalibration });

@@ -29,6 +29,15 @@ it('uses raw servo targets in radians and excludes unassigned outputs', () => {
   expect(snapshot.servoAngle[1]).toBeCloseTo(-Math.PI / 4); expect(snapshot.servoAngle[2]).toBe(0);
 });
 
+it('sends the full trim-shifted logical travel and clamps stale targets to the same range as the preview', () => {
+  const config = actuatorConfiguration(actuatorValues());
+  config.servos[0] = { ...config.servos[0], min: -125, max: 125, trim: 90, reverse: true };
+  expect(actuatorTestValues(config, {}, { 0: -215 }).servoAngle[0]).toBeCloseTo(-215 * Math.PI / 180);
+  expect(actuatorTestValues(config, {}, { 0: 125 }).servoAngle[0]).toBeCloseTo(35 * Math.PI / 180);
+  config.servos[0] = { ...config.servos[0], min: -10, max: 10, trim: 30 };
+  expect(actuatorTestValues(config, {}, {}).servoAngle[0]).toBeCloseTo(-20 * Math.PI / 180);
+});
+
 it('refreshes only the latest values and stops before any further update', async () => {
   let current = values();
   const controller = startActuatorTest(target, () => current, vi.fn());

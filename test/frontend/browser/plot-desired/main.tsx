@@ -7,13 +7,14 @@ import { SceneSurface } from '@src/components/session/scene/SceneSurface';
 import { defaultConfig } from '@src/components/session/plot/flightOverviewPreset';
 import { defaultSpatialConfig, inferAttitude, inferPosition } from '@src/components/session/plot3d/config';
 import { desiredMetadata } from '@src/components/session/plot3d/desired/config';
-import { defaultActuationConfig } from '@src/components/session/plot3d/actuation/config';
+import { defaultActuationConfig, inferServoCommand } from '@src/components/session/plot3d/actuation/config';
 import { buildMessageOptions } from '@src/components/session/plot/channelOptions';
 import { ChannelSampleBuffer, type ChannelSampleMap } from '@src/data/ChannelSampleBuffer';
 import type { PlotChartConfig } from '@src/models/plot';
 import { applyTheme } from '@src/services/theme';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { tuningTelemetryChannels } from '../../fixtures/tuningTelemetry.generated';
+import { hammerTelemetryChannels } from '../../fixtures/hammerTelemetry.generated';
 import { actuatorParameters } from '../../fixtures/actuators';
 import { geometryFromParameters } from '@src/services/mavlink/hammer/actuators/geometry';
 
@@ -22,9 +23,11 @@ applyTheme(options.get('theme') === 'light' ? 'light' : 'dark');
 useSessionStore.getState().addSession({ id: 'desired-preview', name: 'Flight', parser: { id: 'mavlink' },
   transport: live ? { kind: 'tcp-client', host: 'localhost', port: 5760 } : { kind: 'file', path: '/flight.ugs', readOnly: true } });
 useSessionStore.getState().setSessionStatusLocally('desired-preview', live ? 'connected' : 'ready');
-const messages = buildMessageOptions(tuningTelemetryChannels, {});
-const message = (name: string) => messages.find(message => message.messageName === name)!;
-const samples: ChannelSampleMap = Object.fromEntries(tuningTelemetryChannels.map(channel => [channel.channelKey,
+const channels = [...tuningTelemetryChannels, ...hammerTelemetryChannels.filter(channel => channel.sourceMessageName === 'HAMMER_SERVO_SETPOINT'
+  && ['time_boot_ms', 'count', 'angle_0', 'angle_1', 'angle_2'].includes(channel.sourceFieldKey))];
+const messages = buildMessageOptions(channels, {});
+const message = (name: string) => messages.find(message => message.messageName === name || message.sourceMessageName === name)!;
+const samples: ChannelSampleMap = Object.fromEntries(channels.map(channel => [channel.channelKey,
   ChannelSampleBuffer.from(Array.from({ length: 1001 }, (_, index) => {
     const time = index / 20, target = channel.sourceMessageName === 'POSITION_TARGET_LOCAL_NED' || channel.sourceMessageName === 'ATTITUDE_TARGET';
     const phase = time / 50 * Math.PI * 2 + (target ? .3 : 0);
@@ -36,6 +39,7 @@ const samples: ChannelSampleMap = Object.fromEntries(tuningTelemetryChannels.map
       q_2: cr * sp * cy + sr * cp * sy, q_3: cr * cp * sy - sr * sp * cy,
       type_mask: channel.sourceMessageName === 'POSITION_TARGET_LOCAL_NED' ? time >= 20 && time < 22 ? 1 : 0 : time >= 24 && time < 25 ? 128 : 0,
       coordinate_frame: time >= 28 && time < 29 ? 7 : 1, time_boot_ms: index * 50,
+      count: 3, angle_0: .6 * Math.sin(phase), angle_1: .5 * Math.cos(phase), angle_2: -.25 * Math.sin(phase * .5),
     };
     return { sessionId: 'desired-preview', channelKey: channel.channelKey, timestampMs: startedAt + time * 1000, value: fields[channel.sourceFieldKey] ?? 0 };
   }).filter(sample => !(channel.sourceMessageName === 'POSITION_TARGET_LOCAL_NED' && channel.sourceFieldKey === 'x'
@@ -46,6 +50,7 @@ const desired = {
   attitude: { ...inferAttitude(message('ATTITUDE_TARGET')), ...desiredMetadata(message('ATTITUDE_TARGET'), 'attitude') },
 };
 const actuation = { ...defaultActuationConfig(), model: 'actuator' as const,
+  servos: inferServoCommand(message('HAMMER_SERVO_SETPOINT')),
   geometry: { geometry: geometryFromParameters(actuatorParameters()), label: 'Captured airframe', capturedAt: '', metadataHash: null } };
 let configs: PlotChartConfig[] = ['trajectory', 'attitude'].map(id => ({ ...defaultConfig(!live), id, title: id === 'trajectory' ? 'Position tracking' : 'Attitude tracking', height: 470, dimension: '3d',
   spatial: { ...defaultSpatialConfig(false), timeSeconds: 8, position: id === 'trajectory' ? inferPosition(message('LOCAL_POSITION_NED')) : null,
@@ -75,6 +80,10 @@ function change(element: HTMLInputElement | HTMLSelectElement, value: string) {
   element.dispatchEvent(new Event(element instanceof HTMLInputElement ? 'input' : 'change', { bubbles: true }));
 }
 async function seek(time: number) { for (const id of ['trajectory', 'attitude']) change(chart(id).querySelector<HTMLInputElement>('[aria-label="3D playback time"]')!, String(time)); await settle(); }
+function rotorLayout(id: string, model: 'plot-airframe' | 'desired-airframe') {
+  return JSON.stringify(scene(id).getObjectByName(model)!.getObjectByName('actuator-model')!.children
+    .filter(child => child.userData.owner?.kind === 'motor').map(motor => [motor.position.toArray(), motor.quaternion.toArray()]));
+}
 function digest(id: string) {
   const canvas = chart(id).querySelector('canvas')!, pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
   let amber = 0, sum = 0;
@@ -93,7 +102,11 @@ async function run() {
     assert(scene('trajectory').getObjectByName('desired-airframe')?.visible, 'Desired model is hidden');
     assert(digest('attitude').amber > 100, 'Desired model has no visible amber geometry');
     const before = digest('trajectory').sum;
+    const actualRotors = rotorLayout('trajectory', 'plot-airframe'), desiredRotors = rotorLayout('trajectory', 'desired-airframe');
     await seek(12); assert(digest('trajectory').sum !== before, 'Scrubbing did not update target geometry');
+    assert(rotorLayout('trajectory', 'plot-airframe') !== actualRotors, 'Servo targets no longer move the measured model');
+    assert(rotorLayout('trajectory', 'desired-airframe') === desiredRotors, 'Servo targets moved the desired rotor planes');
+    result.neutralDesiredJoints = true;
     await seek(21); assert(!scene('trajectory').getObjectByName('desired-airframe')?.visible && !scene('trajectory').getObjectByName('desired-position')?.visible, 'Ignored position axes stayed visible');
     await seek(24.5); assert(scene('trajectory').getObjectByName('desired-position')?.visible && !scene('trajectory').getObjectByName('desired-airframe')?.visible, 'Ignored attitude did not leave a position marker');
     await seek(28.5); assert(!scene('trajectory').getObjectByName('desired-airframe')?.visible, 'Relative-frame setpoint was treated as absolute NED');

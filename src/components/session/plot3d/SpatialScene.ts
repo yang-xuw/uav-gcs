@@ -196,7 +196,7 @@ export class SpatialScene {
     this.desiredModel.root.visible = Boolean(desired.attitude && anchored);
     this.desiredModel.root.position.copy(desiredPoint ? new Vector3(...desiredPoint).sub(this.origin) : new Vector3());
     if (desired.attitude) this.desiredModel.root.quaternion.set(desired.attitude[1], desired.attitude[2], desired.attitude[3], desired.attitude[0]);
-    this.desiredModel.update({ ...actuation, thrust: null, torque: null, motors: null }, frame);
+    // setGeometry keeps the desired model at neutral joint angles; only its body pose changes here.
     this.desiredMarker.visible = Boolean(desired.position && !this.desiredModel.root.visible);
     if (desired.position) this.desiredMarker.position.fromArray(desired.position).sub(this.origin);
     this.path.setTime(time); this.desiredPath.setTime(time);

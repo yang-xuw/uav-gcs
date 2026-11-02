@@ -154,6 +154,8 @@ See [README.md](README.md) for development commands and code entry points,
   reference editors and model geometry; use an amber dashed trail and translucent
   model. Position-only targets use a hollow screen-sized marker; attitude-only
   targets follow measured position (origin only when no position is configured).
+  Desired geometry stays at neutral joint angles; never feed servo targets into
+  the desired model. Servo targets deform only the measured-pose model.
   Use previous-value sampling for commands, not interpolation. `desired/DesiredTrack`
   anchors on clock/validity records and preserves missing/invalid frames, so a masked
   command immediately clears the target even when NaN component channels are absent.
@@ -457,16 +459,24 @@ for budget scope, defaults, queue sizes and failure behavior.
   restore global servo geometry: one servo can drive distinct axes/pivots on different motors.
   Geometry IDs use bases 0x0800 through 0x0860 in steps of 0x10; check names and shapes
   before binding reused IDs. The 192-byte arrays use existing whole-value Hammer reads/writes.
-  Preview geometry uses the applied logical angle; reverse affects PWM only.
+  Servo min/max are calibration endpoints; logical travel is [min - trim, max - trim].
+  Use `servoLogicalRange`/`clampServoTarget` for preview, slider/curve bounds and test TX.
+  Trim shifts the full travel without shortening it; do not require abs(trim) <= span.
+  Reset clamps logical zero to the nearest reachable endpoint. Preview geometry uses
+  the applied logical angle; reverse affects PWM only.
   Servo preview keeps one animation clock while slider targets or parameter objects
-  change. Stop only when the limited angle reaches its clamped target; a zero-time
-  first frame or trim saturation does not mean completion. Cancel pending frames on
+  change. Slew from the previous applied logical angle and stop at the clamped target,
+  allowing floating-point roundoff; do not retain a hidden angle beyond the endpoint.
+  A zero-time first frame does not mean completion. Cancel pending frames on
   unmount, and verify model geometry during continuous input as well as after release.
 - Actuator layout uses one orbit camera, initially at negative X/negative Y/positive Z
   (rear right). Set Z-up before constructing OrbitControls, which caches the up axis.
   Label body XYZ axes and draw motor spin arrows in the thrust-normal plane; positive
   km is clockwise when viewed toward the rotor from +thrust. Raycast only explicit
   rotor/servo surfaces; decorative lines and arrows must not become selection targets.
+  Place actuator labels using their measured screen rectangles, avoiding projected
+  rotor disks and other labels. Clearance must follow orbit, zoom and joint motion,
+  including joints whose origins coincide with motor centres.
 - Plot 3D target layers use `models/spatialActuation`, coherent cached numeric tuples,
   and the existing playback cursor. Generic frame/scene code must not depend on Hammer
   parameter types. `services/mavlink/actuationGeometry` composes the Hammer reader;

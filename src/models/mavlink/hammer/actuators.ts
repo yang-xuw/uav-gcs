@@ -81,7 +81,9 @@ export type EditableVec3 = [ParameterScalar, ParameterScalar, ParameterScalar];
 export interface TiltChainEntry { servo: number; ratio: ParameterScalar; axis: EditableVec3; origin: EditableVec3 }
 export interface MotorConfiguration extends RotorGeometry { port: number }
 export interface ServoConfiguration {
-  index: number; port: number; frequency: number; min: number; max: number; pulseMin: number; pulseMax: number;
+  index: number; port: number; frequency: number;
+  /** Calibrated angle endpoints in degrees. Logical travel is [min - trim, max - trim]. */
+  min: number; max: number; pulseMin: number; pulseMax: number;
   trim: number; rate: number; reverse: boolean;
 }
 export interface ActuatorConfiguration { motors: MotorConfiguration[]; servos: ServoConfiguration[]; dshot: number }

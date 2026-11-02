@@ -91,6 +91,13 @@ describe('actuator configuration', () => {
     const text = validateActuators(values, {}, capabilities, actuatorParameters()).map(issue => issue.message).join(' ');
     expect(text).toContain('2000 μs'); expect(text).toContain('frequency must match'); expect(text).toContain('minimum angle');
   });
+  it('accepts trim larger than the calibrated span when individual parameter values are valid', () => {
+    const values = actuatorValues();
+    values[SERVO_FIELDS.angle_min_deg.id] = -10;
+    values[SERVO_FIELDS.angle_max_deg.id] = 10;
+    values[SERVO_FIELDS.trim_deg.id] = 30;
+    expect(validateActuators(values, {}, capabilities, actuatorParameters())).toEqual([]);
+  });
   it('preserves disabled entries until enabled and swaps ports without renumbering outputs', () => {
     const values = actuatorValues();
     values[MOTOR_FIELDS.port.id + 7] = 32;

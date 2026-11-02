@@ -59,7 +59,6 @@ export function validateActuators(values: ActuatorValues, edits: ActuatorValues,
     if (servo.min >= servo.max) add(ids(['angle_min_deg', 'angle_max_deg']), `${label}: minimum angle must be below maximum angle.`);
     if (servo.pulseMin >= servo.pulseMax) add(ids(['pulse_min_us', 'pulse_max_us']), `${label}: minimum pulse must be below maximum pulse.`);
     if (servo.pulseMax > Math.floor(1e6 / servo.frequency)) add(ids(['pulse_max_us', 'frequency_hz']), `${label}: maximum pulse exceeds the ${Math.floor(1e6 / servo.frequency)} μs PWM period.`);
-    if (Math.abs(servo.trim) > servo.max - servo.min) add(ids(['trim_deg', 'angle_min_deg', 'angle_max_deg']), `${label}: trim exceeds the angle span.`);
   }
   if (!capabilities) { add([], 'Device output capabilities are unavailable.'); return issues; }
   if (config.motors.length > capabilities.limits.maxDshotChannels) add([COMMON_FIELDS.motorCount.id], `The device provides ${capabilities.limits.maxDshotChannels} DShot channels in total.`);

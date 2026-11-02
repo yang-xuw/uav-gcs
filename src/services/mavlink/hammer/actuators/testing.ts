@@ -2,6 +2,7 @@ import type { ActuatorConfiguration } from '../../../../models/mavlink/hammer/ac
 import type { ActuatorTestTarget, ActuatorTestValues } from '../../../../models/mavlink/hammer/actuatorTest';
 import { useSessionStore } from '../../../../store/useSessionStore';
 import { sendSessionProtocolCommand } from '../../../SessionBridge';
+import { clampServoTarget } from './kinematics';
 
 export function actuatorTestValues(config: ActuatorConfiguration, motors: Record<number, number>, servos: Record<number, number>): ActuatorTestValues {
   const values: ActuatorTestValues = { motorValue: Array(16).fill(0), servoAngle: Array(16).fill(0), motorMask: 0, servoMask: 0 };
@@ -13,7 +14,7 @@ export function actuatorTestValues(config: ActuatorConfiguration, motors: Record
   for (const servo of config.servos) {
     if (!servo.port) continue;
     values.servoMask |= 1 << servo.index;
-    values.servoAngle[servo.index] = Math.max(servo.min, Math.min(servo.max, servos[servo.index] ?? 0)) * Math.PI / 180;
+    values.servoAngle[servo.index] = clampServoTarget(servo, servos[servo.index] ?? 0) * Math.PI / 180;
   }
   return values;
 }

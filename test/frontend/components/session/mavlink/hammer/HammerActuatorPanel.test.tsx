@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import HammerActuatorPanel from '@src/components/session/mavlink/hammer/HammerActuatorPanel';
@@ -57,6 +57,48 @@ it('unifies motor and servo controls and previews without sending', async () => 
   expect(useSessionStore.getState().configurationBySession.actuators.targets[target].preview[0]).toBe(30);
   expect(screen.getByLabelText('Servo 1 limited angle')).toBeTruthy();
   expect(bridge.send).not.toHaveBeenCalled();
+});
+it('shows calibrated endpoints separately from logical travel and sends the full shifted servo range', async () => {
+  const calibration: Record<number, number> = {
+    [SERVO_FIELDS.angle_min_deg.id]: -125, [SERVO_FIELDS.angle_max_deg.id]: 125,
+    [SERVO_FIELDS.pulse_min_us.id]: 500, [SERVO_FIELDS.pulse_max_us.id]: 2500,
+    [SERVO_FIELDS.trim_deg.id]: 90, [SERVO_FIELDS.rate_limit_deg_s.id]: 0,
+  };
+  records = records.map(record => record.parameterId! in calibration ? { ...record, value: calibration[record.parameterId!] } : record);
+  await open(); select('servo:0');
+  expect(screen.getByText('Calibration angle range')).toBeTruthy();
+  expect((screen.getByLabelText('Minimum angle') as HTMLInputElement).value).toBe('-125');
+  expect((screen.getByLabelText('Maximum angle') as HTMLInputElement).value).toBe('125');
+  expect(screen.getByLabelText('Servo 1 logical travel').textContent).toBe('-215° to 35°');
+  expect(screen.getByText('Logical 0° → 2220 μs')).toBeTruthy();
+  const slider = screen.getByLabelText('Servo 1 test angle') as HTMLInputElement;
+  expect([slider.min, slider.max]).toEqual(['-215', '35']);
+  fireEvent.change(slider, { target: { value: '-215' } });
+  await waitFor(() => expect(screen.getByLabelText('Servo 1 limited angle').textContent).toBe('-215.0°'));
+  expect(within(screen.getByLabelText('Servo 1 test')).getByText('500 μs')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Send to flight controller' }));
+  await waitFor(() => expect(bridge.send).toHaveBeenCalled());
+  expect(bridge.send.mock.calls[0][0].payload.servoAngle[0]).toBeCloseTo(-215 * Math.PI / 180);
+  fireEvent.click(screen.getByRole('button', { name: 'Stop sending' }));
+  fireEvent.change(screen.getByLabelText('Trim'), { target: { value: '-90' } });
+  expect([slider.min, slider.max]).toEqual(['-35', '215']);
+  expect((screen.getByLabelText('Servo 1 target angle') as HTMLInputElement).value).toBe('-35');
+});
+it('resets a servo to its nearest endpoint when trim moves logical zero outside travel', async () => {
+  const calibration: Record<number, number> = {
+    [SERVO_FIELDS.angle_min_deg.id]: -10, [SERVO_FIELDS.angle_max_deg.id]: 10,
+    [SERVO_FIELDS.trim_deg.id]: 30, [SERVO_FIELDS.rate_limit_deg_s.id]: 0,
+  };
+  records = records.map(record => record.parameterId! in calibration ? { ...record, value: calibration[record.parameterId!] } : record);
+  await open(); select('servo:0');
+  expect(screen.getByLabelText('Servo 1 logical travel').textContent).toBe('-40° to -20°');
+  expect(screen.getByText('Reset to -20° → 2000 μs')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Servo 1 test angle'), { target: { value: '-40' } });
+  await waitFor(() => expect(screen.getByLabelText('Servo 1 limited angle').textContent).toBe('-40.0°'));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset actuator test values' }));
+  expect((screen.getByLabelText('Servo 1 target angle') as HTMLInputElement).value).toBe('-20');
+  await waitFor(() => expect(screen.getByLabelText('Servo 1 limited angle').textContent).toBe('-20.0°'));
+  expect((screen.getByRole('button', { name: 'Send to flight controller' }) as HTMLButtonElement).disabled).toBe(false);
 });
 it('sends raw targets only after enabling and stops on disable or leaving the page', async () => {
   const panel = await open();
