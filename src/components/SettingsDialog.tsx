@@ -99,7 +99,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (che
         }`}
     >
       <span
-        className={`absolute top-0.5 h-4 w-4 rounded-full bg-slate-100 shadow-sm transition-transform ${checked ? 'translate-x-5' : 'translate-x-1'
+        className={`absolute left-[3px] top-[3px] h-4 w-4 rounded-full bg-slate-100 shadow-sm transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'
           }`}
       />
     </button>

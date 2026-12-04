@@ -51,7 +51,7 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
         stroke: plotTheme.axis,
         grid: { stroke: plotTheme.grid, width: 1 },
         ticks: { stroke: plotTheme.axis, width: 1, size: 3 },
-        font: '12px monospace',
+        font: plotTheme.axisFont,
         size: 32,
         gap: 4,
         space: 72,
@@ -59,10 +59,11 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
           runtime.input.config.xAxisChannelKey
             ? NUMERIC_AXIS_INCREMENTS
             : TIME_AXIS_INCREMENTS_S,
-        values: (_plot, ticks) =>
+        values: (_plot, ticks, _axis, _space, increment) =>
           ticks.map((value) =>
             formatAxisTick(
               value,
+              increment,
               runtime.input.config.decimalPlaces,
               runtime.input.config.xAxisChannelKey ? '' : 's',
             ),
@@ -72,7 +73,7 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
         stroke: plotTheme.axis,
         grid: { stroke: plotTheme.grid, width: 1 },
         ticks: { stroke: plotTheme.axis, width: 1, size: 4 },
-        font: '12px monospace',
+        font: plotTheme.axisFont,
         size: (_plot, values) => {
           const labels: unknown[] = Array.isArray(values) ? values : [];
           const longestLabel = labels.reduce<number>((maxLength, value) => {
@@ -84,8 +85,8 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
           return nextSize;
         },
         gap: 4,
-        values: (_plot, ticks) =>
-          ticks.map((value) => formatAxisTick(value, runtime.input.config.decimalPlaces)),
+        values: (_plot, ticks, _axis, _space, increment) =>
+          ticks.map((value) => formatAxisTick(value, increment, runtime.input.config.decimalPlaces)),
       },
     ],
     scales: {

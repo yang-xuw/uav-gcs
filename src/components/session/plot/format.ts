@@ -51,8 +51,25 @@ export function formatFixedNumber(value: number, decimalPlaces: number): string 
   return places === 0 ? '0' : `0.${'0'.repeat(places)}`;
 }
 
-export function formatAxisTick(value: number, decimalPlaces: number, suffix = '') {
-  return `${formatFixedNumber(value, decimalPlaces)}${suffix}`;
+/** Fewest decimals that keep ticks spaced by `increment` distinct, e.g. 0.25 -> 2, 5 -> 0. */
+export function axisTickDecimals(increment: number): number {
+  if (!Number.isFinite(increment) || increment <= 0) return 0;
+  for (let places = 0; places < MAX_DECIMAL_PLACES; places += 1) {
+    const scaled = increment * 10 ** places;
+    if (Math.abs(scaled - Math.round(scaled)) <= 1e-9 * Math.max(1, scaled)) return places;
+  }
+  return MAX_DECIMAL_PLACES;
+}
+
+/**
+ * Tick labels use only the decimals their spacing needs, capped by the chart's Decimals
+ * setting, so a 20-unit grid reads "15740" instead of "15740.000".
+ */
+export function formatAxisTick(value: number, increment: number | undefined, maxDecimals: number, suffix = '') {
+  const places = increment !== undefined && Number.isFinite(increment) && increment > 0
+    ? Math.min(axisTickDecimals(increment), normalizeDecimalPlaces(maxDecimals))
+    : maxDecimals;
+  return `${formatFixedNumber(value, places)}${suffix}`;
 }
 
 export function fmtNumber(value: number | null, decimalPlaces: number): string {

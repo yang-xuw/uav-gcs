@@ -21,6 +21,9 @@ import { useSessionStore } from '../../store/useSessionStore';
 import { showToast } from '../../store/useToastStore';
 import { formatRepeatSendProgress } from './repeatSendUi';
 
+// Outlined, not filled: disconnecting is routine and should not be the loudest element in the header.
+const DISCONNECT_BUTTON_CLASS = 'h-8 rounded-lg border border-red-800/70 px-3 text-xs font-medium text-red-300 transition-colors hover:border-red-700 hover:bg-red-950/40 hover:text-red-200';
+
 interface Props {
   sessionId: string;
   onEdit?: () => void;
@@ -486,7 +489,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
           <button
             type="button"
             onClick={handleDisconnect}
-            className="h-8 rounded-lg bg-red-900/70 px-3 text-xs font-medium text-red-200 transition-colors hover:bg-red-800"
+            className={DISCONNECT_BUTTON_CLASS}
           >
             Close
           </button>
@@ -512,7 +515,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         <button
           type="button"
           onClick={handleDisconnect}
-          className="h-8 rounded-lg bg-red-900/70 px-3 text-xs font-medium text-red-200 transition-colors hover:bg-red-800"
+          className={DISCONNECT_BUTTON_CLASS}
         >
           Disconnect
         </button>

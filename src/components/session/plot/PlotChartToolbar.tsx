@@ -13,6 +13,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { PlotMessageOption } from '../../../models/plot';
 import AnchoredPopover from '../../ui/AnchoredPopover';
 import PlotChartSettings, { type PlotChartSettingsProps } from './PlotChartSettings';
+import './PlotChartToolbar.css';
 
 interface Props extends PlotChartSettingsProps {
   onRemove: () => void;
@@ -74,18 +75,18 @@ export default function PlotChartToolbar(props: Props) {
   };
 
   return (
-    <div className="border-b border-slate-800 bg-slate-900 px-2 py-1.5">
-      <div className="flex items-center gap-1">
-        {config.title && <span className="max-w-24 truncate text-xs font-semibold text-slate-200" title={config.title}>{config.title}</span>}
+    <div className="plot-chart-toolbar border-b border-slate-800 bg-slate-900 px-2 py-1.5">
+      <div className="plot-chart-toolbar-row flex items-center gap-1">
+        {config.title && <span className="max-w-24 shrink-0 truncate text-xs font-semibold text-slate-200" title={config.title}>{config.title}</span>}
         <button ref={messageButton} type="button" onClick={() => setMenu(current => current === 'message' ? null : 'message')}
           aria-label="Select message" aria-haspopup="listbox" aria-expanded={menu === 'message'}
           title={config.selectedMessageName || 'Select message'}
-          className="inline-flex h-7 w-56 min-w-32 items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 font-mono text-xs text-slate-200 outline-none hover:border-slate-500 focus-visible:border-emerald-500">
+          className="plot-chart-message inline-flex h-7 w-56 min-w-32 items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 font-mono text-xs text-slate-200 outline-none hover:border-slate-500 focus-visible:border-emerald-500">
           <span className="min-w-0 flex-1 truncate text-left">{selectedMessage?.displayName ?? 'Select message…'}</span>
           <ChevronDown size={13} className="shrink-0 text-slate-400" />
         </button>
         <div onWheel={handleFieldStripWheel} role="group" aria-label="Message fields"
-          className="plot-scrollbar-horizontal min-w-20 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap">
+          className="plot-chart-fields plot-scrollbar-horizontal min-w-20 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap">
           <div className="flex min-w-max items-center gap-1">
             {selectedMessage ? selectableFields.map(field => {
               const checked = config.selectedChannelKeys.includes(field.channelKey);

@@ -23,8 +23,8 @@
 
 :root {
   --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
+  /* Single monospace stack for DOM (Tailwind font-mono), canvas axes and the terminal. */
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace;
 
   --color-slate-50: 248 250 252;
   --color-slate-100: 241 245 249;
@@ -163,14 +163,6 @@
   --text: rgb(var(--color-slate-400));
   --text-h: rgb(var(--color-slate-100));
   --bg: rgb(var(--color-slate-900));
-  --border: rgb(var(--color-slate-700));
-  --code-bg: rgb(var(--color-slate-800));
-  --accent: rgb(var(--color-violet-400));
-  --accent-bg: rgb(var(--color-violet-900) / 0.15);
-  --accent-border: rgb(var(--color-violet-400) / 0.5);
-  --social-bg: rgb(var(--color-slate-800) / 0.5);
-  --shadow: rgba(0, 0, 0, 0.4) 0 10px 15px -3px,
-    rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
   --plot-axis: #94a3b8;
   --plot-grid: #1e293b;
   --plot-series-1: #22d3ee;
@@ -187,7 +179,6 @@
   --scrollbar-thumb-hover: #64748b;
 
   font: 16px/1.5 var(--sans);
-  letter-spacing: 0.18px;
   color-scheme: dark;
   color: var(--text);
   background: var(--bg);
@@ -264,17 +255,6 @@
   --color-violet-800: 221 214 254;
   --color-violet-900: 237 233 254;
   --color-violet-950: 245 243 255;
-  --text: rgb(var(--color-slate-400));
-  --text-h: rgb(var(--color-slate-100));
-  --bg: rgb(var(--color-slate-900));
-  --border: rgb(var(--color-slate-700));
-  --code-bg: rgb(var(--color-slate-800));
-  --accent: rgb(var(--color-violet-400));
-  --accent-bg: rgb(var(--color-violet-900) / 0.45);
-  --accent-border: rgb(var(--color-violet-400) / 0.5);
-  --social-bg: rgb(var(--color-slate-800) / 0.5);
-  --shadow: rgba(15, 23, 42, 0.12) 0 10px 15px -3px,
-    rgba(15, 23, 42, 0.08) 0 4px 6px -2px;
   --plot-axis: #64748b;
   --plot-grid: #cbd5e1;
   --plot-series-1: #0891b2;

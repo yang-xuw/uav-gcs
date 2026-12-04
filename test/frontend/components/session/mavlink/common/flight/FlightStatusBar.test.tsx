@@ -60,4 +60,31 @@ describe('FlightStatusBar', () => {
     fireEvent.click(batteryButton);
     expect(screen.queryByRole('dialog', { name: 'Battery detail' })).toBeNull();
   });
+
+  it('headlines the measured voltage when no charge percentage is reported', () => {
+    render(<FlightStatusBar flight={{ ...flight, batteryPercent: null, batteryCurrent: null }} isLive
+      selectedDetail={null} onSelectDetail={() => {}} />);
+
+    const battery = screen.getByRole('button', { name: /Battery/ });
+    expect(within(battery).getByText('16.4 V')).toBeTruthy();
+    expect(within(battery).getByText('Charge level unavailable')).toBeTruthy();
+  });
+
+  it('marks last-known values as stale and drops their status colour when offline', () => {
+    render(<FlightStatusBar flight={{ ...flight, armed: true }} isLive={false}
+      selectedDetail={null} onSelectDetail={() => {}} />);
+
+    const vehicle = screen.getByRole('button', { name: /Vehicle/ });
+    expect(within(vehicle).getByText('· Last known')).toBeTruthy();
+    expect(within(vehicle).getByText('Armed').className).not.toContain('text-amber-400');
+  });
+
+  it('does not mark placeholders as last known', () => {
+    render(<FlightStatusBar flight={{ ...flight, armed: null }} isLive={false}
+      selectedDetail={null} onSelectDetail={() => {}} />);
+
+    const vehicle = screen.getByRole('button', { name: /Vehicle/ });
+    expect(within(vehicle).getByText('Unknown')).toBeTruthy();
+    expect(within(vehicle).queryByText('· Last known')).toBeNull();
+  });
 });

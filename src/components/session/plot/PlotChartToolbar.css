@@ -1,0 +1,9 @@
+.plot-chart-toolbar { container-type: inline-size; }
+
+/* Narrow charts (two-column grid, small windows): keep title, message and actions on
+   the first row and give the field strip its own full-width row. */
+@container (max-width: 640px) {
+  .plot-chart-toolbar-row { flex-wrap: wrap; row-gap: 4px; }
+  .plot-chart-message { flex: 1 1 8rem; width: auto; }
+  .plot-chart-fields { order: 1; flex-basis: 100%; }
+}

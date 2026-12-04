@@ -49,7 +49,7 @@
   border-radius: 6px;
   background: rgb(var(--color-slate-950) / 0.96);
   box-shadow: 0 2px 4px rgb(0 0 0 / 0.12);
-  font: 600 11px/1 ui-monospace, monospace;
+  font: 600 11px/1 var(--mono);
   pointer-events: auto;
   transition: border-color 100ms, background-color 100ms, box-shadow 100ms;
 }

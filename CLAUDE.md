@@ -586,6 +586,9 @@ Important behavior:
 - Coalesce wheel and pan gestures per animation frame, accumulating input against
   pending ranges. Cancel pending gestures on reset, source/mode changes and teardown.
 - Auto Y follows visible non-hidden data; Fix Y supports manual pan/zoom.
+- Axis ticks use only the decimals their spacing needs, capped by the chart's Decimals
+  setting. Canvas axes and the terminal read the shared `--mono` stack from `index.css`.
+- Below 640px a chart toolbar moves its field strip to a second row (container query).
 - Log samples are not thinned. Numeric history is governed by the shared adaptive memory budget.
 - GPU curves retain buffers while source arrays are unchanged; pan/zoom updates uniforms
   and visible segment ranges. Pack coordinates relative to a source origin as high/low
@@ -722,6 +725,8 @@ and reboot.
   Bound their height and use the workspace container width for responsive layout.
   Status and position details open beside their controls; the removed Flight data
   table and its altitude/speed detail cases should not be restored implicitly.
+  While disconnected, received card values stay visible as "Last known" in neutral text,
+  never in their live status colours. Battery headlines voltage when no percentage arrives.
 - The attitude SVG keeps the aircraft fixed while pitch translates inside roll
   rotation. Require both axes before showing a horizon and wrap heading at north.
   Map sizing follows ResizeObserver, including resource sidebar resizing. GPS fix

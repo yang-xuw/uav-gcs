@@ -4,6 +4,7 @@ import '@xterm/xterm/css/xterm.css';
 import { Trash2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { copyText, openContextMenu } from '../../../services/contextMenu';
+import { readMonoFontFamily } from '../../../services/theme';
 
 interface Props<T> {
   streamKey: string;
@@ -33,7 +34,7 @@ export default function TerminalView<T>({ streamKey, enabled, items, itemId, ite
     const terminal = new Terminal({
       allowProposedApi: false, convertEol, cursorBlink: true, cursorStyle: 'block',
       disableStdin: !inputRef.current.enabled, drawBoldTextInBrightColors: true,
-      fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.15, scrollback: 10_000,
+      fontFamily: readMonoFontFamily(), fontSize: 13, lineHeight: 1.15, scrollback: 10_000,
       theme: {
         background: '#020617', foreground: '#cbd5e1', cursor: '#34d399', cursorAccent: '#020617',
         selectionBackground: '#164e63aa', black: '#0f172a', red: '#fb7185', green: '#34d399',

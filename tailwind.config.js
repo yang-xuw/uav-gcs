@@ -15,6 +15,9 @@ export default {
   ],
   theme: {
     extend: {
+      fontFamily: {
+        mono: ['var(--mono)'],
+      },
       fontSize: {
         '2xs': ['0.6875rem', { lineHeight: '1rem' }],
       },

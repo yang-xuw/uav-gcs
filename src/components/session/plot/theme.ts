@@ -1,5 +1,6 @@
 import uPlot from 'uplot';
 import type { PlotFieldOption } from '../../../models/plot';
+import { readMonoFontFamily } from '../../../services/theme';
 import { FALLBACK_SERIES_COLORS, PLOT_SERIES_COLOR_VARIABLES } from './constants';
 
 export const unorderedXYPathBuilder: uPlot.Series.PathBuilder = (
@@ -61,6 +62,7 @@ export const unorderedXYPathBuilder: uPlot.Series.PathBuilder = (
 export function readPlotTheme() {
   const styles = getComputedStyle(document.documentElement);
   return {
+    axisFont: `12px ${readMonoFontFamily()}`,
     axis: styles.getPropertyValue('--plot-axis').trim() || '#475569',
     grid: styles.getPropertyValue('--plot-grid').trim() || '#1e293b',
     series: PLOT_SERIES_COLOR_VARIABLES.map(
