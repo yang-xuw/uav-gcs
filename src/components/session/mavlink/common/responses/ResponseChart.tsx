@@ -16,7 +16,7 @@ export default function ResponseChart({ sessionId, title, unit, frame, fields, s
     timelineMode: 'runtime-relative' as const, clearEpoch }), [sessionId, config, fields, sampleMap, startedAt, clearEpoch]);
   const { wrapperRef, plotHostRef, controllerRef, cursorInfo, plotTheme } = usePlotController(input, onConfigChange);
   return <section className="mavlink-response-chart" aria-label={`${title} response chart`}>
-    <header className="flex flex-wrap items-center gap-2 px-3 pt-3"><h4 className="text-xs font-medium">{title} <span className="ml-1 font-normal text-slate-500">{unit}</span></h4><span className="text-[10px] text-slate-500">{frame}</span><div className="flex-1" />
+    <header className="flex flex-wrap items-center gap-2 px-3 pt-3"><h4 className="text-xs font-medium">{title} <span className="ml-1 font-normal text-slate-500">{unit}</span></h4><span className="text-2xs text-slate-500">{frame}</span><div className="flex-1" />
       <button type="button" className="mavlink-response-action" disabled={!live} aria-label={`${config.paused ? 'Resume' : 'Pause'} ${title} plotting`} title={!live ? 'Connect to resume' : config.paused ? 'Resume plotting' : 'Pause plotting'} onClick={() => onConfigChange({ ...config, paused: !config.paused })}>{config.paused ? <Play size={13} /> : <Pause size={13} />}</button>
       <button type="button" className="mavlink-response-action" aria-label={`Reset ${title} view`} title="Reset view" onClick={() => controllerRef.current?.resetZoom()}><RotateCcw size={13} /></button>
     </header>

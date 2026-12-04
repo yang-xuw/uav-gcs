@@ -1,11 +1,14 @@
 import { Gauge } from 'lucide-react';
 import { useId } from 'react';
 import { headingLabel, normalizeHeading } from './format';
+import LastKnownTag from './LastKnownTag';
 
 interface Props {
   roll: number | null;
   pitch: number | null;
   heading: number | null;
+  /** The link is offline; values are the last ones received. */
+  stale?: boolean;
 }
 
 const BANK_MARKS = [-90, -60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60, 90];
@@ -13,16 +16,18 @@ const PITCH_MARKS = Array.from({ length: 37 }, (_, index) => (index - 18) * 5).f
 const CARDINALS: Record<number, string> = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' };
 const finite = (value: number | null): value is number => value !== null && Number.isFinite(value);
 
-export default function FlightHud({ roll, pitch, heading }: Props) {
+export default function FlightHud({ roll, pitch, heading, stale = false }: Props) {
   const id = useId();
   const hasAttitude = finite(roll) && finite(pitch);
   const headingValue = finite(heading) ? normalizeHeading(heading) : null;
   const headingText = headingLabel(headingValue);
   const compassStart = Math.floor((headingValue ?? 0) / 15) * 15;
 
-  return <section className="flight-attitude flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
+  const showStale = stale && (hasAttitude || headingValue !== null);
+
+  return <section data-stale={showStale} className="flight-attitude flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
     <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4">
-      <h3 className="inline-flex items-center gap-2 text-xs font-medium text-slate-300"><Gauge size={15} className="text-slate-500" />Attitude</h3>
+      <h3 className="inline-flex items-center gap-2 text-xs font-medium text-slate-300"><Gauge size={15} className="text-slate-500" /><span>Attitude{showStale && <LastKnownTag />}</span></h3>
       <span className="inline-flex items-baseline gap-2 font-mono text-sm tabular-nums text-slate-200" aria-label={`Heading ${headingText}`}>
         <span className="text-2xs text-slate-500">HDG</span>{headingText}
       </span>

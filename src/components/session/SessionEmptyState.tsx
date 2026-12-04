@@ -24,7 +24,7 @@ export default function SessionEmptyState({
         <p className="mt-2 text-sm leading-6 text-slate-500">
           {isLive
             ? 'Create a serial, TCP, or UDP connection to start monitoring a vehicle.'
-            : 'Open an HLOG, ULG, or UGS file to inspect recorded flight data.'}
+            : 'Open an HLG, HLOG, ULG, or UGS file to inspect recorded flight data.'}
         </p>
         {isLive ? (
           <button
@@ -37,7 +37,7 @@ export default function SessionEmptyState({
           </button>
         ) : (
           <OpenFileButton
-            label="Open Log File"
+            label="Open Log or Archive"
             className="mx-auto mt-6 flex h-9 items-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-emerald-50 transition-colors hover:bg-emerald-600"
           />
         )}

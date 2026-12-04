@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionPeerInfo, TransportConfig } from '../../models/session';
 import { isSessionArchiveConfig } from '../../models/sessionSource';
 import { connectSession, disconnectSession } from '../../services/sessionActions';
+import { parserLabel, TRANSPORT_LABELS } from '../../services/sessionLabels';
 import { saveSessionArchiveForSession } from '../../services/SessionArchive';
 import { EMPTY_RAW_FRAMES, EMPTY_SESSION_PEERS } from '../../store/session/defaults';
 import { appendAppLog } from '../../store/useAppLogStore';
@@ -254,6 +255,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const statusMessage = useSessionStore((s) => s.sessionStatusMessageById[sessionId] ?? null);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
+  const parserDescriptors = useSessionStore((s) => s.parserDescriptors);
   const hasArchivePeers = useSessionStore((s) => (s.peersBySession[sessionId]?.length ?? 0) > 0);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
   const repeatSend = useSessionStore(
@@ -351,6 +353,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
   };
 
   if (!config) return null;
+  const parserName = parserLabel(parserDescriptors, config.parser.id);
 
   const completenessLabel =
     status === 'ready' && statusMessage
@@ -379,7 +382,7 @@ export default function SessionToolbar({ sessionId, onEdit }: Props) {
         <span className="min-w-0">
           <span className="block truncate text-sm font-semibold text-slate-100">{config.name}</span>
           <span className="mt-0.5 block text-xs text-slate-500">
-            {config.transport.kind.replace('-', ' ')} · {config.parser.id.toUpperCase()}
+            {TRANSPORT_LABELS[config.transport.kind]} · {parserName}
           </span>
         </span>
 

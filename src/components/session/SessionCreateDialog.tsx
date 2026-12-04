@@ -3,21 +3,19 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SerialPortInfo, SessionConfig, TransportConfig } from '../../models/session';
 import { validateNetworkPort } from '../../services/connectionValidation';
 import { connectSession, createSession, updateSession } from '../../services/sessionActions';
+import { TRANSPORT_LABELS } from '../../services/sessionLabels';
 import { listSerialPorts } from '../../services/SessionBridge';
 import { useSessionStore } from '../../store/useSessionStore';
 import { showToast } from '../../store/useToastStore';
 import AnchoredPopover from '../ui/AnchoredPopover';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
+import SegmentedControl from '../ui/SegmentedControl';
 
 type LiveTransportKind = Exclude<TransportConfig['kind'], 'file'>;
 
-const TRANSPORT_KINDS: Array<{ id: LiveTransportKind; label: string; }> = [
-  { id: 'serial', label: 'Serial' },
-  { id: 'tcp-client', label: 'TCP Client' },
-  { id: 'tcp-server', label: 'TCP Server' },
-  { id: 'udp', label: 'UDP' },
-];
+const TRANSPORT_KINDS: Array<{ id: LiveTransportKind; label: string; }> = (['serial', 'tcp-client', 'tcp-server', 'udp'] as const)
+  .map(id => ({ id, label: TRANSPORT_LABELS[id] }));
 
 const SERIAL_BAUD_OPTIONS = [
   '9600',
@@ -387,21 +385,8 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
         <section>
           <label className={LABEL_CLASS}>Transport</label>
-          <div className="grid grid-cols-4 gap-2 max-[640px]:grid-cols-2">
-            {TRANSPORT_KINDS.map((transport) => (
-              <button
-                key={transport.id}
-                type="button"
-                onClick={() => setTransportKind(transport.id)}
-                className={`h-9 rounded-lg border px-3 text-xs font-medium transition-colors ${transportKind === transport.id
-                  ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
-                  : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
-                  }`}
-              >
-                {transport.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl label="Transport" fill value={transportKind} onChange={setTransportKind}
+            options={TRANSPORT_KINDS.map(transport => ({ value: transport.id, label: transport.label }))} />
         </section>
 
         <section className="rounded-xl border border-slate-800 bg-slate-950/40 p-4">
@@ -571,22 +556,10 @@ export default function SessionCreateDialog({ open, onClose, editSessionId }: Pr
 
         <section>
           <label className={LABEL_CLASS}>Parser</label>
-          <div className="flex flex-wrap gap-2">
-            {selectableParsers.map((parser) => (
-              <button
-                key={parser.id}
-                type="button"
-                onClick={() => setParserId(parser.id)}
-                className={`h-8 rounded-lg border px-3 text-xs font-medium transition-colors ${parserId === parser.id
-                  ? 'border-emerald-600 bg-emerald-950/40 text-emerald-300'
-                  : 'border-slate-700 bg-slate-950 text-slate-500 hover:border-slate-600 hover:text-slate-300'
-                  }`}
-              >
-                {parser.displayName}
-              </button>
-            ))}
-            {selectableParsers.length === 0 && <span className="text-xs text-slate-600">Loading parsers…</span>}
-          </div>
+          {selectableParsers.length > 0
+            ? <SegmentedControl label="Parser" fill value={parserId} onChange={setParserId}
+              options={selectableParsers.map(parser => ({ value: parser.id, label: parser.displayName }))} />
+            : <span className="text-xs text-slate-600">Loading parsers…</span>}
         </section>
       </div>
 

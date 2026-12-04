@@ -726,7 +726,8 @@ and reboot.
   Status and position details open beside their controls; the removed Flight data
   table and its altitude/speed detail cases should not be restored implicitly.
   While disconnected, received card values stay visible as "Last known" in neutral text,
-  never in their live status colours. Battery headlines voltage when no percentage arrives.
+  never in their live status colours; the attitude display and map marker are greyed the
+  same way. Battery headlines voltage when no percentage arrives.
 - The attitude SVG keeps the aircraft fixed while pitch translates inside roll
   rotation. Require both axes before showing a horizon and wrap heading at north.
   Map sizing follows ResizeObserver, including resource sidebar resizing. GPS fix
@@ -739,6 +740,12 @@ and reboot.
   Selected-series legends remain visible. Axis settings, precision and chart removal
   live in the compact chart settings popover.
 - Use Lucide icons for familiar actions.
+- Session headers and resource rows show registry parser display names and shared
+  transport labels from `services/sessionLabels`. Tools rows use the same row grammar
+  as Live/Logs resources (flat 64px rows, emerald left bar when selected).
+- Single-choice groups use `ui/SegmentedControl`. Hammer configuration pages share the
+  one-row `ConfigurationToolbar` (status left, actions right); the session tab names the
+  page, so do not add a second page title above the content.
 - Use custom dropdowns when a native control cannot provide themed scrollbars.
 - Preserve horizontal wheel behavior for toolbar and field strips.
 

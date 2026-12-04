@@ -22,4 +22,14 @@ describe('attitude instrument', () => {
     expect(screen.getByLabelText('Heading 358.77°')).toBeTruthy();
     expect(container.querySelector('g[transform="translate(0 -32)"]')?.parentElement?.getAttribute('transform')).toBe('rotate(30)');
   });
+
+  it('marks the last received attitude as stale while offline', () => {
+    const { container, rerender } = render(<FlightHud roll={5} pitch={2} heading={90} stale />);
+    expect(screen.getByText('· Last known')).toBeTruthy();
+    expect(container.querySelector('section')?.dataset.stale).toBe('true');
+
+    rerender(<FlightHud roll={null} pitch={null} heading={null} stale />);
+    expect(screen.queryByText('· Last known')).toBeNull();
+    expect(container.querySelector('section')?.dataset.stale).toBe('false');
+  });
 });

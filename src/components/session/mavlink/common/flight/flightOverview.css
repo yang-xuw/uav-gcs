@@ -32,6 +32,13 @@
   --attitude-outline: 18 26 37;
 }
 
+/* Offline: keep the last frame visible but clearly inactive. */
+.flight-attitude[data-stale='true'] svg,
+.flight-map[data-stale='true'] .leaflet-overlay-pane {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+
 @container flight-overview (max-width: 800px) {
   .overview-tool-label { display: none; }
 }

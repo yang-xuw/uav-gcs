@@ -76,8 +76,9 @@ export default function MavlinkFlightPanel({ sessionId, onOpenPanel }: Props) {
             position={position}
             positionSelected={selectedDetail === 'position'}
             onInspectPosition={anchor => selectDetail(selectedDetail === 'position' ? null : 'position', anchor)}
+            stale={!isLive}
           />
-          <FlightHud roll={flight.roll} pitch={flight.pitch} heading={flight.heading} />
+          <FlightHud roll={flight.roll} pitch={flight.pitch} heading={flight.heading} stale={!isLive} />
         </div>
       </div>
       <AnchoredPopover key={selectedDetail} open={selectedDetail !== null} anchorRef={detailAnchorRef} ref={detailRef}

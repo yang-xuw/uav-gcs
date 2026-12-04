@@ -73,9 +73,9 @@ Use one-pixel separators to define regions. Do not wrap every region in a separa
 | Primary compact text | `text-slate-200` or `text-slate-300` |
 | Secondary label | `text-slate-500` |
 | Disabled or empty-state text | `text-slate-600` |
-| Dense toolbar text | `text-[10px]` |
-| Data rows | `text-[11px]` |
-| General panel text | `text-xs` |
+| Toolbar, control and data-row text (12px) | `text-xs` |
+| Auxiliary labels, units, captions (11px, the minimum) | `text-2xs` |
+| General panel text (14px) | `text-sm` |
 | Numeric or payload data | `font-mono tabular-nums` |
 
 Payloads, timestamps, numeric values, channel names, and protocol identifiers should use monospace text. Explanatory labels may use the normal UI font.

@@ -9,6 +9,7 @@ import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
 import { showToast } from '../store/useToastStore';
 import Button from './ui/Button';
 import Modal from './ui/Modal';
+import SegmentedControl from './ui/SegmentedControl';
 
 interface Props {
   open: boolean;
@@ -57,34 +58,6 @@ function SettingRow({
   );
 }
 
-function SegmentedControl<T extends string>({
-  value,
-  options,
-  onChange,
-}: {
-  value: T;
-  options: Array<{ value: T; label: string; }>;
-  onChange: (value: T) => void;
-}) {
-  return (
-    <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          onClick={() => onChange(option.value)}
-          className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors ${value === option.value
-            ? 'bg-slate-700 text-slate-100'
-            : 'text-slate-500 hover:text-slate-300'
-            }`}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string; }) {
   return (
     <button
@@ -99,7 +72,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (che
         }`}
     >
       <span
-        className={`absolute left-[3px] top-[3px] h-4 w-4 rounded-full bg-slate-100 shadow-sm transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'
+        className={`absolute left-[3px] top-[3px] h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'
           }`}
       />
     </button>
@@ -157,6 +130,7 @@ export default function SettingsDialog({ open, onClose }: Props) {
       >
         <SettingRow label="Theme" description="Follow the operating system or use a fixed theme.">
           <SegmentedControl<ThemePreference>
+            label="Theme"
             value={preferences.theme}
             onChange={(theme) => updatePreferences({ theme })}
             options={[

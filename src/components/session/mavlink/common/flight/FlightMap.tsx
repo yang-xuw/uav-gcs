@@ -9,11 +9,14 @@ import {
   useMapEvents,
 } from 'react-leaflet';
 import { FALLBACK_LAT, FALLBACK_LON } from '../useMavlinkSelectors';
+import LastKnownTag from './LastKnownTag';
 
 interface Props {
   position: [number, number] | null;
   positionSelected?: boolean;
   onInspectPosition?: (anchor: HTMLButtonElement) => void;
+  /** The link is offline; the marker shows the last received position. */
+  stale?: boolean;
 }
 
 interface SyncMapViewProps {
@@ -62,6 +65,7 @@ export default function FlightMap({
   position,
   positionSelected = false,
   onInspectPosition,
+  stale = false,
 }: Props) {
   const [following, setFollowing] = useState(true);
   const [recenterRequest, setRecenterRequest] = useState(0);
@@ -73,9 +77,9 @@ export default function FlightMap({
   };
 
   return (
-    <section className="flight-map flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
+    <section data-stale={stale && hasPosition} className="flight-map flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
       <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4">
-        <h3 className="inline-flex items-center gap-2 text-xs font-medium text-slate-300"><Map size={15} className="text-slate-500" />Map</h3>
+        <h3 className="inline-flex items-center gap-2 text-xs font-medium text-slate-300"><Map size={15} className="text-slate-500" /><span>Map{stale && hasPosition && <LastKnownTag />}</span></h3>
         <button type="button" disabled={!hasPosition} onClick={recenter} aria-pressed={following}
           className={`inline-flex h-7 items-center gap-1.5 rounded px-2 text-xs transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 ${following ? 'text-emerald-400' : 'text-slate-400'}`}
           title="Center the map on the vehicle"><Crosshair size={13} />{following ? 'Following' : 'Recenter'}</button>

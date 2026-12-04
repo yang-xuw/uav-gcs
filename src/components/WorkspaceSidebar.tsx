@@ -24,6 +24,7 @@ import { openSessionArchivePath } from '../services/SessionArchive';
 import { deleteSessionRecovery } from '../services/SessionBridge';
 import { openDocumentPath } from '../services/openDocument';
 import { closeSession } from '../services/sessionActions';
+import { parserLabel } from '../services/sessionLabels';
 import { appendAppLog } from '../store/useAppLogStore';
 import { requestConfirmation } from '../store/useConfirmDialogStore';
 import { useRecentDocumentsStore } from '../store/useRecentDocumentsStore';
@@ -77,17 +78,17 @@ function statusColor(status: string | undefined): string {
   return 'bg-red-500';
 }
 
-function resourceMeta(session: SessionConfig): string {
+function resourceMeta(session: SessionConfig, parser: string): string {
   if (isSessionArchiveConfig(session)) return 'Session archive';
   switch (session.transport.kind) {
     case 'serial':
-      return `${session.transport.port} · ${session.parser.id}`;
+      return `${session.transport.port} · ${parser}`;
     case 'tcp-client':
-      return `${session.transport.host}:${session.transport.port} · ${session.parser.id}`;
+      return `${session.transport.host}:${session.transport.port} · ${parser}`;
     case 'tcp-server':
-      return `Server :${session.transport.port} · ${session.parser.id}`;
+      return `Server :${session.transport.port} · ${parser}`;
     case 'udp':
-      return `UDP :${session.transport.localPort} · ${session.parser.id}`;
+      return `UDP :${session.transport.localPort} · ${parser}`;
     case 'file':
       return `${session.parser.id.toUpperCase()} document`;
   }
@@ -207,6 +208,7 @@ export default function WorkspaceSidebar({
 }: Props) {
   const sessionsById = useSessionStore((state) => state.sessionsById);
   const sessionOrder = useSessionStore((state) => state.sessionOrder);
+  const parserDescriptors = useSessionStore((state) => state.parserDescriptors);
   const activeSessionId = useSessionStore((state) => state.activeSessionId);
   const sessionStatusById = useSessionStore((state) => state.sessionStatusById);
   const repeatSendBySession = useSessionStore(
@@ -333,48 +335,32 @@ export default function WorkspaceSidebar({
         )}
 
         {section === 'tools' ? (
-          <div className="flex flex-col gap-2 p-3">
+          <div className="plot-scrollbar min-h-0 flex-1 overflow-y-auto">
             {[
-              { id: 'firmware' as const, title: 'PX4 Firmware Flash', description: 'PX4 bootloader · .bin', running: firmwareFlashing, icon: Upload },
-              { id: 'cdc-firmware' as const, title: 'CDC Firmware Update', description: 'USB CDC · .pkg', running: cdcFirmwareRunning, icon: Usb },
-            ].map(tool => <button
-              key={tool.id}
-              type="button"
-              onClick={() => onSelectTool(tool.id)}
-              aria-current={activeTool === tool.id ? 'page' : undefined}
-              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${activeTool === tool.id
-                ? 'border-amber-800 bg-amber-950/20 text-amber-100'
-                : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-amber-800 hover:bg-amber-950/20'
-                }`}
-            >
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-950/40 text-amber-300">
-                <tool.icon size={17} />
-              </span>
-              <span>
-                <span className="block text-sm font-medium">{tool.title}</span>
-                <span className={`mt-0.5 block text-xs ${tool.running ? 'text-amber-400' : 'text-slate-500'}`}>
-                  {tool.running ? 'Task in progress…' : tool.description}
-                </span>
-              </span>
-            </button>)}
-
-            <button
-              type="button"
-              onClick={() => onSelectTool('diagnostics')}
-              aria-current={activeTool === 'diagnostics' ? 'page' : undefined}
-              className={`flex items-center gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${activeTool === 'diagnostics'
-                ? 'border-cyan-800 bg-cyan-950/20 text-cyan-100'
-                : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-cyan-800 hover:bg-cyan-950/20'
-                }`}
-            >
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-950/40 text-cyan-300">
-                <ScrollText size={17} />
-              </span>
-              <span>
-                <span className="block text-sm font-medium">App Diagnostics</span>
-                <span className="mt-0.5 block text-xs text-slate-500">Errors and runtime logs</span>
-              </span>
-            </button>
+              { id: 'firmware' as const, title: 'PX4 Firmware Flash', icon: Upload,
+                detail: firmwareFlashing ? 'Task in progress…' : 'PX4 bootloader · .bin', active: firmwareFlashing },
+              { id: 'cdc-firmware' as const, title: 'CDC Firmware Update', icon: Usb,
+                detail: cdcFirmwareRunning ? 'Task in progress…' : 'USB CDC · .pkg', active: cdcFirmwareRunning },
+              { id: 'diagnostics' as const, title: 'App Diagnostics', icon: ScrollText,
+                detail: 'Errors and runtime logs', active: false },
+            ].map(tool => {
+              const selected = activeTool === tool.id;
+              // Same row grammar as the Live and Logs resource lists.
+              return <div key={tool.id} className={`border-b border-slate-800/70 transition-colors ${selected ? 'bg-slate-800/90' : 'hover:bg-slate-900'}`}>
+                <button
+                  type="button"
+                  onClick={() => onSelectTool(tool.id)}
+                  aria-current={selected ? 'page' : undefined}
+                  className={`flex h-16 w-full items-center gap-3 border-l-2 px-3 text-left ${selected ? 'border-l-emerald-400' : 'border-l-transparent'}`}
+                >
+                  <tool.icon size={16} className={`shrink-0 ${selected ? 'text-slate-200' : 'text-slate-500'}`} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-slate-200">{tool.title}</span>
+                    <span className={`mt-0.5 block truncate text-xs ${tool.active ? 'text-amber-400' : 'text-slate-500'}`}>{tool.detail}</span>
+                  </span>
+                </button>
+              </div>;
+            })}
           </div>
         ) : (
           <div className="plot-scrollbar min-h-0 flex-1 overflow-y-auto">
@@ -434,7 +420,7 @@ export default function WorkspaceSidebar({
                           }`}>
                           {repeatSend
                             ? `Sending ${formatRepeatSendProgress(repeatSend)}`
-                            : resourceMeta(session)}
+                            : resourceMeta(session, parserLabel(parserDescriptors, session.parser.id))}
                         </span>
                       </span>
                     </button>

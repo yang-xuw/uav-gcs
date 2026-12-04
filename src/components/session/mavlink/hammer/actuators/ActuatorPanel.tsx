@@ -1,4 +1,4 @@
-import { Check, MoreHorizontal, RefreshCw, Square, Waypoints } from 'lucide-react';
+import { Check, MoreHorizontal, RefreshCw, Square } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { ACTUATOR_FIELD_BY_ID, ACTUATOR_FIELDS, COMMON_FIELDS, actuatorCode, actuatorName, sameActuator, sameActuatorValue,
   type ActuatorSelection, type ActuatorValues } from '../../../../../models/mavlink/hammer/actuators';
@@ -11,6 +11,8 @@ import { actuatorTestValues } from '../../../../../services/mavlink/hammer/actua
 import { cancelParameterBatch, saveParameterBatch } from '../../../../../services/SessionBridge';
 import { useSessionStore } from '../../../../../store/useSessionStore';
 import ConfigurationMenu from '../../common/parameters/ConfigurationMenu';
+import ConfigurationToolbar, { CONFIGURATION_ICON_BUTTON } from '../configuration/ConfigurationToolbar';
+import Button from '../../../../ui/Button';
 import type { ParameterDevice } from '../../common/parameters/useParameterDevice';
 import ActuatorChanges from './ActuatorChanges';
 import { MotorGeometry, PortField, ScalarField, ServoCalibration } from './ActuatorFields';
@@ -87,16 +89,21 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
   };
   const stop = () => { if (batch && source) void cancelParameterBatch(sessionId, source.peerId, batch.batchId).catch(error => useSessionStore.getState().setSessionWorkspaceError(sessionId, String(error))); };
   const fieldProps = { values, onChange: edit, disabled };
+  const statusText = active ? progressText : loading ? device.activity?.message ?? 'Reading parameters…'
+    : batch?.message ?? (!live ? 'Offline · local draft' : !disarmed ? block : batch?.state === 'complete' ? 'Saved and verified' : '');
   return <div className="actuator-workspace flex h-full min-h-0 flex-col bg-slate-950 text-slate-200">
-    <header className="flex min-h-[76px] shrink-0 flex-wrap items-center gap-3 px-5 py-3">
-      <div><h3 className="inline-flex items-center gap-2 text-sm font-semibold"><Waypoints size={15} className="text-emerald-400" />Actuator</h3><div className="mt-1 text-2xs text-slate-500">{config.motors.length} motors · {config.servos.length} servos{capabilities ? ` · ${capabilities.ports.length} ports` : ''}</div></div>
-      <div className="flex-1" />
+    <ConfigurationToolbar status={<>
+      <span className="text-slate-500">{config.motors.length} motors · {config.servos.length} servos{capabilities ? ` · ${capabilities.ports.length} ports` : ''}</span>
+      {statusText && <span className={batch?.state === 'failed' && !loading ? 'text-amber-400' : ''}>{statusText}</span>}
+      {!loading && !capabilities && <span className="text-amber-400">{capabilitiesMessage}</span>}
+      {draft?.needsRestart && <span className="text-amber-400">Output settings require restart</span>}
+    </>}>
       {device.sources.length > 1 && <select aria-label="Configuration device" className="h-8 max-w-44 rounded-md border border-slate-700 bg-slate-900 px-2 text-xs" value={source?.key ?? ''} onChange={event => device.setSourceChoice(event.target.value)}>{device.sources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}</select>}
-      {draft && <ConfigurationMenu label="Configuration changes" width={430} button={<span className={`text-xs ${issues.length || conflicts.length ? 'text-amber-400' : 'text-slate-400'}`}>{changeCount ? `${changeCount} changed` : 'Changes'}{issues.length + conflicts.length > 0 ? ` · ${issues.length + conflicts.length} issues` : ''}</span>} className="rounded px-1.5 py-2 hover:bg-slate-900">
+      {draft && <ConfigurationMenu label="Configuration changes" width={430} button={<span className={`text-xs ${issues.length || conflicts.length ? 'text-amber-400' : 'text-slate-400'}`}>{changeCount ? `${changeCount} changed` : 'Changes'}{issues.length + conflicts.length > 0 ? ` · ${issues.length + conflicts.length} issues` : ''}</span>} className="inline-flex h-8 items-center rounded-md px-2 hover:bg-slate-800">
         {close => <ActuatorChanges sessionId={sessionId} target={target} draft={draft} current={snapshot.values} conflicts={conflicts} issues={issues} batch={batch} disabled={disabled} onSelect={select} close={close} />}
       </ConfigurationMenu>}
-      <button type="button" aria-label="Read actuator configuration" title="Read configuration" disabled={busy || !live || !peerConnected || test.sending} onClick={() => void device.refresh()} className="actuator-icon p-2"><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button>
-      <ConfigurationMenu label="Output settings" width={330} button={<MoreHorizontal size={17} />} className="actuator-icon p-2">
+      <button type="button" aria-label="Read actuator configuration" title="Read configuration" disabled={busy || !live || !peerConnected || test.sending} onClick={() => void device.refresh()} className={CONFIGURATION_ICON_BUTTON}><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button>
+      <ConfigurationMenu label="Output settings" width={330} button={<MoreHorizontal size={17} />} className={CONFIGURATION_ICON_BUTTON}>
         {close => <div className="text-xs">
           <div className="grid grid-cols-2 gap-3"><ScalarField {...fieldProps} id={COMMON_FIELDS.motorCount.id} /><ScalarField {...fieldProps} id={COMMON_FIELDS.servoCount.id} /></div>
           <div className="actuator-field"><label className="actuator-field-label" htmlFor="actuator-dshot">DShot rate</label><select id="actuator-dshot" className="actuator-select" value={String(values[COMMON_FIELDS.dshot.id] ?? '')} disabled={disabled || !rates.length} onChange={event => edit({ [COMMON_FIELDS.dshot.id]: Number(event.target.value) })}>
@@ -107,15 +114,10 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
           <button type="button" className="mt-5 text-xs text-slate-400 hover:text-slate-200 disabled:opacity-40" disabled={disabled || !changeCount} onClick={() => { useSessionStore.getState().resetActuatorDraft(sessionId, target, snapshot.values); close(); }}>Discard local changes</button>
         </div>}
       </ConfigurationMenu>
-      {active ? <button type="button" onClick={stop} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 px-3 text-xs text-slate-300"><Square size={12} />Stop save</button>
-        : <button type="button" onClick={() => void submit()} disabled={Boolean(block) || !changeCount || test.sending} title={block || 'Save changed parameters'} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-700 px-3 text-xs font-medium text-emerald-50 hover:bg-emerald-600 disabled:bg-slate-800 disabled:text-slate-500"><Check size={13} />Save changes</button>}
-    </header>
-    {!loading && !capabilities && <div role="status" className="border-t border-slate-800 px-5 py-2 text-2xs text-amber-400">{capabilitiesMessage}</div>}
-    {(active || loading || batch?.message || batch?.state === 'complete' || draft?.needsRestart || !live || !disarmed) && <div role="status" className="flex shrink-0 items-center gap-3 border-t border-slate-800 bg-slate-900/40 px-5 py-1.5 text-2xs text-slate-400">
-      <span className={batch?.state === 'failed' && !loading ? 'text-amber-400' : ''}>{active ? progressText : loading ? device.activity?.message ?? 'Reading parameters…' : batch?.message ?? (!live ? 'Offline · local draft' : !disarmed ? block : batch?.state === 'complete' ? 'Saved and verified' : '')}</span>
-      <span className="flex-1" />{draft?.needsRestart && <span className="text-amber-400">Output settings require restart</span>}
-    </div>}
-    {!draft ? <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-slate-500">{!live ? 'Connect a MAVLink device to configure its actuators.' : !source ? 'Waiting for a vehicle heartbeat…' : loading ? 'Reading actuator configuration…' : 'This device does not expose compatible Flying Hammer actuator parameters.'}</div> : <div className="actuator-content min-h-0 flex-1 border-t border-slate-800">
+      {active ? <Button size="sm" onClick={stop} icon={<Square size={12} />}>Stop save</Button>
+        : <Button variant="primary" size="sm" onClick={() => void submit()} disabled={Boolean(block) || !changeCount || test.sending} title={block || 'Save changed parameters'} icon={<Check size={13} />}>Save changes</Button>}
+    </ConfigurationToolbar>
+    {!draft ? <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-slate-500">{!live ? 'Connect a MAVLink device to configure its actuators.' : !source ? 'Waiting for a vehicle heartbeat…' : loading ? 'Reading actuator configuration…' : 'This device does not expose compatible Flying Hammer actuator parameters.'}</div> : <div className="actuator-content min-h-0 flex-1">
       <section className="actuator-scene flex min-h-0 min-w-0 flex-col">
         <div className="flex shrink-0 items-center justify-between px-5 pt-4"><div className="inline-flex gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
           {(['layout', 'outputs'] as const).map(view => <button type="button" key={view} aria-pressed={draft.view === view} onClick={() => updateView({ view })} className={`rounded-md px-3 py-1 text-2xs ${draft.view === view ? 'bg-slate-700 text-slate-100' : 'text-slate-500'}`}>{view === 'layout' ? 'Layout' : 'Outputs'}</button>)}

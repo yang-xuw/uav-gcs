@@ -1,6 +1,7 @@
 import { BatteryMedium, ChevronRight, Navigation, Satellite, type LucideIcon } from 'lucide-react';
 import type { MavlinkFlightState } from '../useMavlinkSelectors';
 import { gpsFixLabel } from './format';
+import LastKnownTag from './LastKnownTag';
 
 export type FlightDetailId = 'battery' | 'gps' | 'mode' | 'position';
 
@@ -65,7 +66,7 @@ export default function FlightStatusBar({ flight, isLive, selectedDetail, onSele
         <span className="flight-status-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-400"><Icon size={18} strokeWidth={1.6} /></span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center justify-between gap-2 text-xs text-slate-400">
-            <span className="truncate">{label}{stale && <span className="ml-1.5 text-2xs text-slate-500">· Last known</span>}</span>
+            <span className="truncate">{label}{stale && <LastKnownTag />}</span>
             <ChevronRight size={12} className="shrink-0 text-slate-600 group-hover:text-slate-300" />
           </span>
           <span className={`mt-0.5 block truncate text-lg font-semibold tabular-nums leading-snug ${stale ? 'text-slate-400' : tone}`}>{primary}</span>
