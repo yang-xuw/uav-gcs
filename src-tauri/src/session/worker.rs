@@ -117,6 +117,7 @@ impl WorkerPeerState {
 struct RepeatSendState {
     run_id: u64,
     data: Vec<u8>,
+    console_target: Option<transmit::ConsoleTarget>,
     total: Option<u64>,
     interval: Duration,
     sent: u64,
@@ -179,7 +180,17 @@ impl SessionWorker {
                         interval,
                         run_id,
                     } => {
-                        worker.start_repeat_send(data, total, interval, run_id);
+                        if let Err(error) =
+                            worker.start_repeat_send(data, total, interval, run_id, None)
+                        {
+                            worker.emit_repeat_send(
+                                RepeatSendStatus::Error,
+                                run_id,
+                                0,
+                                total,
+                                Some(error),
+                            );
+                        }
                     }
                     WorkerCommand::StopRepeatSend { run_id } => {
                         worker.stop_repeat_send(run_id);

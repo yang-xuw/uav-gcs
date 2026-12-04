@@ -149,9 +149,36 @@ fn file_sessions_reject_tx() {
     assert!(mgr.create_session(config).is_ok());
 
     let err = mgr
-        .send_session_bytes("good-file", vec![0x01, 0x02])
+        .send_session_bytes("good-file", vec![0x01, 0x02], None)
         .unwrap_err();
     assert!(err.contains("read-only"));
+}
+
+#[test]
+fn console_output_on_a_peer_transport_requires_an_address_even_before_peer_discovery() {
+    let mgr = SessionManager::new();
+    mgr.create_session(SessionConfig {
+        id: "console".into(),
+        name: "Console".into(),
+        transport: TransportConfig::TcpServer {
+            host: "127.0.0.1".into(),
+            port: 14450,
+        },
+        parser: ParserConfig::Raw { options: None },
+    })
+    .unwrap();
+    for command in ["console.write", "console.repeat.start"] {
+        let error = mgr
+            .start_session_protocol_command(ProtocolCommandRequest {
+                session_id: "console".into(),
+                generation: Some(1),
+                peer_id: None,
+                command_id: command.into(),
+                payload: None,
+            })
+            .unwrap_err();
+        assert!(error.contains("explicit connected peer"));
+    }
 }
 
 #[test]
@@ -280,7 +307,7 @@ fn starting_worker_rejects_tx_until_ready() {
     );
 
     let error = mgr
-        .send_session_bytes("session-1", vec![1])
+        .send_session_bytes("session-1", vec![1], None)
         .expect_err("TX should be blocked during startup");
 
     assert!(error.contains("still connecting"));
@@ -353,13 +380,23 @@ fn a_full_command_queue_rejects_work_but_disconnect_still_cancels() {
             stop_waiters: Vec::new(),
         },
     );
-    manager.send_session_bytes("bounded", vec![1]).unwrap();
     assert!(manager
-        .send_session_bytes("bounded", vec![2])
+        .send_session_bytes("bounded", vec![1], Some(0))
+        .unwrap_err()
+        .contains("previous connection"));
+    assert!(manager
+        .start_session_repeat_send("bounded", vec![1], 2, 100, 7, Some(0))
+        .unwrap_err()
+        .contains("previous connection"));
+    manager
+        .send_session_bytes("bounded", vec![1], Some(1))
+        .unwrap();
+    assert!(manager
+        .send_session_bytes("bounded", vec![2], None)
         .unwrap_err()
         .contains("queue is full"));
     assert!(manager
-        .send_session_bytes("bounded", vec![0; 256 * 1024 + 1])
+        .send_session_bytes("bounded", vec![0; 256 * 1024 + 1], None)
         .unwrap_err()
         .contains("256 KiB"));
     let _ = manager.start_disconnect_session("bounded").unwrap();

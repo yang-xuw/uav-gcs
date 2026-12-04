@@ -4,6 +4,7 @@ import type { PlotChartPanelProps } from '../PlotChartPanel';
 import type { PlotChartConfig } from '../../../models/plot';
 import type { SpatialPlotConfig } from '../../../models/spatialPlot';
 import { resolveDefaultVehicleModel } from '../../../models/vehicleModels/registry';
+import { registerSpatialPlayback } from '../../../services/spatialPlayback';
 import AnchoredPopover from '../../ui/AnchoredPopover';
 import { useChartResize } from '../plot/useChartResize';
 import { attitudeKeys, defaultSpatialConfig, positionKeys } from './config';
@@ -30,7 +31,15 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
     ? { ...spatial, actuation: { ...spatial.actuation, model: 'generic' as const } } : spatial, [spatial, geometryMatches]);
   const height = Math.max(320, config.height);
   const latest = useRef({ props, spatial });
-  useLayoutEffect(() => { latest.current = { props, spatial }; });
+  const externalPositionChange = useRef(false);
+  useLayoutEffect(() => {
+    const previous = latest.current.spatial;
+    // Local playback commits already updated latest. An external seek must also update the mounted clock.
+    if (previous.timeSeconds !== spatial.timeSeconds || previous.followLive !== spatial.followLive) {
+      externalPositionChange.current = true;
+    }
+    latest.current = { props, spatial };
+  });
   const [localPlayback] = useState(() => new SpatialPlayback());
   const { analysis, linked } = useSessionAnalysis(props.sessionId);
   const playback = linked ? analysis.playback : localPlayback;
@@ -119,8 +128,10 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
 
   useEffect(() => {
     scene.current?.setData(sceneConfig, data);
+    const applyPosition = externalPositionChange.current;
+    externalPositionChange.current = false;
     if (!linked) {
-      localPlayback.sync(sourceKey, data?.range ?? null, spatial, live);
+      localPlayback.sync(sourceKey, data?.range ?? null, spatial, live, applyPosition);
       if (wasLinked.current) {
         const shared = analysis.playback.getSnapshot();
         if (shared.timeSeconds !== null) localPlayback.seek(shared.timeSeconds);
@@ -159,6 +170,11 @@ export default function Plot3DChart(props: PlotChartPanelProps) {
     commit({}, { ...next, speed, followLive, timeSeconds: bindingKey(next) === bindingKey(spatial) ? timeSeconds : null });
   };
   const error = source.error ?? rendererError;
+  const playable = Boolean(data?.range) && !error && props.sourceReady !== false;
+  useEffect(() => {
+    if (linked || !playable) return;
+    return registerSpatialPlayback(props.sessionId, props.generation ?? 0, config.id, spatial, localPlayback);
+  }, [linked, playable, props.sessionId, props.generation, config.id, spatial, localPlayback]);
   const incomplete = [spatial.position && positionKeys(spatial.position).some(key => !key) ? 'X / Y / Z' : '',
     spatial.attitude && attitudeKeys(spatial.attitude).some(key => !key) ? (spatial.attitude.kind === 'euler' ? 'Roll / Pitch / Yaw' : 'W / X / Y / Z') : '',
     spatial.desired?.position && !desiredReferenceKeys(spatial.desired.position).length ? 'Desired X / Y / Z' : '',

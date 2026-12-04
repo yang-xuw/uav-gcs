@@ -141,6 +141,13 @@ impl MavlinkAdapter {
         if requested_target.is_some() && requested_target != self.log_target() {
             return Err("Refresh the selected device's catalog first".into());
         }
+        if request.command_id == "mavlink.logs.cancel" {
+            if let Some(log_id) = payload.and_then(|value| value.get("logId")) {
+                if log_id.as_u64() != Some(self.download.log_id as u64) {
+                    return Err("The selected log download is no longer active".into());
+                }
+            }
+        }
         if self.ftp.target.is_some() {
             return match request.command_id.as_str() {
                 "mavlink.logs.download" => {

@@ -172,7 +172,7 @@ impl ParameterBatch {
     ) -> Result<(), String> {
         if self.index == self.items.len() {
             self.phase = "verifying".into();
-            client.start(self.target, false, output)?;
+            client.start(self.target, false, None, output)?;
         } else {
             self.phase = "writing".into();
             let item = &self.items[self.index];
@@ -301,7 +301,9 @@ impl MavlinkAdapter {
             purpose: request.purpose,
         };
         let mut output = ProtocolOutput::new();
-        self.parameters.hammer.start(target, false, &mut output)?;
+        self.parameters
+            .hammer
+            .start(target, false, None, &mut output)?;
         batch.emit(None, &mut output);
         self.parameters.batch = Some(batch);
         self.parameters.events.extend(output.protocol_events);

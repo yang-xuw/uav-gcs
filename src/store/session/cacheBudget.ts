@@ -1,5 +1,6 @@
+import { RawFrameBuffer } from '../../data/RawFrameBuffer';
 import { sessionBufferLimits } from '../../models/bufferLimits';
-import { estimatedBytes, trimRawHistory } from './cacheMemory';
+import { estimatedBytes } from '../../data/estimatedBytes';
 import type { SessionState } from './types';
 
 export interface CacheUsage {
@@ -8,16 +9,18 @@ export interface CacheUsage {
   rawFrames: number;
   evictedSamples: number;
   evictedRawFrames: number;
+  evictedMessages: number;
 }
 
 const telemetryMaps = [
-  'rawFramesBySession', 'channelSamplesBySession', 'decodedGroupsBySession', 'logsBySession',
+  'rawFramesBySession', 'messageHistoryBySession', 'channelSamplesBySession', 'decodedGroupsBySession', 'logsBySession',
   'channelDescriptorsBySession', 'mavlinkParamsBySession', 'mavlinkAutopilotVersionsBySession',
   'mavlinkProtocolStatsBySession', 'peersBySession', 'remoteLogCatalogBySession',
   'remoteLogDownloadsBySession', 'remoteLogDeletesBySession',
   'mavlinkShellOutputBySession',
   'parameterActivityBySession',
   'parameterDefinitionsBySession',
+  'logParameterSnapshotsBySession', 'pendingLogParameterSnapshotBySession',
   'parameterBatchesBySession', 'configurationBySession', 'radioConfigurationBySession', 'tuningConfigurationBySession', 'tuningTelemetryBySession', 'hammerDevicesBySession', 'messageIntervalsBySession',
 ] as const;
 
@@ -27,20 +30,31 @@ function usage(state: SessionState, id: string): CacheUsage {
   return {
     estimatedBytes: buffers.reduce((sum, buffer) => sum + buffer.estimatedBytes, 0)
       + (tuning ? estimatedBytes(tuning.angles) + estimatedBytes(tuning.timing) + Object.keys(tuning.samples).reduce((sum, key) => sum + 32 + key.length * 2, 0) : 0)
-      + telemetryMaps.filter(key => key !== 'channelSamplesBySession' && key !== 'tuningTelemetryBySession')
+      + (state.messageHistoryBySession[id]?.estimatedBytes ?? 0)
+      + (state.rawFramesBySession[id]?.estimatedBytes ?? 0)
+      + telemetryMaps.filter(key => key !== 'messageHistoryBySession' && key !== 'rawFramesBySession' && key !== 'channelSamplesBySession' && key !== 'tuningTelemetryBySession')
         .reduce((sum, key) => sum + (state[key][id] === undefined ? 0 : estimatedBytes(state[key][id])), 0),
     samples: buffers.reduce((sum, buffer) => sum + buffer.length, 0),
     rawFrames: state.rawFramesBySession[id]?.length ?? 0,
     evictedSamples: state.cacheUsageBySession[id]?.evictedSamples ?? 0,
+    evictedMessages: state.cacheUsageBySession[id]?.evictedMessages ?? 0,
     evictedRawFrames: state.cacheUsageBySession[id]?.evictedRawFrames ?? 0,
   };
 }
 
 function trimLiveHistory(state: SessionState, id: string, excess: number): SessionState {
   if (state.sessionsById[id].transport.kind === 'file') return state;
-  const frames = state.rawFramesBySession[id] ?? [];
-  const trimmed = trimRawHistory(frames, excess);
-  excess -= trimmed.freed;
+  const frames = state.rawFramesBySession[id] ?? RawFrameBuffer.empty;
+  const trimmed = frames.releaseOldest(excess);
+  excess -= frames.estimatedBytes - trimmed.estimatedBytes;
+  const history = state.messageHistoryBySession[id];
+  let evictedMessages = 0;
+  if (history && excess > 0) {
+    const retained = history.releaseOldest(excess);
+    evictedMessages = history.length - retained.length;
+    excess -= history.estimatedBytes - retained.estimatedBytes;
+    state = { ...state, messageHistoryBySession: { ...state.messageHistoryBySession, [id]: retained } };
+  }
   const shell = state.mavlinkShellOutputBySession[id] ?? [];
   let droppedShell = 0;
   while (droppedShell < shell.length && excess > 0) excess -= 8 + estimatedBytes(shell[droppedShell++]);
@@ -74,14 +88,15 @@ function trimLiveHistory(state: SessionState, id: string, excess: number): Sessi
   const old = state.cacheUsageBySession[id] ?? usage(state, id);
   return {
     ...state,
-    rawFramesBySession: trimmed.frames === frames ? state.rawFramesBySession : { ...state.rawFramesBySession, [id]: trimmed.frames },
+    rawFramesBySession: trimmed === frames ? state.rawFramesBySession : { ...state.rawFramesBySession, [id]: trimmed },
     channelSamplesBySession: samples === state.channelSamplesBySession[id] ? state.channelSamplesBySession : { ...state.channelSamplesBySession, [id]: samples },
     tuningTelemetryBySession: !tuning || responseSamples === tuning.samples ? state.tuningTelemetryBySession : { ...state.tuningTelemetryBySession, [id]: { ...tuning, samples: responseSamples } },
     cacheUsageBySession: {
       ...state.cacheUsageBySession, [id]: {
         ...old,
+        evictedMessages: old.evictedMessages + evictedMessages,
         evictedSamples: old.evictedSamples + evictedSamples,
-        evictedRawFrames: old.evictedRawFrames + frames.length - trimmed.frames.length,
+        evictedRawFrames: old.evictedRawFrames + frames.length - trimmed.length,
       }
     },
   };
@@ -114,9 +129,9 @@ function applyConfiguredLimits(previous: SessionState, state: SessionState): Ses
     const frames = state.rawFramesBySession[id];
     const logs = state.logsBySession[id];
     const groups = state.decodedGroupsBySession[id];
-    if (frames && frames.length > limits.rawFrames) state = {
+    if (frames && limits.rawFrames !== null && frames.length > limits.rawFrames) state = {
       ...state,
-      rawFramesBySession: { ...state.rawFramesBySession, [id]: frames.slice(-limits.rawFrames) },
+      rawFramesBySession: { ...state.rawFramesBySession, [id]: frames.retainLast(limits.rawFrames) },
     };
     if (logs && logs.length > limits.logs) state = { ...state, logsBySession: { ...state.logsBySession, [id]: logs.slice(-limits.logs) } };
     if (groups && Object.keys(groups).length > limits.decodedMessages) state = {

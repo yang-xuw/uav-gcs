@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { RATE_DECAY_REFRESH_MS } from '../../../store/session/defaults';
+import type { RecordBuffer } from '../../../data/RecordBuffer';
+import type { DecodedMessage } from '../../../models/session';
+import { useSessionStore } from '../../../store/useSessionStore';
+import { EMPTY_MESSAGE_HISTORY, RATE_DECAY_REFRESH_MS } from '../../../store/session/defaults';
 import type { DecodedMessageGroup } from '../../../store/session/types';
 import {
   matchesGenericMessageQuery,
@@ -7,6 +10,7 @@ import {
 } from './messageInspectorUtils';
 
 interface Options {
+  sessionId: string;
   rawGroups: Record<string, DecodedMessageGroup>;
   matchesQuery?: (group: DecodedMessageGroup, query: string) => boolean;
   trimQuery?: boolean;
@@ -16,6 +20,7 @@ interface Options {
 }
 
 export function useMessageInspector({
+  sessionId,
   rawGroups,
   matchesQuery = matchesGenericMessageQuery,
   trimQuery = true,
@@ -28,6 +33,7 @@ export function useMessageInspector({
   const selectedKey = controlledKey === undefined ? localSelectedKey : controlledKey;
   const [paused, setPaused] = useState(false);
   const [snapshot, setSnapshot] = useState<Record<string, DecodedMessageGroup> | null>(null);
+  const [pausedHistory, setPausedHistory] = useState<RecordBuffer<DecodedMessage> | null>(null);
   const [captureTimeMs, setCaptureTimeMs] = useState(0);
   const [liveNow, setLiveNow] = useState(0);
 
@@ -76,12 +82,14 @@ export function useMessageInspector({
 
   const togglePause = () => {
     if (paused) {
+      setPausedHistory(null);
       setPaused(false);
       setSnapshot(null);
       setCaptureTimeMs(0);
       return;
     }
 
+    setPausedHistory(useSessionStore.getState().messageHistoryBySession[sessionId] ?? EMPTY_MESSAGE_HISTORY);
     setSnapshot(rawGroups);
     setCaptureTimeMs(liveNow || latestMessageTimeMs);
     setPaused(true);
@@ -89,13 +97,17 @@ export function useMessageInspector({
 
   const clearView = () => {
     setSelectedKey(null);
-    if (paused) setSnapshot({});
+    if (paused) {
+      setSnapshot({});
+      setPausedHistory(EMPTY_MESSAGE_HISTORY);
+    }
   };
 
   return {
     query,
     setQuery,
     paused,
+    pausedHistory,
     groups,
     sortedGroups,
     filteredGroups,

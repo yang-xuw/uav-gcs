@@ -1,8 +1,10 @@
+import { RecordBuffer } from '../data/RecordBuffer';
+import { RawFrameBuffer } from '../data/RawFrameBuffer';
 import { join as joinPath } from '@tauri-apps/api/path';
 import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import { ChannelSampleBuffer } from '../data/ChannelSampleBuffer';
 import { normalizeBufferLimits, sessionBufferLimits } from '../models/bufferLimits';
-import type { ChannelSample, SaveSessionArchiveResult, SessionConfig } from '../models/session';
+import type { ChannelSample, DecodedMessage, SaveSessionArchiveResult, SessionConfig } from '../models/session';
 import { isSessionArchivePath } from '../models/sessionSource';
 import { enforceCacheBudget } from '../store/session/cacheBudget';
 import { EMPTY_PLOT_PANEL_UI_STATE } from '../store/session/defaults';
@@ -20,11 +22,11 @@ import { archiveChunks } from './archiveStream';
 import { refreshMemoryBudget } from './memoryBudget';
 import { captureSessionAnalysis } from './sessionAnalysis';
 import {
-  abortSessionArchiveWrite,
-  appendSessionArchiveWrite,
+  abortDocumentWrite,
+  appendDocumentWrite,
   beginSessionArchiveWrite,
   ensureSessionArchiveDirectory,
-  finishSessionArchiveWrite,
+  finishDocumentWrite,
   loadSessionArchive,
 } from './SessionBridge';
 
@@ -100,12 +102,14 @@ function rewriteDecodedGroups(
 async function rewriteChannelSamples(
   sampleMap: Record<string, ChannelSample[]> | undefined,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<Record<string, ChannelSampleBuffer>> {
   const next: Record<string, ChannelSampleBuffer> = {};
   let workStarted = performance.now();
   for (const [channelKey, samples] of Object.entries(sampleMap ?? {})) {
     let buffer = ChannelSampleBuffer.empty;
     for (let index = 0; index < samples.length; index += 4096) {
+      signal?.throwIfAborted();
       const chunk = samples.slice(index, index + 4096);
       // Parsed archive objects have no external observers yet; reuse them.
       for (const sample of chunk) sample.sessionId = sessionId;
@@ -127,7 +131,9 @@ function archiveSessionName(archive: SessionArchiveV1, path: string): string {
 }
 
 export type SessionArchiveSnapshot = Omit<SessionArchiveV1, 'data'> & {
-  data: Omit<SessionArchiveV1['data'], 'channelSamples'> & {
+  data: Omit<SessionArchiveV1['data'], 'channelSamples' | 'rawFrames' | 'messageHistory'> & {
+    rawFrames: RawFrameBuffer;
+    messageHistory?: RecordBuffer<DecodedMessage>;
     channelSamples: Record<string, ChannelSampleBuffer>;
   };
 };
@@ -165,7 +171,9 @@ export function captureSessionArchive(sessionId: string): SessionArchiveSnapshot
       rawFrames: sessionBufferLimits(state.sessionsById[sessionId]).rawFrames,
     },
     data: {
-      rawFrames: state.rawFramesBySession[sessionId] ?? [],
+      logParameterSnapshots: state.logParameterSnapshotsBySession[sessionId] ?? [],
+      rawFrames: state.rawFramesBySession[sessionId] ?? RawFrameBuffer.empty,
+      messageHistory: state.messageHistoryBySession[sessionId],
       decodedGroups: state.decodedGroupsBySession[sessionId] ?? {},
       channelDescriptors: state.channelDescriptorsBySession[sessionId] ?? [],
       channelSamples: state.channelSamplesBySession[sessionId] ?? {},
@@ -204,23 +212,47 @@ export async function saveSessionArchiveForSession(
   return writeSessionArchive(sessionId, { path: ensureArchiveExtension(selected) });
 }
 
+/** Saves a session to `session/` under a timestamped name without asking where, e.g. to send it. */
+export async function saveSessionSnapshot(sessionId: string): Promise<SaveSessionArchiveResult> {
+  const config = useSessionStore.getState().sessionsById[sessionId];
+  if (!config) {
+    throw new Error(`Session ${sessionId} does not exist`);
+  }
+  const archiveDir = await ensureSessionArchiveDirectory();
+  const path = await joinPath(archiveDir.path, defaultArchivePath(config.name));
+  return writeSessionArchive(sessionId, { path });
+}
+
+interface ArchiveWriteOptions {
+  signal?: AbortSignal;
+  beforeCapture?: () => void;
+  beforeCommit?: () => void;
+}
+
 export function writeSessionArchive(
-  sessionId: string, target: { path: string; } | { recoverySessionId: string; },
+  sessionId: string, target: { path: string; } | { recoverySessionId: string; }, options: ArchiveWriteOptions = {},
 ): Promise<SaveSessionArchiveResult> {
-  return scheduleArchiveTask(() => writeArchive(sessionId, target));
+  return scheduleArchiveTask(() => writeArchive(sessionId, target, options));
 }
 
 async function writeArchive(
-  sessionId: string, target: { path: string; } | { recoverySessionId: string; },
+  sessionId: string, target: { path: string; } | { recoverySessionId: string; }, options: ArchiveWriteOptions,
 ): Promise<SaveSessionArchiveResult> {
+  options.signal?.throwIfAborted();
+  options.beforeCapture?.();
   const snapshot = captureSessionArchive(sessionId);
   const writeId = await beginSessionArchiveWrite(target);
   try {
-    for await (const chunk of archiveChunks(snapshot)) await appendSessionArchiveWrite(writeId, chunk);
-    return await finishSessionArchiveWrite(writeId);
+    for await (const chunk of archiveChunks(snapshot)) {
+      options.signal?.throwIfAborted();
+      await appendDocumentWrite(writeId, chunk);
+    }
+    options.signal?.throwIfAborted();
+    options.beforeCommit?.();
+    return await finishDocumentWrite(writeId);
   } catch (error) {
     // Preserve the original error; the backend also drops failed transactions.
-    await abortSessionArchiveWrite(writeId).catch(() => { });
+    await abortDocumentWrite(writeId).catch(() => { });
     throw error;
   }
 }
@@ -233,35 +265,51 @@ export interface OpenSessionArchiveResult {
   logCount: number;
 }
 
-export function openSessionArchivePath(path: string): Promise<OpenSessionArchiveResult> {
-  return scheduleArchiveTask(() => restoreArchive(path));
+export function openSessionArchivePath(path: string, signal?: AbortSignal): Promise<OpenSessionArchiveResult> {
+  return scheduleArchiveTask(() => restoreArchive(path, signal));
 }
 
-async function restoreArchive(path: string): Promise<OpenSessionArchiveResult> {
+async function restoreRecordHistory<T extends { sessionId: string }>(records: T[], sessionId: string, signal?: AbortSignal): Promise<RecordBuffer<T>> {
+  let history = RecordBuffer.empty<T>();
+  let started = performance.now();
+  for (let i = 0; i < records.length; i += 4096) {
+    signal?.throwIfAborted();
+    const batch = records.slice(i, i + 4096);
+    for (const record of batch) record.sessionId = sessionId;
+    history = history.append(batch);
+    if (performance.now() - started >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      started = performance.now();
+    }
+  }
+  return history;
+}
+
+async function restoreArchive(path: string, signal?: AbortSignal): Promise<OpenSessionArchiveResult> {
+  signal?.throwIfAborted();
   await refreshMemoryBudget(true);
-  const loaded = await loadSessionArchive(path);
-  const archive = await readArchive(loaded.archiveJson);
+  signal?.throwIfAborted();
+  const archive = await readArchive(await loadSessionArchive(path), signal);
   const sessionId = crypto.randomUUID();
   const config: SessionConfig = {
     ...archive.session.config,
     id: sessionId,
     limits: normalizeBufferLimits({ ...archive.session.config.limits, ...archive.limits }),
-    name: archiveSessionName(archive, loaded.path),
+    name: archiveSessionName(archive, path),
     transport: {
       kind: 'file',
-      path: loaded.path,
+      path,
       readOnly: true,
     },
   };
 
-  const rawFrames = (archive.data.rawFrames ?? []).map((frame) =>
-    withSessionId(frame, sessionId),
-  );
+  const rawFrames = await restoreRecordHistory(archive.data.rawFrames, sessionId, signal);
+  const history = archive.data.messageHistory && await restoreRecordHistory(archive.data.messageHistory, sessionId, signal);
   const decodedGroups = rewriteDecodedGroups(archive.data.decodedGroups, sessionId);
   const channelDescriptors = (archive.data.channelDescriptors ?? []).map((descriptor) =>
     withSessionId(descriptor, sessionId),
   );
-  const channelSamples = await rewriteChannelSamples(archive.data.channelSamples, sessionId);
+  const channelSamples = await rewriteChannelSamples(archive.data.channelSamples, sessionId, signal);
   const logs = (archive.data.logs ?? []).map((entry) => withSessionId(entry, sessionId));
   const remoteCatalog = (archive.data.remoteLogs?.catalog ?? []).map((entry) =>
     withSessionId(entry, sessionId),
@@ -274,6 +322,7 @@ async function restoreArchive(path: string): Promise<OpenSessionArchiveResult> {
   const plotUi = pausePlotUiCharts(archive.data.plotUi ?? EMPTY_PLOT_PANEL_UI_STATE);
 
   await refreshMemoryBudget();
+  signal?.throwIfAborted();
   const state = useSessionStore.getState();
   const candidate = enforceCacheBudget(state, {
     ...state,
@@ -301,9 +350,15 @@ async function restoreArchive(path: string): Promise<OpenSessionArchiveResult> {
       ...state.rawFramesBySession,
       [sessionId]: rawFrames,
     },
+    messageHistoryBySession: history
+      ? { ...state.messageHistoryBySession, [sessionId]: history } : state.messageHistoryBySession,
     decodedGroupsBySession: {
       ...state.decodedGroupsBySession,
       [sessionId]: decodedGroups,
+    },
+    logParameterSnapshotsBySession: {
+      ...state.logParameterSnapshotsBySession,
+      [sessionId]: (archive.data.logParameterSnapshots ?? []).map(snapshot => ({ ...snapshot, sessionId })),
     },
     channelDescriptorsBySession: {
       ...state.channelDescriptorsBySession,
@@ -347,7 +402,7 @@ async function restoreArchive(path: string): Promise<OpenSessionArchiveResult> {
 
   return {
     sessionId,
-    path: loaded.path,
+    path,
     name: config.name,
     rawFrameCount: rawFrames.length,
     logCount: logs.length,

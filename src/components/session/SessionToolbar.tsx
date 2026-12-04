@@ -1,3 +1,4 @@
+import { RawFrameBuffer } from '../../data/RawFrameBuffer';
 import {
   Activity,
   ChevronDown,
@@ -13,9 +14,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionPeerInfo, TransportConfig } from '../../models/session';
 import { isSessionArchiveConfig } from '../../models/sessionSource';
 import { connectSession, disconnectSession } from '../../services/sessionActions';
+import { summarizeLinkHealth } from '../../services/sessionHealth';
 import { parserLabel, TRANSPORT_LABELS } from '../../services/sessionLabels';
 import { saveSessionArchiveForSession } from '../../services/SessionArchive';
-import { EMPTY_RAW_FRAMES, EMPTY_SESSION_PEERS } from '../../store/session/defaults';
+import { EMPTY_SESSION_PEERS } from '../../store/session/defaults';
 import { appendAppLog } from '../../store/useAppLogStore';
 import { requestConfirmation } from '../../store/useConfirmDialogStore';
 import { useSessionStore } from '../../store/useSessionStore';
@@ -52,7 +54,7 @@ function sortPeers(peers: SessionPeerInfo[]): SessionPeerInfo[] {
 
 function ConnectionHealth({ sessionId }: { sessionId: string; }) {
   const frames = useSessionStore(
-    (state) => state.rawFramesBySession[sessionId] ?? EMPTY_RAW_FRAMES,
+    (state) => state.rawFramesBySession[sessionId] ?? RawFrameBuffer.empty,
   );
   const protocolStats = useSessionStore(
     (state) => state.mavlinkProtocolStatsBySession[sessionId],
@@ -63,34 +65,17 @@ function ConnectionHealth({ sessionId }: { sessionId: string; }) {
   const parserId = useSessionStore(
     (state) => state.sessionsById[sessionId]?.parser.id,
   );
-  const [now, setNow] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  const selectRx = useMemo(() => RawFrameBuffer.select(frame =>
+    frame.direction === 'rx' && (!selectedPeerId || frame.peerId === selectedPeerId)), [selectedPeerId]);
+  const received = useMemo(() => selectRx(frames), [selectRx, frames]);
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(interval);
   }, []);
 
-  const health = useMemo(() => {
-    const windowStart = now - 5000;
-    const rxFrames = frames.filter((frame) => (
-      frame.direction === 'rx' && (!selectedPeerId || frame.peerId === selectedPeerId)
-    ));
-    const recentFrames = rxFrames.filter((frame) => frame.timestampMs >= windowStart);
-    const latestRxMs = rxFrames.reduce(
-      (latest, frame) => Math.max(latest, frame.timestampMs),
-      0,
-    );
-    const bytesPerSecond = recentFrames.reduce((sum, frame) => sum + frame.sizeBytes, 0) / 5;
-    const packetsPerSecond = recentFrames.length / 5;
-
-    const sources = Object.values(protocolStats?.sources ?? {}).filter((source) => (
-      !selectedPeerId || source.peerId === selectedPeerId
-    ));
-    const packets = sources.reduce((sum, source) => sum + source.packetCount, 0);
-    const missing = sources.reduce((sum, source) => sum + source.missingPackets, 0);
-    const lossPercent = packets + missing > 0 ? (missing / (packets + missing)) * 100 : 0;
-    return { latestRxMs, bytesPerSecond, packetsPerSecond, lossPercent };
-  }, [frames, now, protocolStats, selectedPeerId]);
+  const health = useMemo(() => summarizeLinkHealth(received, protocolStats, selectedPeerId, now), [received, now, protocolStats, selectedPeerId]);
 
   const ageSeconds = health.latestRxMs > 0 ? Math.max(0, (now - health.latestRxMs) / 1000) : null;
   const tone = ageSeconds == null || ageSeconds > 5 || health.lossPercent >= 15

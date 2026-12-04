@@ -28,7 +28,8 @@ function basename(path: string): string {
   return path.split(/[/\\]/).pop() ?? path;
 }
 
-export async function openDocumentPath(path: string): Promise<OpenDocumentResult> {
+export async function openDocumentPath(path: string, signal?: AbortSignal): Promise<OpenDocumentResult> {
+  signal?.throwIfAborted();
   const parsers = await availableDocumentParsers();
   const kind = isSessionArchivePath(path) ? 'ugs' : parserForDocument(path, parsers)?.id;
   if (!kind) {
@@ -42,8 +43,9 @@ export async function openDocumentPath(path: string): Promise<OpenDocumentResult
   }
 
   const name = basename(path);
+  signal?.throwIfAborted();
   if (kind === 'ugs') {
-    const result = await openSessionArchivePath(path);
+    const result = await openSessionArchivePath(path, signal);
     useRecentDocumentsStore.getState().addDocument({ path, name, kind });
     appendAppLog({
       level: 'info',
@@ -61,10 +63,14 @@ export async function openDocumentPath(path: string): Promise<OpenDocumentResult
     parser: { id: kind },
   };
 
+  const cancel = () => { void closeSession(sessionId).catch(() => {}); };
   try {
     await createSession(config);
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', cancel, { once: true });
     useSessionStore.getState().setActiveSession(sessionId);
     await connectSession(sessionId);
+    signal?.throwIfAborted();
   } catch (caught) {
     try {
       await closeSession(sessionId);
@@ -72,6 +78,8 @@ export async function openDocumentPath(path: string): Promise<OpenDocumentResult
       // Failed cleanup leaves the session visible for retry.
     }
     throw caught;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
   }
 
   useRecentDocumentsStore.getState().addDocument({ path, name, kind });

@@ -4,11 +4,12 @@ use super::wire::{
     INFO_FLASH_SIZE,
 };
 use super::{
-    emit_log, emit_progress, BootloaderConnection, BootloaderError, BootloaderFound,
+    emit_log, BootloaderConnection, BootloaderError, BootloaderFound, FlashState,
     RetainedBootloaderConnection, SharedBootloaderConnection,
 };
+use crate::serial_probe::{is_candidate, port_label, prioritize_new, ProbeBackoff};
 use serialport::SerialPort;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -22,99 +23,35 @@ const HOTPLUG_SCAN_INTERVAL: Duration = Duration::from_millis(20);
 const PROBE_BACKOFF_BASE: Duration = Duration::from_millis(250);
 const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(2);
 
-#[derive(Default)]
-struct ProbeBackoff {
-    ports: HashMap<String, ProbeBackoffState>,
-}
-
-struct ProbeBackoffState {
-    failures: u32,
-    next_probe_at: Instant,
-}
-
-impl ProbeBackoff {
-    fn should_probe(&self, port_name: &str, now: Instant) -> bool {
-        match self.ports.get(port_name) {
-            Some(state) => now >= state.next_probe_at,
-            None => true,
-        }
-    }
-
-    fn record_failure(&mut self, port_name: &str, now: Instant) {
-        let failures = self.ports.get(port_name).map_or(0, |state| state.failures);
-        let multiplier = 1_u32 << failures.min(3);
-        let delay = (PROBE_BACKOFF_BASE * multiplier).min(PROBE_BACKOFF_MAX);
-        self.ports.insert(
-            port_name.to_string(),
-            ProbeBackoffState {
-                failures: failures.saturating_add(1),
-                next_probe_at: now + delay,
-            },
-        );
-    }
-
-    fn reset(&mut self, port_name: &str) {
-        self.ports.remove(port_name);
-    }
+fn probe_backoff() -> ProbeBackoff {
+    ProbeBackoff::new(PROBE_BACKOFF_BASE, PROBE_BACKOFF_MAX)
 }
 
 fn prioritize_new_ports(ports: &mut [String], previously_visible: &HashSet<String>) {
-    ports.sort_by_key(|port| previously_visible.contains(port));
+    prioritize_new(ports, previously_visible, String::as_str);
+}
+
+fn prefer_flash_port(candidates: &mut Vec<String>, port: &str, exact: bool) {
+    if exact {
+        candidates.clear();
+        candidates.push(port.into());
+    } else if let Some(index) = candidates.iter().position(|candidate| candidate == port) {
+        let preferred = candidates.remove(index);
+        candidates.insert(0, preferred);
+    } else {
+        candidates.push(port.into());
+    }
 }
 
 // --- Port detection ---
 
 pub fn find_candidate_ports() -> Vec<String> {
-    let ports = match serialport::available_ports() {
-        Ok(p) => p,
-        Err(_) => return vec![],
-    };
-
-    ports
+    serialport::available_ports()
+        .unwrap_or_default()
         .into_iter()
-        .filter_map(|p| {
-            let desc = format!(
-                "{} {} {:?}",
-                p.port_name,
-                serial_port_label(&p),
-                match &p.port_type {
-                    serialport::SerialPortType::UsbPort(i) => {
-                        format!("{:04X}:{:04X}", i.vid, i.pid)
-                    }
-                    _ => String::new(),
-                }
-            )
-            .to_lowercase();
-
-            if desc.contains("bluetooth") {
-                return None;
-            }
-
-            let is_candidate = matches!(p.port_type, serialport::SerialPortType::UsbPort(_))
-                || desc.contains("acm")
-                || desc.contains("usbmodem")
-                || desc.contains("px4")
-                || desc.contains("pixhawk")
-                || desc.contains("fmu")
-                || desc.contains("stm");
-
-            is_candidate.then_some(p.port_name)
-        })
+        .filter(is_candidate)
+        .map(|port| port.port_name)
         .collect()
-}
-
-fn serial_port_label(port: &serialport::SerialPortInfo) -> String {
-    match &port.port_type {
-        serialport::SerialPortType::UsbPort(info) => info
-            .product
-            .as_deref()
-            .or(info.manufacturer.as_deref())
-            .unwrap_or("USB Serial")
-            .to_string(),
-        serialport::SerialPortType::BluetoothPort => "Bluetooth".to_string(),
-        serialport::SerialPortType::PciPort => "PCI".to_string(),
-        serialport::SerialPortType::Unknown => "Unknown".to_string(),
-    }
 }
 
 fn serial_port_diagnostic_label(port_name: &str) -> String {
@@ -142,7 +79,7 @@ fn serial_port_diagnostic_label(port_name: &str) -> String {
                 port_name, product, info.vid, info.pid, serial
             )
         }
-        _ => format!("{} ({})", port_name, serial_port_label(&port)),
+        _ => format!("{} ({})", port_name, port_label(&port)),
     }
 }
 
@@ -157,9 +94,9 @@ pub fn run_detection_loop(
     std::thread::spawn(move || {
         emit_log(
             &app_handle,
-            "info",
+            "debug",
             "scan",
-            "Starting fast bootloader scan at 115200 baud, 8N1, 100 ms probes with adaptive backoff",
+            "Starting bootloader scan at 115200 baud, 8N1, 100 ms probes with adaptive backoff",
         );
         let result = detection_loop(
             &app_handle,
@@ -208,7 +145,7 @@ fn detection_loop(
     }
 
     let mut previously_visible = HashSet::new();
-    let mut probe_backoff = ProbeBackoff::default();
+    let mut probe_backoff = probe_backoff();
     let mut reported_open_errors = HashSet::new();
     let mut reported_sync_errors = HashSet::new();
     let mut scan_passes = 0_u64;
@@ -243,7 +180,7 @@ fn detection_loop(
                 probe_backoff.reset(p);
                 emit_log(
                     app_handle,
-                    "info",
+                    "debug",
                     "scan",
                     &format!(
                         "Candidate port discovered: {}",
@@ -262,7 +199,7 @@ fn detection_loop(
                     probe_backoff.record_failure(p, Instant::now());
                     let message = format!("Cannot open {}: {}", p, error);
                     if reported_open_errors.insert(message.clone()) {
-                        emit_log(app_handle, "warn", "open", &message);
+                        emit_log(app_handle, "debug", "open", &message);
                     }
                     continue;
                 }
@@ -274,7 +211,7 @@ fn detection_loop(
                     probe_backoff.reset(p);
                     emit_log(
                         app_handle,
-                        "info",
+                        "debug",
                         "sync",
                         &format!("PX4 bootloader sync accepted on {}", p),
                     );
@@ -284,7 +221,7 @@ fn detection_loop(
                             probe_backoff.record_failure(p, Instant::now());
                             emit_log(
                                 app_handle,
-                                "error",
+                                "warn",
                                 "device-info",
                                 &format!("{} synchronized but device info failed: {}", p, e),
                             );
@@ -391,46 +328,38 @@ fn get_device_field(
 
 pub(super) fn acquire_bootloader_port(
     port_hint: Option<&str>,
+    exact_port: bool,
     retained_connection: Option<RetainedBootloaderConnection>,
     app_handle: &AppHandle,
-    cancel: &AtomicBool,
+    flash: &FlashState,
     timeout: Duration,
 ) -> Result<(String, Box<dyn SerialPort>), BootloaderError> {
+    let cancel = &flash.cancel;
     if let Some(connection) = retained_connection {
         let port_name = connection.info.port.clone();
         let mut port = connection.into_port();
-        emit_progress(
+        flash.progress(
             app_handle,
             "syncing",
-            1.0,
-            &format!("Using detected bootloader on {}", port_name),
+            0.0,
+            &format!("Connecting to the bootloader on {}...", port_name),
         );
         match try_sync(port.as_mut(), 2, QUICK_SYNC_TIMEOUT, cancel) {
-            Ok(()) => {
-                emit_log(
-                    app_handle,
-                    "info",
-                    "sync",
-                    &format!("Retained bootloader session on {} is responsive", port_name),
-                );
-                return Ok((port_name, port));
-            }
+            Ok(()) => return Ok((port_name, port)),
             Err(BootloaderError::Cancelled) => return Err(BootloaderError::Cancelled),
-            Err(error) => emit_log(
+            Err(error) => flash.log(
                 app_handle,
                 "warn",
-                "sync",
                 &format!(
-                    "Retained session on {} is no longer responsive: {}; falling back to scanning",
+                    "The bootloader on {} stopped responding ({}); scanning again",
                     port_name, error
                 ),
             ),
         }
     } else {
-        emit_log(
+        flash.log(
             app_handle,
             "debug",
-            "open",
             "No retained detection session is available; scanning for a bootloader",
         );
     }
@@ -440,8 +369,9 @@ pub(super) fn acquire_bootloader_port(
     let mut last_wait_report = Instant::now();
     let mut reported_open_errors = HashSet::new();
     let mut reported_sync_errors = HashSet::new();
+    let mut last_open_error = None;
     let mut previously_visible = HashSet::new();
-    let mut probe_backoff = ProbeBackoff::default();
+    let mut probe_backoff = probe_backoff();
     while started.elapsed() < timeout {
         if cancel.load(Ordering::SeqCst) {
             return Err(BootloaderError::Cancelled);
@@ -451,12 +381,7 @@ pub(super) fn acquire_bootloader_port(
         prioritize_new_ports(&mut candidates, &previously_visible);
         let currently_visible: HashSet<String> = candidates.iter().cloned().collect();
         if let Some(port_hint) = port_hint {
-            if let Some(index) = candidates.iter().position(|port| port == port_hint) {
-                let preferred = candidates.remove(index);
-                candidates.insert(0, preferred);
-            } else {
-                candidates.push(port_hint.to_string());
-            }
+            prefer_flash_port(&mut candidates, port_hint, exact_port);
         }
 
         for port_name in candidates {
@@ -468,10 +393,9 @@ pub(super) fn acquire_bootloader_port(
                 currently_visible.contains(&port_name) && !previously_visible.contains(&port_name);
             if newly_visible {
                 probe_backoff.reset(&port_name);
-                emit_log(
+                flash.log(
                     app_handle,
-                    "info",
-                    "scan",
+                    "debug",
                     &format!(
                         "Flash task saw newly enumerated port: {}",
                         serial_port_diagnostic_label(&port_name)
@@ -489,8 +413,9 @@ pub(super) fn acquire_bootloader_port(
                     probe_backoff.record_failure(&port_name, Instant::now());
                     let message = format!("Cannot open {}: {}", port_name, error);
                     if reported_open_errors.insert(message.clone()) {
-                        emit_log(app_handle, "warn", "open", &message);
+                        flash.log(app_handle, "debug", &message);
                     }
+                    last_open_error = Some(message);
                     continue;
                 }
             };
@@ -498,11 +423,11 @@ pub(super) fn acquire_bootloader_port(
             match try_sync(port.as_mut(), sync_attempts, QUICK_SYNC_TIMEOUT, cancel) {
                 Ok(()) => {
                     probe_backoff.reset(&port_name);
-                    emit_progress(
+                    flash.progress(
                         app_handle,
                         "syncing",
-                        2.0,
-                        &format!("Bootloader synchronized on {}", port_name),
+                        0.0,
+                        &format!("Connected to the bootloader on {}", port_name),
                     );
                     return Ok((port_name, port));
                 }
@@ -511,7 +436,7 @@ pub(super) fn acquire_bootloader_port(
                     probe_backoff.record_failure(&port_name, Instant::now());
                     let message = format!("{} sync failed: {}", port_name, error);
                     if reported_sync_errors.insert(message.clone()) {
-                        emit_log(app_handle, "debug", "sync", &message);
+                        flash.log(app_handle, "debug", &message);
                     }
                 }
             }
@@ -523,10 +448,9 @@ pub(super) fn acquire_bootloader_port(
         previously_visible = currently_visible;
 
         if last_wait_report.elapsed() >= Duration::from_secs(5) {
-            emit_log(
+            flash.log(
                 app_handle,
                 "debug",
-                "scan",
                 &format!(
                     "Flash task still waiting after {:.1}s; {} port open/sync attempt(s) completed",
                     started.elapsed().as_secs_f64(),
@@ -539,11 +463,14 @@ pub(super) fn acquire_bootloader_port(
         std::thread::sleep(HOTPLUG_SCAN_INTERVAL);
     }
 
-    Err(BootloaderError::Protocol(format!(
-        "timed out after {:.1}s and {} port attempt(s) waiting for a PX4 bootloader; reconnect the flight controller in bootloader mode",
-        started.elapsed().as_secs_f64(),
-        attempts
-    )))
+    let mut message = format!(
+        "Timed out after {:.0}s waiting for a PX4 bootloader; reconnect the flight controller in bootloader mode.",
+        started.elapsed().as_secs_f64()
+    );
+    if let Some(error) = last_open_error {
+        message.push_str(&format!(" Last port error: {error}"));
+    }
+    Err(BootloaderError::Protocol(message))
 }
 
 #[cfg(test)]

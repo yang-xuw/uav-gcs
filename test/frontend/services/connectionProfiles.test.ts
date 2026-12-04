@@ -48,3 +48,13 @@ describe('connection profile persistence', () => {
     expect(useSessionStore.getState().sessionsById[serialProfile.id].limits).toEqual(saved.limits);
   });
 });
+
+it('migrates the old default while preserving other old limits and new manual choices', () => {
+  const capped = { ...serialProfile, limits: { rawFrames: 10_000 } };
+  window.localStorage.setItem('uav-gcs-connection-profiles-v1', JSON.stringify({
+    version: 1, profiles: [capped, { ...serialProfile, id: 'other', limits: { rawFrames: 15000 } }],
+  }));
+  expect(loadConnectionProfiles().map(profile => profile.limits?.rawFrames)).toEqual([null, 15000]);
+  saveConnectionProfiles([capped]);
+  expect(loadConnectionProfiles()[0].limits?.rawFrames).toBe(10_000);
+});

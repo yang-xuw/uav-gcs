@@ -307,7 +307,7 @@ impl ProtocolAdapter for MavlinkAdapter {
             | "mavlink.logs.delete" => self.handle_log_command(request),
             "mavlink.params.refresh" => self.start_parameter_refresh(request.payload.as_ref()),
             "mavlink.telemetry.interval" => self.set_message_interval(request.payload.as_ref()),
-            "mavlink.params.cancel" => self.cancel_parameter_refresh(),
+            "mavlink.params.cancel" => self.cancel_parameter_refresh(request.payload.as_ref()),
             "mavlink.params.set" => self.handle_param_set(request.payload.as_ref()),
             "mavlink.params.batch" => self.start_parameter_batch(request.payload.as_ref()),
             "mavlink.params.batch.cancel" => self.cancel_parameter_batch(request.payload.as_ref()),
@@ -316,6 +316,7 @@ impl ProtocolAdapter for MavlinkAdapter {
             }
             "mavlink.actuator-test.start"
             | "mavlink.actuator-test.update"
+            | "mavlink.actuator-test.verify"
             | "mavlink.actuator-test.stop" => self.handle_actuator_test_command(request),
             _ => Err(format!("Unknown MAVLink command: {}", request.command_id)),
         }

@@ -1,6 +1,6 @@
 import { parseSessionArchive } from './archiveSchema';
 
-self.onmessage = (event: MessageEvent<string>) => {
+self.onmessage = (event: MessageEvent<ArrayBuffer>) => {
   try {
     self.postMessage({ archive: parseSessionArchive(event.data) });
   } catch (error) {

@@ -221,19 +221,19 @@ export class PlotController {
     this.runtime.input = input;
     const config = input.config;
     const viewChanged = !viewStatesEqual(previous.config.viewState, config.viewState);
+    const sourceChanged = previous.sessionId !== input.sessionId
+      || previous.config.xAxisChannelKey !== config.xAxisChannelKey
+      || previous.sessionStartedAtMs !== input.sessionStartedAtMs || previous.timelineMode !== input.timelineMode;
     if (viewChanged || previous.config.paused !== config.paused || previous.config.dragMode !== config.dragMode
       || previous.config.yMode !== config.yMode) this.interactions?.cancelPending();
+    if (sourceChanged) this.viewport.reset();
     if (viewChanged) {
       this.viewport.x = config.viewState.x;
       this.viewport.y = config.viewState.y;
       this.viewport.manuallyAdjusted = config.viewState.xManuallyAdjusted;
     }
-    const sourceChanged = previous.sessionId !== input.sessionId
-      || previous.config.xAxisChannelKey !== config.xAxisChannelKey
-      || previous.sessionStartedAtMs !== input.sessionStartedAtMs || previous.timelineMode !== input.timelineMode;
     if (sourceChanged) {
       this.destroyPlot();
-      this.viewport.reset();
       this.capturedSamples = this.selectedSamples(input);
       this.create();
       return;

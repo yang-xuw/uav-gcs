@@ -14,7 +14,7 @@ export class StatisticsReader {
   private reject: ((reason: Error) => void) | null = null;
   private queue = new LatestRequestQueue<Request, StatisticsResult>(request => this.read(request));
   request(request: Request, receive: (result: RequestResult<StatisticsResult>, latest: boolean) => void) { this.queue.request(request, receive); }
-  private async read(request: Request): Promise<StatisticsResult> {
+  async read(request: Request): Promise<StatisticsResult> {
     const epoch = this.epoch;
     const min = request.range.min * 1000 + request.offsetMs, max = request.range.max * 1000 + request.offsetMs;
     const series: { key: string; numbers: Float64Array }[] = [];

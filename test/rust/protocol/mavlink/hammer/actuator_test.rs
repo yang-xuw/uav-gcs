@@ -185,3 +185,51 @@ fn rejects_armed_devices_and_invalid_values_and_clears_on_disconnect() {
     assert!(adapter.on_idle(now_millis() + 50).pending_tx.is_empty());
     assert!(adapter.build_tx(command("update", 0.1)).is_err());
 }
+
+fn timed_command(action: &str, test_id: &str, duration_ms: Option<u16>) -> ProtocolTxRequest {
+    let mut request = command(action, 0.1);
+    let payload = request.payload.as_mut().unwrap();
+    payload["testId"] = json!(test_id);
+    if let Some(duration_ms) = duration_ms {
+        payload["durationMs"] = json!(duration_ms);
+    }
+    request
+}
+
+#[test]
+fn timed_test_expires_without_refreshing_the_device_timeout() {
+    let mut adapter = device();
+    let frames = adapter
+        .build_tx(timed_command("start", "timed-test", Some(750)))
+        .unwrap();
+    assert_eq!(decode(&frames[0]).timeout_ms, 750);
+    let now = adapter.actuator_test.running.as_ref().unwrap().updated_at;
+    ack(&mut adapter, 2, HOST_SYSTEM, 0);
+    assert!(adapter.on_idle(now + 500).pending_tx.is_empty());
+    let stop = adapter.on_idle(now + 750).pending_tx;
+    assert_eq!(decode(&stop[0]).timeout_ms, 0);
+    assert!(adapter
+        .build_tx(timed_command("verify", "timed-test", None))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn timed_test_requires_its_own_stop_and_an_actuator_acknowledgement() {
+    let mut adapter = device();
+    adapter
+        .build_tx(timed_command("start", "timed-test", Some(600)))
+        .unwrap();
+    assert!(adapter.build_tx(command("stop", 0.0)).unwrap().is_empty());
+    assert!(adapter
+        .build_tx(timed_command("stop", "another-test", None))
+        .unwrap()
+        .is_empty());
+    assert!(adapter.actuator_test.active());
+    let now = adapter.actuator_test.running.as_ref().unwrap().updated_at;
+    adapter.on_idle(now + 600);
+    assert!(adapter
+        .build_tx(timed_command("verify", "timed-test", None))
+        .unwrap_err()
+        .contains("acknowledgement"));
+}

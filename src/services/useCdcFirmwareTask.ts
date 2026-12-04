@@ -9,6 +9,8 @@ export function useCdcFirmwareTask() {
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Counts tasks seen finishing while this view is mounted.
+  const [completedTasks, setCompletedTasks] = useState(0);
   const latest = useRef(INITIAL_CDC_FIRMWARE_SNAPSHOT);
   const mounted = useRef(false);
   const initialized = useRef(false);
@@ -19,6 +21,7 @@ export function useCdcFirmwareTask() {
       const tone = next.stage === 'error' ? 'error' : ['warning', 'committed', 'cancelled'].includes(next.stage) ? 'warning' : 'success';
       showToast({ tone, title: 'CDC firmware', message: next.message, durationMs: 8000 });
       appendAppLog({ level: tone === 'success' ? 'info' : tone === 'warning' ? 'warn' : 'error', scope: 'cdc-firmware', message: next.message });
+      setCompletedTasks(count => count + 1);
     }
     initialized.current = true;
     latest.current = next;
@@ -43,19 +46,28 @@ export function useCdcFirmwareTask() {
     return () => { disposed = true; mounted.current = false; unlisten?.(); };
   }, [accept]);
 
-  const start = useCallback(async (action: CdcFirmwareAction, port: string | null, path: string | null) => {
+  const start = useCallback(async (action: CdcFirmwareAction, port: string | null, path: string | null, sourcePort?: string) => {
     setPending(true); setError(null);
-    try { accept(await startCdcFirmwareTask(action, port, path)); }
+    try {
+      const next = sourcePort
+        ? await startCdcFirmwareTask(action, port, path, undefined, undefined, sourcePort)
+        : await startCdcFirmwareTask(action, port, path);
+      accept(next);
+    }
     catch (failure) { if (mounted.current) setError(String(failure)); }
     finally { if (mounted.current) setPending(false); }
   }, [accept]);
 
   const cancel = useCallback(async () => {
     setPending(true); setError(null);
-    try { await cancelCdcFirmwareTask(); }
+    try {
+      const taskId = latest.current.taskId;
+      if (taskId) await cancelCdcFirmwareTask(taskId);
+      else await cancelCdcFirmwareTask();
+    }
     catch (failure) { if (mounted.current) setError(String(failure)); }
     finally { if (mounted.current) setPending(false); }
   }, []);
 
-  return { snapshot, ready, pending, error, start, cancel };
+  return { snapshot, ready, pending, error, completedTasks, start, cancel };
 }

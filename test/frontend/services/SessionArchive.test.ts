@@ -15,18 +15,19 @@ import {
 } from '@src/services/SessionArchive';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { logParameterSnapshots } from '../fixtures/logParameters.generated';
 
 const bridge = vi.hoisted(() => ({
   loadSessionArchive: vi.fn(),
   beginSessionArchiveWrite: vi.fn(),
-  appendSessionArchiveWrite: vi.fn(),
-  finishSessionArchiveWrite: vi.fn(),
-  abortSessionArchiveWrite: vi.fn(),
+  appendDocumentWrite: vi.fn(),
+  finishDocumentWrite: vi.fn(),
+  abortDocumentWrite: vi.fn(),
 }));
 async function serialize(value: unknown) {
   const chunks: string[] = [];
   for await (const chunk of archiveChunks(value)) chunks.push(chunk);
-  return chunks.join('');
+  return new TextEncoder().encode(chunks.join('')).buffer;
 }
 vi.mock('@src/services/SessionBridge', () => bridge);
 
@@ -42,6 +43,27 @@ beforeEach(() => {
 });
 
 describe('session archive round trip', () => {
+  it('restores HLG parameter snapshots with exact values and the new file-session identity', async () => {
+    useSessionStore.getState().replaceSession({ id: 's', name: 'Flight', parser: { id: 'hlg' }, transport: { kind: 'file', path: '/flight.hlg', readOnly: true } });
+    for (const snapshot of logParameterSnapshots) useSessionStore.getState().applyLogParameterSnapshot({ ...snapshot, sessionId: 's', totalCount: snapshot.parameters.length, offset: 0 });
+    const archive = captureSessionArchive('s');
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
+    const opened = await openSessionArchivePath('/parameters.ugs');
+    const snapshots = useSessionStore.getState().logParameterSnapshotsBySession[opened.sessionId];
+    expect(snapshots).toEqual(logParameterSnapshots.map(snapshot => ({ ...snapshot, sessionId: opened.sessionId })));
+    expect(snapshots[0].parameters[4].value).toEqual(['18446744073709551615', '9007199254740992']);
+    expect(useSessionStore.getState().mavlinkParamsBySession[opened.sessionId]).toBeUndefined();
+  });
+
+  it('rejects malformed snapshot shapes before restoring any archive data', async () => {
+    const archive = captureSessionArchive('s');
+    const snapshot = logParameterSnapshots[0];
+    archive.data.logParameterSnapshots = [{ ...snapshot, parameters: snapshot.parameters.map((parameter, index) => index === 0 ? { ...parameter, elementCount: 2 } : parameter) }];
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
+    const previous = useSessionStore.getState();
+    await expect(openSessionArchivePath('/bad.ugs')).rejects.toThrow('parameter type or shape');
+    expect(useSessionStore.getState()).toBe(previous);
+  });
   it('captures the current linked cursor without a store write for every playback frame', () => {
     useSessionStore.getState().applyChannelSamples([0, 10000].map(timestampMs => ({ sessionId: 's', channelKey: 'x', timestampMs, value: 1 })));
     const analysis = getSessionAnalysis('s'); analysis.setLinked(true);
@@ -59,7 +81,7 @@ describe('session archive round trip', () => {
       charts: [{ ...defaultConfig(true), selectedChannelKeys: ['$derived/error'], measurementRange: { min: 4, max: 6 } }] }));
     const archive = captureSessionArchive('s');
     expect(archive.data.channelSamples['$derived/error']).toBeUndefined();
-    bridge.loadSessionArchive.mockResolvedValue({ path: '/analysis.ugs', archiveJson: await serialize(archive) });
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
     const opened = await openSessionArchivePath('/analysis.ugs');
     const ui = useSessionStore.getState().plotUiBySession[opened.sessionId];
     expect(ui.analysis).toEqual({ ...analysis, followLive: false });
@@ -84,7 +106,7 @@ describe('session archive round trip', () => {
     } };
     useSessionStore.getState().updatePlotUi('s', ui => ({ ...ui, charts: [chart] }));
     const archive = captureSessionArchive('s');
-    bridge.loadSessionArchive.mockResolvedValue({ path: '/spatial.ugs', archiveJson: await serialize(archive) });
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
     const opened = await openSessionArchivePath('/spatial.ugs');
     const restored = useSessionStore.getState().plotUiBySession[opened.sessionId].charts[0];
     expect(restored.dimension).toBe('3d');
@@ -97,7 +119,7 @@ describe('session archive round trip', () => {
     const invalid = { ...archive, data: { ...archive.data, plotUi: { ...archive.data.plotUi, charts: [{
       ...defaultConfig(true), dimension: '3d', spatial: { ...defaultSpatialConfig(false), camera: { position: [1, 2], target: [0, 0, 0] } },
     }] } } };
-    bridge.loadSessionArchive.mockResolvedValue({ path: '/broken.ugs', archiveJson: await serialize(invalid) });
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(invalid));
     const state = useSessionStore.getState();
     await expect(openSessionArchivePath('/broken.ugs')).rejects.toThrow('expected three coordinates');
     expect(useSessionStore.getState()).toBe(state);
@@ -107,7 +129,7 @@ describe('session archive round trip', () => {
     useSessionStore.getState().updatePlotUi('s', ui => ({ ...ui, charts: [{ ...defaultConfig(true), dimension: '3d',
       spatial: { ...defaultSpatialConfig(false), actuation } }] }));
     const archive = captureSessionArchive('s');
-    bridge.loadSessionArchive.mockResolvedValue({ path: '/model.ugs', archiveJson: await serialize(archive) });
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
     const opened = await openSessionArchivePath('/model.ugs');
     const restored = useSessionStore.getState().plotUiBySession[opened.sessionId].charts[0].spatial?.actuation;
     expect(restored?.defaultModelId).toBe(defaultModelId);
@@ -118,7 +140,7 @@ describe('session archive round trip', () => {
     useSessionStore.getState().applyChannelSamples(samples);
     const archive = captureSessionArchive('s');
     expect(archive.data.channelSamples.altitude.toArray()).toEqual(samples);
-    bridge.loadSessionArchive.mockResolvedValue({ path: '/flight.ugs', archiveJson: await serialize(archive) });
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
     const opened = await openSessionArchivePath('/flight.ugs');
     const state = useSessionStore.getState();
     const restored = state.channelSamplesBySession[opened.sessionId].altitude;
@@ -131,7 +153,7 @@ describe('session archive round trip', () => {
   it('rejects malformed sample collections before adding a partial session', async () => {
     const archive = captureSessionArchive('s');
     const invalid = { ...archive, data: { ...archive.data, channelSamples: { broken: 'not samples' } } };
-    bridge.loadSessionArchive.mockResolvedValue({ path: '/broken.ugs', archiveJson: JSON.stringify(invalid) });
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(invalid));
     await expect(openSessionArchivePath('/broken.ugs')).rejects.toThrow('Invalid archive data.channelSamples');
     expect(Object.keys(useSessionStore.getState().sessionsById)).toEqual(['s']);
   });
@@ -145,7 +167,7 @@ describe('session archive round trip', () => {
     });
     store.applyChannelSamples(Array.from({ length: 10000 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i })));
     const archive = captureSessionArchive('s');
-    bridge.loadSessionArchive.mockResolvedValue({ path: '/limits.ugs', archiveJson: await serialize(archive) });
+    bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
     const opened = await openSessionArchivePath('/limits.ugs');
     expect(useSessionStore.getState().sessionsById[opened.sessionId].limits).toEqual(archive.session.config.limits);
     useSessionStore.getState().removeSessionDef(opened.sessionId);
@@ -172,7 +194,7 @@ it('opens older archives without applying their obsolete sample count setting', 
       },
     },
   };
-  bridge.loadSessionArchive.mockResolvedValue({ path: '/legacy.ugs', archiveJson: await serialize(legacy) });
+  bridge.loadSessionArchive.mockResolvedValue(await serialize(legacy));
   const opened = await openSessionArchivePath('/legacy.ugs');
   expect(useSessionStore.getState().channelSamplesBySession[opened.sessionId].v.length).toBe(2500);
   const saved = captureSessionArchive(opened.sessionId);
@@ -190,7 +212,7 @@ it.each([
 ])('rejects invalid %s before changing the store', async (_name, corrupt) => {
   const archive = captureSessionArchive('s');
   corrupt(archive.data);
-  bridge.loadSessionArchive.mockResolvedValue({ path: '/broken.ugs', archiveJson: await serialize(archive) });
+  bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
   const state = useSessionStore.getState();
   await expect(openSessionArchivePath('/broken.ugs')).rejects.toThrow('Invalid archive');
   expect(useSessionStore.getState()).toBe(state);
@@ -198,11 +220,11 @@ it.each([
 
 it('aborts a failed write instead of finalizing a partial archive', async () => {
   bridge.beginSessionArchiveWrite.mockResolvedValue(5);
-  bridge.appendSessionArchiveWrite.mockRejectedValue(new Error('disk full'));
-  bridge.abortSessionArchiveWrite.mockResolvedValue(undefined);
+  bridge.appendDocumentWrite.mockRejectedValue(new Error('disk full'));
+  bridge.abortDocumentWrite.mockResolvedValue(undefined);
   await expect(writeSessionArchive('s', { path: '/flight.ugs' })).rejects.toThrow('disk full');
-  expect(bridge.abortSessionArchiveWrite).toHaveBeenCalledWith(5);
-  expect(bridge.finishSessionArchiveWrite).not.toHaveBeenCalled();
+  expect(bridge.abortDocumentWrite).toHaveBeenCalledWith(5);
+  expect(bridge.finishDocumentWrite).not.toHaveBeenCalled();
 });
 
 it('queues archive work before capturing snapshots and proceeds after a failed job', async () => {
@@ -213,8 +235,8 @@ it('queues archive work before capturing snapshots and proceeds after a failed j
     .mockImplementationOnce(() => { started(); return new Promise((_resolve, reject) => { failFirst = reject; }); })
     .mockResolvedValue(2);
   const chunks: string[] = [];
-  bridge.appendSessionArchiveWrite.mockImplementation((_id, chunk: string) => { chunks.push(chunk); return Promise.resolve(); });
-  bridge.finishSessionArchiveWrite.mockResolvedValue({ path: '/second.ugs' });
+  bridge.appendDocumentWrite.mockImplementation((_id, chunk: string) => { chunks.push(chunk); return Promise.resolve(); });
+  bridge.finishDocumentWrite.mockResolvedValue({ path: '/second.ugs' });
   const first = writeSessionArchive('s', { path: '/first.ugs' });
   const firstResult = expect(first).rejects.toThrow('cannot start');
   const second = writeSessionArchive('s', { path: '/second.ugs' });
@@ -226,4 +248,41 @@ it('queues archive work before capturing snapshots and proceeds after a failed j
   await second;
   expect(JSON.parse(chunks.join('')).data.channelSamples.v[0].value).toBe(7);
   expect(bridge.beginSessionArchiveWrite).toHaveBeenCalledTimes(2);
+});
+
+it('serializes automatic raw history as ordinary UGS frames and keeps an in-progress snapshot stable', async () => {
+  const store = useSessionStore.getState();
+  const frames = Array.from({ length: 10001 }, (_, i) => ({
+    sessionId: 's', frameId: String(i), timestampMs: i, sizeBytes: 1, direction: 'rx' as const,
+    textPreview: 'a', hexPreview: '61', truncated: false,
+  }));
+  store.applyRawFrames(frames);
+  const snapshot = captureSessionArchive('s');
+  store.setRawFrameLimit('s', 100);
+  bridge.loadSessionArchive.mockResolvedValue(await serialize(snapshot));
+  const { sessionId, rawFrameCount } = await openSessionArchivePath('/auto.ugs');
+  expect(rawFrameCount).toBe(10001);
+  const restored = useSessionStore.getState();
+  expect(restored.sessionsById[sessionId].limits?.rawFrames).toBeNull();
+  expect(restored.rawFramesBySession[sessionId].at(0)).toEqual({ ...frames[0], sessionId });
+  expect(restored.rawFramesBySession.s).toHaveLength(100);
+});
+
+it('preserves all retained live decoded records through UGS and resets only the cleared source', async () => {
+  const store = useSessionStore.getState();
+  store.addSession({ id: 'live', name: 'Live', parser: { id: 'line-csv' }, transport: { kind: 'serial', port: 'demo', baudRate: 1 } });
+  const messages = ['p', 'q', 'p'].map((peerId, i) => ({
+    sessionId: 'live', timestampMs: 123, messageKey: 'k', messageName: 'k', peerId,
+    fields: [{ kind: 'number' as const, key: 'n', value: i }],
+  }));
+  store.applyDecodedMessages(messages);
+  const snapshot = captureSessionArchive('live');
+  store.clearDecodedGroups('live', 'p');
+  expect([...useSessionStore.getState().messageHistoryBySession.live]).toEqual([messages[1]]);
+  store.applySessionStatus({ sessionId: 'live', status: 'connecting' });
+  expect(useSessionStore.getState().messageHistoryBySession.live).toBeUndefined();
+  bridge.loadSessionArchive.mockResolvedValue(await serialize(snapshot));
+  const opened = await openSessionArchivePath('/live.ugs');
+  expect([...useSessionStore.getState().messageHistoryBySession[opened.sessionId]])
+    .toEqual(messages.map(message => ({ ...message, sessionId: opened.sessionId })));
 });

@@ -234,7 +234,7 @@ it('reads each selected device once and reuses its values when switching back', 
   await renderLoadedPanel();
   expect(bridge.refresh).toHaveBeenCalledOnce();
   fireEvent.change(screen.getByLabelText('Parameter device'), { target: { value: 'local:2/1' } });
-  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledWith('params', undefined, { systemId: 2, componentId: 1, protocol: 'auto' }));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalledWith('params', undefined, { systemId: 2, componentId: 1, protocol: 'auto', requestId: expect.any(String) }));
   expect(bridge.refresh).toHaveBeenCalledTimes(2);
   expect(useSessionStore.getState().mavlinkParamsBySession.params[mavlinkParamKey(px4Parameters[0])]).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Parameter device'), { target: { value: 'local:1/1' } });
@@ -245,7 +245,7 @@ it.each([false, true])('waits for a heartbeat, then reads once even in StrictMod
   expect(bridge.refresh).not.toHaveBeenCalled();
   act(() => heartbeat(1, px4));
   await waitFor(() => expect(bridge.refresh).toHaveBeenCalledOnce());
-  expect(bridge.refresh).toHaveBeenCalledWith('params', undefined, { systemId: 1, componentId: 1, protocol: 'auto' });
+  expect(bridge.refresh).toHaveBeenCalledWith('params', undefined, { systemId: 1, componentId: 1, protocol: 'auto', requestId: expect.any(String) });
   act(() => heartbeat(1, px4));
   fireEvent.change(screen.getByLabelText('Search parameters'), { target: { value: 'test' } });
   expect(bridge.refresh).toHaveBeenCalledOnce();
@@ -315,7 +315,7 @@ it('waits for a disconnected peer and targets that peer when it returns', async 
   expect(bridge.refresh).not.toHaveBeenCalled();
   act(() => useSessionStore.getState().applySessionPeers('params', [{ ...peer, connected: true }]));
   await waitFor(() => expect(bridge.refresh).toHaveBeenCalledOnce());
-  expect(bridge.refresh).toHaveBeenCalledWith('params', peer.peerId, { systemId: 2, componentId: 1, protocol: 'auto' });
+  expect(bridge.refresh).toHaveBeenCalledWith('params', peer.peerId, { systemId: 2, componentId: 1, protocol: 'auto', requestId: expect.any(String) });
   act(() => useSessionStore.getState().applySessionPeers('params', [peer]));
   expect(useSessionStore.getState().parameterActivityBySession.params['device-a:2/1'].state).toBe('error');
   act(() => useSessionStore.getState().applySessionPeers('params', [{ ...peer, connected: true }]));

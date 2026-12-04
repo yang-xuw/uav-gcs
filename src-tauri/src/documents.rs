@@ -1,14 +1,16 @@
 //! Document paths and file locations, archive reads, recovery discovery, and diagnostic exports.
 use serde::Serialize;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
-pub(crate) const MAX_SESSION_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_SESSION_ARCHIVE_BYTES: u64 = 500 * 1024 * 1024;
 const DOCUMENTS_APP_DIR_NAME: &str = "uav-gcs";
 const SESSION_ARCHIVE_DIR_NAME: &str = "session";
 const SESSION_RECOVERY_DIR_NAME: &str = "recovery";
 const HLOG_DIR_NAME: &str = "hlog";
 const ULG_DIR_NAME: &str = "ulg";
+const LAN_DIR_NAME: &str = "lan";
 const MAX_DIAGNOSTICS_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -16,13 +18,6 @@ const MAX_DIAGNOSTICS_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) struct SaveSessionArchiveResult {
     pub(crate) path: String,
     pub(crate) bytes_written: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LoadSessionArchiveResult {
-    pub(crate) path: String,
-    pub(crate) archive_json: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +79,16 @@ pub(crate) fn ensure_app_document_directories(app_handle: &AppHandle) -> Result<
     }
 
     Ok(app_dir)
+}
+
+/// The LAN Transfer folder shared by every process on this computer: received files and
+/// conversation records. The LAN service creates it in its own worker.
+pub(crate) fn lan_dir(app_handle: &AppHandle) -> Result<PathBuf, String> {
+    let documents = app_handle
+        .path()
+        .document_dir()
+        .map_err(|e| format!("Failed to resolve documents directory: {}", e))?;
+    Ok(documents.join(DOCUMENTS_APP_DIR_NAME).join(LAN_DIR_NAME))
 }
 
 pub(crate) fn ensure_recovery_directory(app_handle: &AppHandle) -> Result<PathBuf, String> {
@@ -254,7 +259,7 @@ pub(crate) async fn save_diagnostics_log(path: String, content: String) -> Resul
                 MAX_DIAGNOSTICS_BYTES
             ));
         }
-        std::fs::write(&path, content)
+        crate::archive::write_text_document(Path::new(&path), &content)
             .map_err(|error| format!("Failed to export diagnostics to {}: {}", path, error))
     })
     .await
@@ -282,13 +287,13 @@ pub(crate) fn get_app_runtime_info(app_handle: AppHandle) -> Result<AppRuntimeIn
 }
 
 #[tauri::command]
-pub(crate) async fn load_session_archive(path: String) -> Result<LoadSessionArchiveResult, String> {
-    tauri::async_runtime::spawn_blocking(move || read_archive(path))
+pub(crate) async fn load_session_archive(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || read_archive(path).map(tauri::ipc::Response::new))
         .await
         .map_err(|error| format!("Archive read task failed: {error}"))?
 }
 
-fn read_archive(path: String) -> Result<LoadSessionArchiveResult, String> {
+fn read_archive(path: String) -> Result<Vec<u8>, String> {
     if path.trim().is_empty() {
         return Err("Archive path is empty".into());
     }
@@ -303,7 +308,10 @@ fn read_archive(path: String) -> Result<LoadSessionArchiveResult, String> {
             path_buf.display()
         ));
     }
-    let metadata = std::fs::metadata(&path_buf)
+    let file = std::fs::File::open(&path_buf)
+        .map_err(|e| format!("Failed to open archive {}: {}", path_buf.display(), e))?;
+    let metadata = file
+        .metadata()
         .map_err(|e| format!("Failed to inspect archive {}: {}", path_buf.display(), e))?;
     if metadata.len() > MAX_SESSION_ARCHIVE_BYTES {
         return Err(format!(
@@ -313,10 +321,12 @@ fn read_archive(path: String) -> Result<LoadSessionArchiveResult, String> {
         ));
     }
 
-    let archive_json = std::fs::read_to_string(&path_buf)
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_SESSION_ARCHIVE_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Failed to read archive {}: {}", path_buf.display(), e))?;
-    serde_json::from_str::<serde::de::IgnoredAny>(&archive_json)
-        .map_err(|e| format!("Archive file is not valid JSON: {}", e))?;
-
-    Ok(LoadSessionArchiveResult { path, archive_json })
+    if bytes.len() as u64 > MAX_SESSION_ARCHIVE_BYTES {
+        return Err(format!("Archive exceeds {MAX_SESSION_ARCHIVE_BYTES} bytes"));
+    }
+    Ok(bytes)
 }

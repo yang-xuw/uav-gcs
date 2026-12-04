@@ -49,9 +49,9 @@ describe('TerminalPanel stream lifetime', () => {
   });
 
   it('renders every generation:sequence frame once, including fragmented UTF-8 and ANSI bytes', () => {
-    useSessionStore.setState({ rawFramesBySession: { a: [frame('42:1', '1b 5b 32 4a')] } });
+    useSessionStore.getState().applyRawFrames([frame('42:1', '1b 5b 32 4a')]);
     render(<TerminalPanel sessionId="a" />);
-    act(() => useSessionStore.setState({ rawFramesBySession: { a: [frame('42:1', '1b 5b 32 4a'), frame('42:2', 'e4 bd'), frame('42:3', 'a0 3e 20')] } }));
+    act(() => useSessionStore.getState().applyRawFrames([frame('42:2', 'e4 bd'), frame('42:3', 'a0 3e 20')]));
     expect(current().write.mock.calls.map(([bytes]) => [...bytes])).toEqual([[27, 91, 50, 74], [228, 189], [160, 62, 32]]);
   });
 

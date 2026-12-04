@@ -1,0 +1,48 @@
+.lan-host { container-type: inline-size; }
+
+.lan-chat {
+  display: grid;
+  grid-template-columns: minmax(15rem, 19rem) minmax(0, 1fr);
+}
+
+.lan-back { display: none; }
+
+@container (max-width: 44rem) {
+  .lan-chat { grid-template-columns: minmax(0, 1fr); }
+  .lan-chat[data-view='list'] > .lan-conversation,
+  .lan-chat[data-view='conversation'] > .lan-list { display: none; }
+  .lan-list { border-right: 0; }
+  .lan-back { display: inline-flex; }
+  .lan-wide-only { display: none; }
+}
+
+.lan-surface {
+  @apply min-w-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900;
+}
+
+.lan-section-header {
+  @apply flex min-h-12 flex-wrap items-center justify-between gap-2 px-4 py-3;
+}
+
+.lan-share-ready {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.875rem;
+}
+
+.lan-share-ready > div { flex: 1 1 11rem; }
+
+.lan-progress-pulse {
+  width: 30%;
+  animation: lan-transfer-progress 1.7s ease-in-out infinite alternate;
+}
+
+@keyframes lan-transfer-progress {
+  from { transform: translateX(0); }
+  to { transform: translateX(233%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lan-progress-pulse { animation: none; }
+}

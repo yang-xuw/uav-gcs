@@ -1,10 +1,11 @@
+import { RecordBuffer } from '../../data/RecordBuffer';
 import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
 import type { PlotPanelUiState } from '../../models/plot';
 import type {
   ChannelDescriptor,
+  DecodedMessage,
   MavlinkAutopilotVersion,
   MavlinkParameterValue,
-  RawFrameEvent,
   RemoteLogEntry,
   SessionLogEntry,
   SessionPeerInfo,
@@ -22,7 +23,7 @@ export const MAVLINK_SEQUENCE_MODULO = 256;
 
 export const MAVLINK_FORWARD_GAP_LIMIT = 128;
 
-export const EMPTY_RAW_FRAMES: RawFrameEvent[] = [];
+export const EMPTY_MESSAGE_HISTORY = RecordBuffer.empty<DecodedMessage>();
 
 export const EMPTY_DECODED_GROUPS: Record<string, DecodedMessageGroup> = {};
 

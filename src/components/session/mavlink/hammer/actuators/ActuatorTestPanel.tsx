@@ -13,6 +13,7 @@ interface Props {
   onSelect: (selection: ActuatorSelection) => void;
   onReset: () => void;
   sending: boolean;
+  requireTrustedStart?: boolean;
   blocked: string;
   error: string;
   onToggle: () => void;
@@ -26,7 +27,8 @@ export default function ActuatorTestPanel(props: Props) {
         <p className={`text-2xs ${sending ? 'text-amber-400' : 'text-slate-500'}`}>{sending ? 'Sending' : 'Local preview'}</p></div>
       <div className="flex-1" />
       <button type="button" aria-label="Reset actuator test values" title="Reset test values" onClick={onReset} className="actuator-icon"><RotateCcw size={13} /></button>
-      <button type="button" aria-pressed={sending} disabled={!sending && Boolean(blocked)} title={sending ? 'Stop sending and stop the test' : blocked || 'Send the current targets to the flight controller'} onClick={onToggle}
+      <button type="button" aria-pressed={sending} disabled={!sending && Boolean(blocked)} title={sending ? 'Stop sending and stop the test' : blocked || 'Send the current targets to the flight controller'}
+        onClick={event => { if (sending || !props.requireTrustedStart || event.nativeEvent.isTrusted) onToggle(); }}
         className={`inline-flex h-6 items-center gap-1.5 rounded border px-2 text-2xs disabled:opacity-40 ${sending ? 'border-amber-600 bg-amber-500/10 text-amber-400' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
         {sending ? <Square size={12} /> : <Radio size={13} />}{sending ? 'Stop sending' : 'Send to flight controller'}
       </button>

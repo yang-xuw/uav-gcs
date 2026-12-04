@@ -33,11 +33,21 @@ mockIPC(async (command, input) => {
         portName: 'COM9', message: 'CDC bootloader information received.' });
       return update({ running: true, action: 'update', stage: 'waiting', percent: 0, package: cdcPackage,
         message: 'Waiting for the CDC bootloader. Reset or reconnect the device now.' });
+    case 'start_cdc_detection':
+      if (status.running) throw new Error('CDC detection started during an update');
+      // Detection reports a handshaken bootloader without adding task log lines.
+      setTimeout(() => {
+        status = { ...status, revision: status.revision + 1, device: cdcDevice, portName: 'COM9' };
+        void emit('cdc-firmware-status', structuredClone(status));
+      }, 0);
+      return;
+    case 'stop_cdc_detection': return;
     case 'cancel_cdc_firmware_task': return update({ cancelRequested: true, message: 'Waiting for ABORT acknowledgement.' });
     case 'start_bootloader_detection':
       if (status.running) throw new Error('PX4 detection started during the CDC update');
       return;
     case 'stop_bootloader_detection': return;
+    case 'bootloader_flash_status': return null;
     default: throw new Error(`Unexpected preview command: ${command}`);
   }
 }, { shouldMockEvents: true });
@@ -66,27 +76,29 @@ createRoot(document.getElementById('root')!).render(<Preview />);
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 async function settle() { await frame(); await frame(); await frame(); }
 async function until(check: () => boolean) { for (let index = 0; index < 180; index++) { if (check()) return; await frame(); } throw new Error('UI did not become ready'); }
-const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label)!;
+// Both firmware panels stay mounted; only the visible one owns a given label.
+const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')]
+  .find(button => button.offsetParent !== null && button.textContent?.trim() === label)!;
 const toolButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.startsWith(label))!;
 async function run() {
   const result: Record<string, unknown> = {};
   const assert = (value: boolean, message: string) => { if (!value) throw new Error(message); };
   try {
-    await until(() => Boolean(button('Read device') && !button('Read device').disabled));
+    await until(() => Boolean(button('Browse')));
     assert(Boolean(toolButton('PX4 Firmware Flash') && toolButton('CDC Firmware Update')), 'Parallel firmware entries are missing');
     result.parallelEntries = true;
     button('Browse').click(); await until(() => Boolean(document.body.textContent?.includes('CRC32 / SHA-256 verified')));
     assert(!button('Start update').disabled, 'Validated package did not enable upload'); result.validation = true;
-    button('Read device').click(); await until(() => Boolean(document.body.textContent?.includes('Installed version')));
-    button('Start update').click(); await until(() => Boolean(button('Cancel task')));
-    await update({ running: true, stage: 'transferring', percent: 50, message: '393,216 / 786,432 bytes acknowledged' }); await settle();
-    toolButton('PX4 Firmware Flash').click(); await until(() => Boolean(button('Start Flash'))); await settle();
-    assert(button('Start Flash').disabled, 'PX4 flash was enabled during CDC transfer');
+    await until(() => Boolean(document.body.textContent?.includes('Installed version'))); result.autoDetection = true;
+    button('Start update').click(); await until(() => Boolean(button('Cancel')));
+    await update({ running: true, stage: 'transferring', percent: 50, message: 'Writing firmware: 384 / 768 KiB · 180.0 KiB/s' }); await settle();
+    toolButton('PX4 Firmware Flash').click(); await until(() => Boolean(button('Start update'))); await settle();
+    assert(button('Start update').disabled, 'PX4 flash was enabled during CDC transfer');
     assert(!commands.includes('start_bootloader_detection'), 'PX4 scan interfered with CDC'); result.mutualExclusion = true;
-    await update({ running: true, stage: 'verifying', percent: 100, message: 'Body sent; waiting for END verification and commit…' }); await settle();
+    await update({ running: true, stage: 'verifying', percent: 100, message: 'Waiting for the device to verify and commit the firmware…' }); await settle();
     toolButton('CDC Firmware Update').click(); await settle();
     assert(document.querySelector<HTMLInputElement>('#cdc-package')?.value === filePath, 'Navigation lost the selected package');
-    assert(document.body.textContent?.includes('Verifying and committing') === true && Boolean(button('Cancel task')), '100% body transfer was treated as complete');
+    assert(document.body.textContent?.includes('Verifying and committing') === true && Boolean(button('Cancel')), '100% body transfer was treated as complete');
     result.persistence = true;
     await update({ running: false, stage: 'committed', percent: 100, committed: true, rebootConfirmed: false,
       device: { ...cdcDevice, state: 6, nextOffset: cdcPackage.payloadSize, transferId: 81, installedFirmwareVersion: cdcPackage.firmwareVersion },

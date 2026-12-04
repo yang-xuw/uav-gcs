@@ -39,6 +39,7 @@ describe('session panel registry', () => {
     expect(Object.keys(SESSION_PANEL_REGISTRY).sort()).toEqual([
       'decoded',
       'io',
+      'log-params',
       'logs',
       'mavlink-actuator',
       'mavlink-params',
@@ -102,6 +103,15 @@ describe('session panel registry', () => {
 
     expect(hlogPanels.some((panel) => panel.id === 'io')).toBe(false);
     expect(archivePanels.some((panel) => panel.id === 'io')).toBe(true);
+  });
+
+  it('offers a read-only Parameters tab for HLG files and their archives', () => {
+    for (const path of ['/flight.hlg', '/flight.ugs']) {
+      const panels = getAvailableBaseSessionPanels({ config: sessionConfig({ parser: { id: 'hlg' },
+        transport: { kind: 'file', path, readOnly: true } }), capabilities: fullCapabilities });
+      expect(panels.some(panel => panel.id === 'log-params')).toBe(true);
+      expect(panels.find(panel => panel.id === 'log-params')?.label).toBe('Parameters');
+    }
   });
 
   it('limits dynamic MAVLink tools to MAVLink sessions', () => {

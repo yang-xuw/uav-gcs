@@ -1,18 +1,17 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RowHeightIndex } from '../../../../data/RowHeightIndex';
-import type { ParameterMetadata } from '../../../../models/parameters';
-import type { MavlinkParameterValue } from '../../../../models/session';
-import { mavlinkParamKey } from '../../../../store/session/mavlinkStats';
+import type { ParameterMetadata, ParameterRecord } from '../../../../models/parameters';
 
-interface Props {
-  params: MavlinkParameterValue[];
+interface Props<T extends ParameterRecord> {
+  params: T[];
   metadata: Record<string, ParameterMetadata>;
   editingKey: string | null;
   resetKey: string;
-  renderParameter: (param: MavlinkParameterValue) => ReactNode;
+  getKey: (param: T) => string;
+  renderParameter: (param: T) => ReactNode;
 }
 
-export default function VirtualParameterList({ params, metadata, editingKey, resetKey, renderParameter }: Props) {
+export default function VirtualParameterList<T extends ParameterRecord>({ params, metadata, editingKey, resetKey, getKey, renderParameter }: Props<T>) {
   const host = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 420, resetKey });
   if (viewport.resetKey !== resetKey) setViewport({ ...viewport, resetKey, top: 0 });
@@ -20,11 +19,11 @@ export default function VirtualParameterList({ params, metadata, editingKey, res
     const heights = new RowHeightIndex();
     const byKey = new Map<string, number>();
     params.forEach((param, index) => {
-      byKey.set(mavlinkParamKey(param), index);
+      byKey.set(getKey(param), index);
       heights.append(metadata[param.name]?.summary || metadata[param.name]?.description ? 52 : 40);
     });
     return { heights, byKey };
-  }, [params, metadata]);
+  }, [params, metadata, getKey]);
 
   useLayoutEffect(() => {
     const element = host.current;
@@ -57,7 +56,7 @@ export default function VirtualParameterList({ params, metadata, editingKey, res
     <div className="relative" style={{ height: heights.total }}>
       {[...visible].sort((a, b) => a - b).map(index => {
         const param = params[index];
-        return <div key={mavlinkParamKey(param)} className="absolute left-0 right-0" style={{ top: heights.offset(index), height: heights.offset(index + 1) - heights.offset(index) }}>
+        return <div key={getKey(param)} className="absolute left-0 right-0" style={{ top: heights.offset(index), height: heights.offset(index + 1) - heights.offset(index) }}>
           {renderParameter(param)}
         </div>;
       })}

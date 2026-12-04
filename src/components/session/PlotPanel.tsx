@@ -16,6 +16,9 @@ import {
 } from '../../store/session/defaults';
 import { filterChannelDescriptorsByPeer, filterChannelSamplesByPeer } from '../../store/session/peerFilters';
 import { useSessionStore } from '../../store/useSessionStore';
+import {
+  clearPlotData, MAX_PLOT_COLUMN_PERCENT, MIN_PLOT_COLUMN_PERCENT, removeDerivedChannel, saveDerivedChannel,
+} from '../../services/plotConfiguration';
 import { buildAvailableChannels, buildMessageOptions } from './plot/channelOptions';
 import { buildUlgFlightOverview, defaultConfig } from './plot/flightOverviewPreset';
 import PlotChartPanel from './PlotChartPanel';
@@ -34,8 +37,6 @@ import { useSessionAnalysis } from './analysis/useSessionAnalysis';
 // ---------------------------------------------------------------------------
 
 const MIN_TWO_COLUMN_WIDTH = 860;
-const MIN_COLUMN_PERCENT = 30;
-const MAX_COLUMN_PERCENT = 70;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -65,7 +66,6 @@ export default function PlotPanel({ sessionId }: Props) {
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const startedAt = useSessionStore((s) => s.sessionStartedAtMsById[sessionId] ?? 0);
   const generation = useSessionStore(s => s.sessionGenerationById[sessionId] ?? 0);
-  const clearChannelSamples = useSessionStore((s) => s.clearChannelSamples);
   const config = useSessionStore((s) => s.sessionsById[sessionId]);
   const plotUi = useSessionStore(
     (s) => s.plotUiBySession[sessionId] ?? EMPTY_PLOT_PANEL_UI_STATE,
@@ -105,28 +105,9 @@ export default function PlotPanel({ sessionId }: Props) {
     isReadOnlySession && status !== 'ready' ? EMPTY_DERIVED_CHANNELS : definitions, rawSampleMap);
   const sampleMap = derived.sampleMap;
   const messageOptions = useMemo(() => definitions.length ? [...rawMessageOptions, derived.message] : rawMessageOptions, [definitions.length, rawMessageOptions, derived.message]);
-  const saveDerived = (definition: DerivedChannel) => updatePlotUi(sessionId, current => {
-    const existing = current.derivedChannels ?? [];
-    const editing = existing.some(item => item.id === definition.id);
-    const derivedChannels = editing ? existing.map(item => item.id === definition.id ? definition : item) : [...existing, definition];
-    if (editing) return { ...current, derivedChannels };
-    const key = derivedKey(definition.id);
-    const target = current.charts.find(chart => chart.id === derivedTarget && chart.dimension !== '3d')
-      ?? current.charts.find(chart => chart.dimension !== '3d');
-    const chart = target ?? defaultConfig(Boolean(isReadOnlySession));
-    const next = { ...chart, selectedMessageName: '$derived', selectedChannelKeys: [...chart.selectedChannelKeys, key] };
-    return { ...current, derivedChannels, charts: target ? current.charts.map(chart => chart.id === target.id ? next : chart) : [...current.charts, next] };
-  });
-  const deleteDerived = (id: string) => updatePlotUi(sessionId, current => {
-    const key = derivedKey(id);
-    const derivedChannels = current.derivedChannels?.filter(item => item.id !== id) ?? [];
-    return { ...current, derivedChannels, charts: current.charts.map(chart => ({ ...chart,
-      selectedMessageName: chart.selectedMessageName === '$derived' && !derivedChannels.length ? '' : chart.selectedMessageName,
-      selectedChannelKeys: chart.selectedChannelKeys.filter(item => item !== key), hiddenChannelKeys: chart.hiddenChannelKeys.filter(item => item !== key),
-      seriesLabels: chart.seriesLabels && Object.fromEntries(Object.entries(chart.seriesLabels).filter(([channel]) => channel !== key)),
-      xAxisChannelKey: chart.xAxisChannelKey === key ? '' : chart.xAxisChannelKey,
-    })) };
-  });
+  const saveDerived = (definition: DerivedChannel) => updatePlotUi(sessionId,
+    current => saveDerivedChannel(current, definition, Boolean(isReadOnlySession), derivedTarget));
+  const deleteDerived = (id: string) => updatePlotUi(sessionId, current => removeDerivedChannel(current, id));
   const unsupported = caps === null || !caps.numericChannels;
   const isLive = status === 'connected' || status === 'ready';
   const hasChartContent = charts.length > 0 && availableChannels.length > 0 && !unsupported;
@@ -214,12 +195,8 @@ export default function PlotPanel({ sessionId }: Props) {
   }, [sessionId, updatePlotUi]);
 
   const handleClear = useCallback(() => {
-    clearChannelSamples(sessionId, selectedPeerId);
-    updatePlotUi(sessionId, (current) => ({
-      ...current,
-      clearEpoch: current.clearEpoch + 1,
-    }));
-  }, [sessionId, selectedPeerId, clearChannelSamples, updatePlotUi]);
+    clearPlotData(sessionId, selectedPeerId);
+  }, [sessionId, selectedPeerId]);
 
   const setLayoutMode = useCallback((mode: PlotLayoutMode) => {
     updatePlotUi(sessionId, (current) => {
@@ -233,7 +210,7 @@ export default function PlotPanel({ sessionId }: Props) {
 
   const setColumnSplitPercent = useCallback((percent: number) => {
     updatePlotUi(sessionId, (current) => {
-      const nextPercent = clamp(percent, MIN_COLUMN_PERCENT, MAX_COLUMN_PERCENT);
+      const nextPercent = clamp(percent, MIN_PLOT_COLUMN_PERCENT, MAX_PLOT_COLUMN_PERCENT);
       if (nextPercent === current.columnSplitPercent) return current;
       return {
         ...current,
@@ -314,8 +291,8 @@ export default function PlotPanel({ sessionId }: Props) {
             end={rightCharts.map(renderChart)}
             value={columnSplitPercent}
             onValueChange={setColumnSplitPercent}
-            min={MIN_COLUMN_PERCENT}
-            max={MAX_COLUMN_PERCENT}
+            min={MIN_PLOT_COLUMN_PERCENT}
+            max={MAX_PLOT_COLUMN_PERCENT}
             separatorLabel="Resize plot columns"
           />
         ) : (

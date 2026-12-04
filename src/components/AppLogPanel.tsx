@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { saveDiagnosticsLog } from '../services/SessionBridge';
+import { filterDiagnostics, formatDiagnostics } from '../services/appDiagnostics';
 import type { AppLogLevel } from '../services/appPreferences';
 import { type AppLogEntry, useAppLogStore } from '../store/useAppLogStore';
 import { showToast } from '../store/useToastStore';
@@ -39,12 +40,6 @@ function levelClass(level: string): string {
   }
 }
 
-function formatEntries(entries: AppLogEntry[]): string {
-  return entries.map((entry) => (
-    `${new Date(entry.timestampMs).toISOString()} ${entry.level.toUpperCase().padEnd(5)} [${entry.scope}] ${entry.message}`
-  )).join('\n');
-}
-
 export default function AppLogPanel() {
   const entries = useAppLogStore((state) => state.entries);
   const clear = useAppLogStore((state) => state.clear);
@@ -55,15 +50,7 @@ export default function AppLogPanel() {
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const sourceEntries = paused ? pausedEntries : entries;
-  const filteredEntries = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    return sourceEntries.filter((entry) => (
-      (level === 'all' || entry.level === level)
-      && (!normalizedQuery
-        || entry.scope.toLowerCase().includes(normalizedQuery)
-        || entry.message.toLowerCase().includes(normalizedQuery))
-    ));
-  }, [level, query, sourceEntries]);
+  const filteredEntries = useMemo(() => filterDiagnostics(sourceEntries, query, level), [level, query, sourceEntries]);
 
   useEffect(() => {
     if (paused || !listRef.current) return;
@@ -77,7 +64,7 @@ export default function AppLogPanel() {
 
   const copyVisible = async () => {
     try {
-      await navigator.clipboard.writeText(formatEntries(filteredEntries));
+      await navigator.clipboard.writeText(formatDiagnostics(filteredEntries));
       showToast({ tone: 'success', title: 'Diagnostics copied', message: `${filteredEntries.length} entries` });
     } catch (caught) {
       showToast({
@@ -96,7 +83,7 @@ export default function AppLogPanel() {
         filters: [{ name: 'Log file', extensions: ['log', 'txt'] }],
       });
       if (!selected) return;
-      await saveDiagnosticsLog(selected, formatEntries(filteredEntries));
+      await saveDiagnosticsLog(selected, formatDiagnostics(filteredEntries));
       showToast({ tone: 'success', title: 'Diagnostics exported', message: selected });
     } catch (caught) {
       showToast({

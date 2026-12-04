@@ -7,11 +7,16 @@ impl SessionWorker {
         total: Option<u64>,
         interval: Duration,
         run_id: u64,
-    ) {
+        console_target: Option<transmit::ConsoleTarget>,
+    ) -> Result<(), String> {
+        if self.repeat_send.is_some() {
+            return Err("A repeat transmission is already running".into());
+        }
         let now = Instant::now();
         self.repeat_send = Some(RepeatSendState {
             run_id,
             data,
+            console_target,
             total,
             interval,
             sent: 0,
@@ -19,6 +24,7 @@ impl SessionWorker {
             last_progress_emit: now,
         });
         self.emit_repeat_send(RepeatSendStatus::Started, run_id, 0, total, None);
+        Ok(())
     }
     pub(super) fn stop_repeat_send(&mut self, run_id: u64) {
         let Some(state) = self.repeat_send.take() else {
@@ -48,7 +54,11 @@ impl SessionWorker {
                 return;
             }
 
-            if let Err(error) = self.handle_tx_bytes(&state.data) {
+            let written = match &state.console_target {
+                Some(target) => self.write_console_target(target, &state.data),
+                None => self.handle_tx_bytes(&state.data),
+            };
+            if let Err(error) = written {
                 self.emit_log(LogLevel::Error, format!("TX repeat write error: {}", error));
                 self.emit_repeat_send(
                     RepeatSendStatus::Error,

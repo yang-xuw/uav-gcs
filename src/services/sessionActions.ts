@@ -7,6 +7,7 @@ import * as bridge from './SessionBridge';
 
 const operations = new Map<string, symbol>();
 const closing = new Map<string, Promise<void>>();
+const updating = new Set<string>();
 
 function beginOperation(sessionId: string): () => boolean {
   const token = Symbol(sessionId);
@@ -16,6 +17,10 @@ function beginOperation(sessionId: string): () => boolean {
 
 function requireNotClosing(sessionId: string): void {
   if (closing.has(sessionId)) throw new Error(`Session ${sessionId} is closing`);
+}
+
+function requireNotUpdating(sessionId: string): void {
+  if (updating.has(sessionId)) throw new Error(`Session ${sessionId} is updating its connection profile`);
 }
 
 function reportFailure(sessionId: string, error: unknown): void {
@@ -30,14 +35,24 @@ export async function createSession(config: SessionConfig): Promise<void> {
 }
 
 export async function updateSession(config: SessionConfig): Promise<void> {
-  requireNotClosing(config.id);
-  const current = beginOperation(config.id);
-  await bridge.updateSession(config);
-  if (current()) useSessionStore.getState().replaceSession(config);
+  const { id } = config;
+  requireNotClosing(id);
+  requireNotUpdating(id);
+  const status = useSessionStore.getState().sessionStatusById[id] ?? 'idle';
+  if (status !== 'idle' && status !== 'error') throw new Error('Disconnect before editing the connection.');
+  const current = beginOperation(id);
+  updating.add(id);
+  try {
+    await bridge.updateSession(config);
+    if (current()) useSessionStore.getState().replaceSession(config);
+  } finally {
+    updating.delete(id);
+  }
 }
 
-export async function connectSession(sessionId: string): Promise<void> {
+export async function connectSession(sessionId: string, documentPath?: string): Promise<void> {
   requireNotClosing(sessionId);
+  requireNotUpdating(sessionId);
   const store = useSessionStore.getState();
   const config = store.sessionsById[sessionId];
   if (!config) throw new Error(`Session ${sessionId} does not exist`);
@@ -48,7 +63,8 @@ export async function connectSession(sessionId: string): Promise<void> {
   try {
     await refreshMemoryBudget(true);
     if (!current()) return;
-    await bridge.connectSession(sessionId);
+    if (documentPath === undefined) await bridge.connectSession(sessionId);
+    else await bridge.connectSession(sessionId, documentPath);
   } catch (error) {
     if (current()) reportFailure(sessionId, error);
     throw error;
@@ -56,6 +72,7 @@ export async function connectSession(sessionId: string): Promise<void> {
 }
 
 export async function disconnectSession(sessionId: string): Promise<void> {
+  requireNotUpdating(sessionId);
   const store = useSessionStore.getState();
   const config = store.sessionsById[sessionId];
   if (!config || isSessionArchiveConfig(config)) return;

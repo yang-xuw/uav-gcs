@@ -4,6 +4,7 @@ import {
   FileChartColumn,
   FolderClock,
   History,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -17,24 +18,31 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { lazy, Suspense, useState, type MouseEvent } from 'react';
+import { isPendingIncoming, lanUnreadCount } from '../models/lanTransfer';
 import type { SessionConfig } from '../models/session';
 import { isSessionArchiveConfig } from '../models/sessionSource';
+import { openContextMenu } from '../services/contextMenu';
 import { openDocumentContextMenu } from '../services/documentContextMenu';
-import { openSessionArchivePath } from '../services/SessionArchive';
-import { deleteSessionRecovery } from '../services/SessionBridge';
+import { openLanConversation } from '../services/lanTransfer';
 import { openDocumentPath } from '../services/openDocument';
 import { closeSession } from '../services/sessionActions';
 import { parserLabel } from '../services/sessionLabels';
+import { discardSessionRecovery, restoreSessionRecovery } from '../services/useSessionRecovery';
 import { appendAppLog } from '../store/useAppLogStore';
 import { requestConfirmation } from '../store/useConfirmDialogStore';
+import { useLanTransferStore } from '../store/useLanTransferStore';
 import { useRecentDocumentsStore } from '../store/useRecentDocumentsStore';
 import { useRecoveryStore } from '../store/useRecoveryStore';
 import { useSessionStore } from '../store/useSessionStore';
 import { showToast } from '../store/useToastStore';
+import type { LanSendRequest } from './lanTransfer/SendToComputerDialog';
 import type { ToolView } from './ToolsWorkspace';
 import OpenFileButton from './session/OpenFileButton';
 import { formatRepeatSendProgress } from './session/repeatSendUi';
 import ResizableSidebar from './ui/ResizableSidebar';
+
+const SendToComputerDialog = lazy(() => import('./lanTransfer/SendToComputerDialog'));
 
 export type WorkspaceSection = 'live' | 'logs' | 'tools';
 
@@ -117,6 +125,7 @@ interface SectionRailProps extends Pick<
   | 'onToggleSidebar'
   | 'onOpenSettings'
 > {
+  lanRequests: number;
   repeatSendCount: number;
 }
 
@@ -124,6 +133,7 @@ function SectionRail({
   section,
   onSelectSection,
   firmwareFlashing,
+  lanRequests,
   repeatSendCount,
   sidebarCollapsed,
   onToggleSidebar,
@@ -153,6 +163,9 @@ function SectionRail({
                   className="absolute right-2 top-2 h-2 w-2 animate-pulse rounded-full bg-amber-400"
                   title="Firmware flashing in progress"
                 />
+              )}
+              {item.id === 'tools' && lanRequests > 0 && (
+                <span className="absolute right-2 bottom-2 h-2 w-2 rounded-full bg-cyan-400" title="New LAN messages or transfers" />
               )}
               {item.id === 'live' && repeatSendCount > 0 && (
                 <span
@@ -206,6 +219,9 @@ export default function WorkspaceSidebar({
   onToggleSidebar,
   onOpenSettings,
 }: Props) {
+  const lanPending = useLanTransferStore(state => state.status?.transfers.filter(isPendingIncoming).length ?? 0);
+  const lanUnread = useLanTransferStore(state => lanUnreadCount(state.status));
+  const lanRequests = lanPending + lanUnread;
   const sessionsById = useSessionStore((state) => state.sessionsById);
   const sessionOrder = useSessionStore((state) => state.sessionOrder);
   const parserDescriptors = useSessionStore((state) => state.parserDescriptors);
@@ -218,7 +234,7 @@ export default function WorkspaceSidebar({
   const recentDocuments = useRecentDocumentsStore((state) => state.documents);
   const removeRecentDocument = useRecentDocumentsStore((state) => state.removeDocument);
   const recoveryEntries = useRecoveryStore((state) => state.entries);
-  const removeRecoveryEntry = useRecoveryStore((state) => state.removeEntry);
+  const [sendRequest, setSendRequest] = useState<LanSendRequest | null>(null);
 
   const resources = sessionOrder
     .map((id) => sessionsById[id])
@@ -254,6 +270,20 @@ export default function WorkspaceSidebar({
     }
   };
 
+  // Documents are sent as they are on disk; a live connection is sent as a snapshot of its data.
+  const openResourceMenu = (event: MouseEvent<HTMLElement>, session: SessionConfig) => {
+    if (session.transport.kind === 'file') {
+      const { path } = session.transport;
+      openDocumentContextMenu(event, path, () => setSendRequest({ kind: 'file', name: session.name, path }));
+      return;
+    }
+    openContextMenu(event, event.currentTarget, [{
+      id: 'send-snapshot',
+      label: 'Send snapshot to computer…',
+      action: () => setSendRequest({ kind: 'snapshot', name: session.name, sessionId: session.id }),
+    }]);
+  };
+
   const selectResource = (sessionId: string) => {
     setActiveSession(sessionId);
   };
@@ -273,11 +303,9 @@ export default function WorkspaceSidebar({
     }
   };
 
-  const recoverSession = async (sessionId: string, path: string) => {
+  const recoverSession = async (sessionId: string) => {
     try {
-      const result = await openSessionArchivePath(path);
-      await deleteSessionRecovery(sessionId);
-      removeRecoveryEntry(sessionId);
+      const result = await restoreSessionRecovery(sessionId);
       showToast({
         tone: 'success',
         title: 'Recovered session data',
@@ -292,8 +320,7 @@ export default function WorkspaceSidebar({
 
   const discardRecovery = async (sessionId: string) => {
     try {
-      await deleteSessionRecovery(sessionId);
-      removeRecoveryEntry(sessionId);
+      await discardSessionRecovery(sessionId);
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : String(caught);
       showToast({ tone: 'error', title: 'Could not discard recovery', message });
@@ -306,6 +333,7 @@ export default function WorkspaceSidebar({
         section={section}
         onSelectSection={onSelectSection}
         firmwareFlashing={firmwareFlashing || cdcFirmwareRunning}
+        lanRequests={lanRequests}
         repeatSendCount={repeatSendCount}
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebar={onToggleSidebar}
@@ -341,6 +369,11 @@ export default function WorkspaceSidebar({
                 detail: firmwareFlashing ? 'Task in progress…' : 'PX4 bootloader · .bin', active: firmwareFlashing },
               { id: 'cdc-firmware' as const, title: 'CDC Firmware Update', icon: Usb,
                 detail: cdcFirmwareRunning ? 'Task in progress…' : 'USB CDC · .pkg', active: cdcFirmwareRunning },
+              { id: 'lan-transfer' as const, title: 'LAN Transfer', icon: Network,
+                detail: lanUnread > 0 ? `${lanUnread} unread`
+                  : lanPending > 0 ? `${lanPending} ${lanPending === 1 ? 'transfer' : 'transfers'} awaiting approval`
+                    : 'Messages, files and folders',
+                active: lanRequests > 0 },
               { id: 'diagnostics' as const, title: 'App Diagnostics', icon: ScrollText,
                 detail: 'Errors and runtime logs', active: false },
             ].map(tool => {
@@ -382,14 +415,13 @@ export default function WorkspaceSidebar({
               resources.map((session) => {
                 const selected = activeSessionId === session.id;
                 const status = sessionStatusById[session.id];
-                const filePath = session.transport.kind === 'file' ? session.transport.path : null;
-                const isFile = filePath !== null;
+                const isFile = session.transport.kind === 'file';
                 const isArchive = isSessionArchiveConfig(session);
                 const repeatSend = repeatSendBySession[session.id] ?? null;
                 return (
                   <div
                     key={session.id}
-                    onContextMenu={filePath ? event => openDocumentContextMenu(event, filePath) : undefined}
+                    onContextMenu={event => openResourceMenu(event, session)}
                     className={`group relative border-b border-slate-800/70 transition-colors ${selected ? 'bg-slate-800/90' : 'hover:bg-slate-900'
                       }`}
                   >
@@ -464,7 +496,7 @@ export default function WorkspaceSidebar({
                     onContextMenu={event => openDocumentContextMenu(event, entry.path)}>
                     <button
                       type="button"
-                      onClick={() => void recoverSession(entry.sessionId, entry.path)}
+                      onClick={() => void recoverSession(entry.sessionId)}
                       className="w-full rounded-md px-2 py-2 pr-9 text-left transition-colors hover:bg-amber-950/25"
                       title={entry.path}
                     >
@@ -497,7 +529,8 @@ export default function WorkspaceSidebar({
                 </div>
                 {recentDocuments.map((document) => (
                   <div key={document.path} className="group relative px-2 py-0.5"
-                    onContextMenu={event => openDocumentContextMenu(event, document.path)}>
+                    onContextMenu={event => openDocumentContextMenu(event, document.path,
+                      () => setSendRequest({ kind: 'file', name: document.name, path: document.path }))}>
                     <button
                       type="button"
                       onClick={() => void openRecentDocument(document.path)}
@@ -527,6 +560,11 @@ export default function WorkspaceSidebar({
           </div>
         )}
       </ResizableSidebar>}
+      {sendRequest && <Suspense fallback={null}>
+        <SendToComputerDialog request={sendRequest} onClose={() => setSendRequest(null)}
+          onOpenConversation={contactId => { openLanConversation(contactId); onSelectTool('lan-transfer'); }}
+          onOpenLanTransfer={() => { setSendRequest(null); onSelectTool('lan-transfer'); }} />
+      </Suspense>}
     </aside>
   );
 }

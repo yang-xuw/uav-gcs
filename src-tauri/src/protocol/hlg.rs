@@ -1,6 +1,8 @@
 mod messages;
+mod parameters;
 use super::message_history::MessageHistoryIndex;
 use messages::decode_topic;
+use parameters::{decode_parameter, Snapshot};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -208,12 +210,6 @@ enum State {
     Failed(String),
 }
 
-struct Snapshot {
-    expected: usize,
-    timestamp_us: u64,
-    parameters: Vec<(DecodedMessage, u64)>,
-}
-
 pub struct HlgAdapter {
     state: State,
     buf: Vec<u8>,
@@ -304,8 +300,8 @@ impl HlgAdapter {
                 }
                 self.parse_loss(payload, output)
             }
-            65_534 => self.parse_snapshot_header(payload, output),
-            65_533 => self.parse_parameter(payload, file_offset, output),
+            65_534 => self.parse_snapshot_header(payload, file_offset, output),
+            65_533 => self.parse_parameter(payload, output),
             65_535 => {
                 if !payload.is_empty() {
                     Err("HLG end record has a payload".into())
@@ -334,7 +330,7 @@ impl HlgAdapter {
                 self.parse_topic(id, payload, output)
             }
         };
-        if result.is_ok() && id != 65_533 {
+        if result.is_ok() {
             for message in &output.decoded_messages[first_message..] {
                 let timestamp = message
                     .meta
@@ -433,6 +429,7 @@ impl HlgAdapter {
     fn parse_snapshot_header(
         &mut self,
         payload: &[u8],
+        file_offset: u64,
         output: &mut ProtocolOutput,
     ) -> Result<(), String> {
         if self.snapshot.take().is_some() {
@@ -447,9 +444,12 @@ impl HlgAdapter {
             return Err("Invalid HLG parameter snapshot header".into());
         }
         self.snapshot = Some(Snapshot {
+            file_offset,
             expected: le_u16(&payload[8..10]) as usize,
             timestamp_us: le_u64(&payload[..8]),
             parameters: Vec::new(),
+            ids: HashSet::new(),
+            names: HashSet::new(),
         });
         Ok(())
     }
@@ -457,21 +457,30 @@ impl HlgAdapter {
     fn parse_parameter(
         &mut self,
         payload: &[u8],
-        file_offset: u64,
         output: &mut ProtocolOutput,
     ) -> Result<(), String> {
         let Some(snapshot) = self.snapshot.as_mut() else {
             return Err("HLG parameter record appears outside a snapshot".into());
         };
-        let message = decode_parameter(payload, snapshot.timestamp_us)?;
-        snapshot.parameters.push((message, file_offset));
+        let parameter = decode_parameter(payload)?;
+        if !snapshot.ids.insert(parameter.parameter_id)
+            || !snapshot.names.insert(parameter.name.clone())
+        {
+            return Err("Duplicate parameter in HLG snapshot".into());
+        }
+        snapshot.parameters.push(parameter);
         if snapshot.parameters.len() == snapshot.expected {
             let snapshot = self.snapshot.take().unwrap();
-            for (message, offset) in snapshot.parameters {
-                self.history
-                    .push(&message.message_key, snapshot.timestamp_us, offset);
-                output.decoded_messages.push(message);
-            }
+            output.protocol_events.push(
+                crate::protocol::events::ProtocolEvent::LogParameterSnapshot(
+                    crate::session::types::LogParameterSnapshot {
+                        session_id: String::new(),
+                        snapshot_id: snapshot.file_offset.to_string(),
+                        timestamp_us: snapshot.timestamp_us.to_string(),
+                        parameters: snapshot.parameters,
+                    },
+                ),
+            );
         }
         Ok(())
     }
@@ -490,8 +499,18 @@ impl ProtocolAdapter for HlgAdapter {
                 snapshot
                     .parameters
                     .iter()
-                    .map(|(message, _)| 8 + super::memory::message_bytes(message))
+                    .map(|parameter| {
+                        128 + parameter.name.capacity()
+                            + parameter.param_type.capacity()
+                            + super::memory::json_bytes(&parameter.value)
+                    })
                     .sum::<usize>()
+                    + snapshot.ids.capacity() * 8
+                    + snapshot
+                        .names
+                        .iter()
+                        .map(|name| 32 + name.capacity())
+                        .sum::<usize>()
             })
             + self.schema.as_ref().map_or(0, |schema| {
                 schema
@@ -758,112 +777,6 @@ fn decode_type(
         }
     }
     Ok(())
-}
-
-fn decode_parameter(payload: &[u8], timestamp_us: u64) -> Result<DecodedMessage, String> {
-    if payload.len() < 5 {
-        return Err("HLG parameter record is too short".into());
-    }
-    let id = le_u16(&payload[..2]);
-    if id == 0 || id == u16::MAX {
-        return Err("Invalid HLG parameter ID".into());
-    }
-    let name_size = le_u16(&payload[3..5]) as usize;
-    let name_end = 5usize
-        .checked_add(name_size)
-        .ok_or("HLG parameter name size overflow")?;
-    let name = std::str::from_utf8(
-        payload
-            .get(5..name_end)
-            .ok_or("HLG parameter name is truncated")?,
-    )
-    .map_err(|_| "HLG parameter name is not UTF-8")?;
-    if name.is_empty() {
-        return Err("HLG parameter name is empty".into());
-    }
-    let value = &payload[name_end..];
-    let key = format!("hlg.parameter.{name}");
-    let mut fields = vec![number(&format!("{key}.id"), id as f64)];
-    match payload[2] {
-        1..=6 => {
-            let scalar = match payload[2] {
-                1 => Scalar::Bool,
-                2 => Scalar::I32,
-                3 => Scalar::U32,
-                4 => Scalar::I64,
-                5 => Scalar::U64,
-                _ => Scalar::F32,
-            };
-            if value.is_empty() || value.len() % scalar.width() != 0 {
-                return Err(format!("Invalid HLG parameter value size for {name}"));
-            }
-            let mut values = Vec::new();
-            for item in value.chunks_exact(scalar.width()) {
-                if matches!(scalar, Scalar::Bool) && item[0] > 1 {
-                    return Err(format!("Invalid HLG boolean parameter {name}"));
-                }
-                values.push(scalar_value(scalar, item));
-            }
-            if values.len() == 1 {
-                if matches!(scalar, Scalar::Bool) {
-                    fields.push(DecodedField::Boolean {
-                        key: format!("{key}.value"),
-                        value: values[0] != 0.0,
-                    });
-                } else if values[0].is_finite() {
-                    fields.push(number(&format!("{key}.value"), values[0]));
-                } else {
-                    fields.push(DecodedField::String {
-                        key: format!("{key}.value"),
-                        value: values[0].to_string(),
-                    });
-                }
-            } else {
-                fields.push(DecodedField::Array {
-                    key: format!("{key}.value"),
-                    value: values
-                        .into_iter()
-                        .map(|value| {
-                            if value.is_finite() {
-                                serde_json::json!(value)
-                            } else {
-                                serde_json::json!(value.to_string())
-                            }
-                        })
-                        .collect(),
-                });
-            }
-        }
-        7 => fields.push(DecodedField::Array {
-            key: format!("{key}.value"),
-            value: value.iter().map(|byte| serde_json::json!(byte)).collect(),
-        }),
-        8 => {
-            let end = value
-                .iter()
-                .position(|byte| *byte == 0)
-                .unwrap_or(value.len());
-            let text = std::str::from_utf8(&value[..end])
-                .map_err(|_| "HLG string parameter is not UTF-8")?;
-            fields.push(DecodedField::String {
-                key: format!("{key}.value"),
-                value: text.to_owned(),
-            });
-        }
-        code => return Err(format!("Unknown HLG parameter value type {code}")),
-    }
-    Ok(DecodedMessage {
-        session_id: String::new(),
-        peer_id: None,
-        peer_addr: None,
-        message_key: key.clone(),
-        message_name: key,
-        timestamp_ms: timestamp_us / 1000,
-        fields,
-        meta: Some(
-            serde_json::json!({ "snapshotTimestampUs": timestamp_us.to_string(), "parameterType": payload[2] }),
-        ),
-    })
 }
 
 fn number(key: &str, value: f64) -> DecodedField {

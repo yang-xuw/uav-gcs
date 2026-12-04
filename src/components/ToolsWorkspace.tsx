@@ -5,8 +5,9 @@ import PanelEmptyState from './session/shared/PanelEmptyState';
 const AppLogPanel = lazy(() => import('./AppLogPanel'));
 const BootloaderPanel = lazy(() => import('./BootloaderDialog'));
 const CdcFirmwarePanel = lazy(() => import('./CdcFirmwarePanel'));
+const LanTransferPanel = lazy(() => import('./lanTransfer/LanTransferPanel'));
 
-export type ToolView = 'overview' | 'firmware' | 'cdc-firmware' | 'diagnostics';
+export type ToolView = 'overview' | 'firmware' | 'cdc-firmware' | 'diagnostics' | 'lan-transfer';
 
 interface Props {
   activeTool: ToolView;
@@ -18,6 +19,10 @@ interface Props {
   cdcFirmwareActive: boolean;
   cdcFirmwareRunning: boolean;
   onCdcFirmwareRunningChange: (running: boolean) => void;
+  /** Whether LAN Transfer is on screen; Tools stays mounted behind other workspaces. */
+  lanTransferActive?: boolean;
+  /** Shows a document opened from a LAN conversation. */
+  onOpenSession?: (sessionId: string) => void;
 }
 
 function ToolsOverview() {
@@ -29,7 +34,7 @@ function ToolsOverview() {
         </div>
         <h2 className="text-lg font-semibold text-slate-200">No tool selected</h2>
         <p className="mt-2 text-sm leading-6 text-slate-500">
-          Choose a firmware updater or App Diagnostics from the sidebar.
+          Choose a tool from the sidebar.
         </p>
       </div>
     </div>
@@ -46,6 +51,8 @@ export default function ToolsWorkspace({
   cdcFirmwareActive,
   cdcFirmwareRunning,
   onCdcFirmwareRunningChange,
+  lanTransferActive = false,
+  onOpenSession,
 }: Props) {
   return (
     <div className="h-full overflow-hidden bg-slate-950">
@@ -71,6 +78,9 @@ export default function ToolsWorkspace({
 
       {activeTool === 'diagnostics' && <Suspense fallback={<PanelEmptyState>Loading diagnostics…</PanelEmptyState>}>
         <AppLogPanel />
+      </Suspense>}
+      {activeTool === 'lan-transfer' && <Suspense fallback={<PanelEmptyState>Loading LAN transfer…</PanelEmptyState>}>
+        <LanTransferPanel active={lanTransferActive} onOpenSession={onOpenSession} />
       </Suspense>}
     </div>
   );

@@ -1,3 +1,4 @@
+import MessageExportControl from './MessageExportControl';
 import { useCallback, useMemo, useRef, type MouseEvent } from 'react';
 import type { SessionMessageQueryResponse } from '../../../models/session';
 import { sessionSourceKind } from '../../../models/sessionSource';
@@ -47,7 +48,7 @@ export default function GenericDecodedMessagesPanel({ sessionId }: Props) {
     [unfilteredGroups, selectedPeerId],
   );
   const live = source === 'live';
-  const inspector = useMessageInspector({ rawGroups, trimQuery: false, live, selectedKey, onSelect: key => updateView(sessionId, { selectedKey: key }) });
+  const inspector = useMessageInspector({ sessionId, rawGroups, trimQuery: false, live, selectedKey, onSelect: key => updateView(sessionId, { selectedKey: key }) });
   const isLive = status === 'connected' || status === 'ready';
   const unsupported = capabilities === null || !capabilities.decodedView;
   const hasHistory = source === 'log-file' && capabilities?.messageHistory;
@@ -112,7 +113,7 @@ export default function GenericDecodedMessagesPanel({ sessionId }: Props) {
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
-      <PanelToolbar>
+      <PanelToolbar className="overflow-x-auto whitespace-nowrap">
         <span className="text-slate-500 tabular-nums">
           {inspector.sortedGroups.length} types · {inspector.totalCount.toLocaleString()} messages
         </span>
@@ -125,6 +126,8 @@ export default function GenericDecodedMessagesPanel({ sessionId }: Props) {
           className="w-40 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
         />
         <PanelToolbarSpacer />
+        <MessageExportControl sessionId={sessionId} groups={inspector.filteredGroups} selected={inspector.selectedGroup}
+          pausedHistory={inspector.pausedHistory} fileHistory={hasHistory} disabled={unsupported || (hasHistory && status !== 'ready')} />
         {hasHistory && <AnalysisMenu analysis={analysis} />}
         {live && <button
           onClick={inspector.togglePause}

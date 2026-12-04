@@ -18,6 +18,7 @@ pub(in crate::protocol::mavlink) struct ParameterState {
     pub batch: Option<hammer::ParameterBatch>,
     pub heartbeats: HashMap<(u8, u8), (bool, u64)>,
     probe_target: Option<(u8, u8)>,
+    refresh_request_id: Option<String>,
 }
 
 impl ParameterState {
@@ -38,7 +39,7 @@ impl ParameterState {
                 received: fetch.seen.len(),
                 total: fetch.count as usize,
                 message,
-                request_id: None,
+                request_id: self.refresh_request_id.clone(),
                 parameter_id: None,
                 timestamp_ms: now_millis(),
                 transfer: None,
@@ -78,6 +79,16 @@ impl MavlinkAdapter {
         if !matches!(mode, "auto" | "standard" | "hammer") {
             return Err("Unknown parameter protocol".into());
         }
+        self.parameters.refresh_request_id = payload
+            .and_then(|value| value.get("requestId"))
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 128)
+                    .map(str::to_owned)
+                    .ok_or("Invalid parameter refresh request ID")
+            })
+            .transpose()?;
         self.parameters.standard = None;
         let px4 = self.is_px4_target(target);
         if mode == "standard" || mode == "auto" && px4 {
@@ -85,9 +96,12 @@ impl MavlinkAdapter {
         }
         let mut output = ProtocolOutput::new();
         self.parameters.probe_target = Some(target);
-        self.parameters
-            .hammer
-            .start(target, mode == "auto", &mut output)?;
+        self.parameters.hammer.start(
+            target,
+            mode == "auto",
+            self.parameters.refresh_request_id.clone(),
+            &mut output,
+        )?;
         self.parameters.events.extend(output.protocol_events);
         Ok(output.pending_tx)
     }
@@ -123,9 +137,29 @@ impl MavlinkAdapter {
 
     pub(in crate::protocol::mavlink) fn cancel_parameter_refresh(
         &mut self,
+        payload: Option<&serde_json::Value>,
     ) -> Result<Vec<Vec<u8>>, String> {
         if self.parameters.batch.is_some() {
             return Err("Use Cancel save to stop the active parameter batch".into());
+        }
+        if let Some(payload) = payload {
+            let request_id = payload
+                .get("requestId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("Select an active parameter refresh request ID")?;
+            let target = payload_u8(payload, "systemId")?.zip(payload_u8(payload, "componentId")?);
+            let active_target = self
+                .parameters
+                .standard
+                .as_ref()
+                .map(|fetch| fetch.target)
+                .or_else(|| self.parameters.hammer.download_target());
+            if target.is_none()
+                || target != active_target
+                || self.parameters.refresh_request_id.as_deref() != Some(request_id)
+            {
+                return Err("The selected parameter refresh is no longer active".into());
+            }
         }
         self.parameters.hammer.cancel();
         if let Some(event) = self
@@ -135,6 +169,7 @@ impl MavlinkAdapter {
             self.parameters.events.push(event);
         }
         self.parameters.standard = None;
+        self.parameters.probe_target = None;
         Ok(vec![])
     }
 

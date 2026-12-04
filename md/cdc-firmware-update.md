@@ -17,6 +17,10 @@ GET_INFO → BEGIN → DATA ... → END → REBOOT
 - 有 VBUS 时，Flying Hammer 从启用 USB 起等待 **3 秒**。上位机应提前选好文件、
   监听设备出现，复位设备后立即打开端口并发送 `GET_INFO`。有效握手会保持升级模式；
   仅枚举或打开串口不会延长窗口。无有效固件时，恢复模式不设启动超时。
+- 跟踪运行中的设备时，上位机在复位前读取已选串口的 USB 身份。Windows 使用同一
+  物理 USB 连接位置，缺少位置时使用两种模式都提供的 USB 序列号。复位期间保持设备
+  使用原 USB 连接。该连接上新出现的端口逐个用 `GET_INFO` 确认，不依赖 VID/PID。
+  [Windows USB 位置路径说明](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/locationpath-registry-subkey)
 - 上传构建生成的 `flying_hammer_app.pkg`。文件分成 `header = file[0:512]` 和
   `body = file[512:]`；包头原样交给 `BEGIN`，正文通过 `DATA` 发送。
   H743 正文开头含向量表前的对齐填充，**必须保留**。
@@ -153,6 +157,7 @@ Flash 擦除、写入和最终校验同步执行，没有主动进度推送。�
 | 情况 | 上位机处理 |
 | --- | --- |
 | 等待应答 | 与现有工具一致：GET_INFO/ABORT/REBOOT 用 2 秒，BEGIN/DATA/END 用 30 秒 |
+| 短暂枚举 | 跟踪模式用一次短时 GET_INFO 探测，未应答时继续枚举。相同端口的下一次探测至少间隔 600 ms |
 | 超时、短写或协议损坏 | 停发至少 600 ms，再原样重发同一请求，含相同 sequence；总共最多尝试 3 次 |
 | 收到旧应答 | 检查 sequence、command 和 ID 后丢弃，继续等待当前请求的应答 |
 | CDC 断线后重连 | GET_INFO，再用同一个包头 BEGIN，采用返回的 ID 与 next_offset |

@@ -1,6 +1,6 @@
 //! Bounded local parameter profile files. Device validation lives in the parameter service.
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 const MAX_PROFILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -44,29 +44,8 @@ fn read_profile(path: &Path) -> Result<String, String> {
 
 fn write_profile(path: &Path, content: &str) -> Result<(), String> {
     validate_content(content)?;
-    let filename = path
-        .file_name()
-        .ok_or("Parameter path has no filename")?
-        .to_string_lossy();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temporary = path.with_file_name(format!(".{filename}.{}.{stamp}.tmp", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|error| format!("Could not create parameter file: {error}"))?;
-    let written = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    let result = written.and_then(|()| std::fs::rename(&temporary, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result.map_err(|error| format!("Could not save parameter file: {error}"))
+    crate::archive::write_text_document(path, content)
+        .map_err(|error| format!("Could not save parameter file: {error}"))
 }
 
 #[tauri::command]

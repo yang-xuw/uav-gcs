@@ -15,6 +15,17 @@ fn get_info_matches_the_documented_wire_vector() {
 }
 
 #[test]
+fn a_discovery_probe_returns_to_enumeration_after_one_short_attempt() {
+    let (mut client, writes, clock) = client(|_, _| Ok(Vec::new()));
+    let timeout = Duration::from_millis(350);
+    let result = client.probe_info(timeout, &AtomicBool::new(false));
+    assert!(result.is_err());
+    assert_eq!(*writes.borrow(), vec![encode(GET_INFO, 1, 0, &[]).unwrap()]);
+    assert_eq!(clock.borrow().elapsed, timeout);
+    assert_eq!(clock.borrow().retry_delays, 0);
+}
+
+#[test]
 fn decoder_recovers_from_noise_bad_headers_and_fragmented_concatenated_frames() {
     let mut bad = encode(0x83, 3, 7, b"bad").unwrap();
     bad[20] ^= 1;
@@ -138,4 +149,20 @@ fn sequence_wraps_as_uint32_and_data_crc_includes_offset() {
     assert_eq!(u32_at(&writes[0], 8), u32::MAX);
     assert_eq!(u32_at(&writes[1], 8), 0);
     assert_eq!(u32_at(&writes[0], 16), crc32fast::hash(&payload));
+}
+
+#[test]
+fn discovery_probes_never_contain_the_px4_end_of_command_byte() {
+    let mut sequence = 1;
+    for _ in 0..2000 {
+        let (used, frame) = probe_frame(sequence).unwrap();
+        assert!(used >= sequence || sequence > u32::MAX - 1000);
+        assert!(
+            !frame.contains(&PX4_EOC),
+            "sequence {used} frame {frame:02x?}"
+        );
+        assert_eq!(&frame[..4], b"FWUP");
+        assert_eq!(frame[5], GET_INFO);
+        sequence = used.wrapping_add(1);
+    }
 }

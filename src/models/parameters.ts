@@ -3,6 +3,18 @@ import type { ActuatorCapabilities } from './mavlink/hammer/actuators';
 export type ParameterScalar = number | string | boolean;
 export type ParameterValue = ParameterScalar | ParameterScalar[] | null;
 export type ParameterProtocol = 'standard' | 'hammer';
+/** Value and presentation data shared by device parameters and log snapshots. */
+export interface ParameterRecord {
+  name: string;
+  value: ParameterValue;
+  paramType: string;
+  protocol?: ParameterProtocol;
+  parameterId?: number;
+  elementCount?: number;
+  valueSize?: number;
+  metadata?: ParameterMetadata;
+  readError?: string;
+}
 export interface ParameterMetadata {
   group?: string;
   summary?: string;

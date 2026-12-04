@@ -1,3 +1,5 @@
+import type { FirmwareLogEntry } from './firmwareTask';
+
 export type CdcFirmwareAction = 'inspect' | 'update' | 'abort' | 'reboot';
 
 export interface CdcPackageInfo {
@@ -34,6 +36,7 @@ export interface CdcDeviceInfo {
 
 export interface CdcFirmwareSnapshot {
   revision: number;
+  taskId: string | null;
   running: boolean;
   cancelRequested: boolean;
   action: CdcFirmwareAction | null;
@@ -41,15 +44,17 @@ export interface CdcFirmwareSnapshot {
   percent: number;
   message: string;
   portName: string | null;
+  sourcePortName: string | null;
   device: CdcDeviceInfo | null;
   package: CdcPackageInfo | null;
   committed: boolean;
   rebootConfirmed: boolean;
-  logs: Array<{ timestampMs: number; level: string; message: string }>;
+  logs: FirmwareLogEntry[];
 }
 
 export const INITIAL_CDC_FIRMWARE_SNAPSHOT: CdcFirmwareSnapshot = {
-  revision: 0, running: false, cancelRequested: false, action: null, stage: 'idle', percent: 0,
+  revision: 0, taskId: null, running: false, cancelRequested: false, action: null, stage: 'idle', percent: 0,
   message: 'Select a package and start the update before resetting the device.', portName: null,
+  sourcePortName: null,
   device: null, package: null, committed: false, rebootConfirmed: false, logs: [],
 };

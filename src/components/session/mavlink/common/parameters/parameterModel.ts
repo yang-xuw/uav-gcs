@@ -1,18 +1,18 @@
 import type { ParameterMetadata, ParameterValue } from '../../../../../models/parameters';
-import type { MavlinkParameterValue } from '../../../../../models/session';
+import type { ParameterRecord } from '../../../../../models/parameters';
 import { formatMavlinkParamValue } from '../../../../../store/session/parameterSlice';
 
 import { parameterType } from '../../../../../services/mavlink/parameters/valueDraft';
 
-export function parameterTypeLabel(param: MavlinkParameterValue): string {
+export function parameterTypeLabel(param: ParameterRecord): string {
   const type = parameterType(param);
   return `${type}${(param.elementCount ?? 1) > 1 || type === 'bytes' ? `[${param.elementCount}]` : ''}`;
 }
-export function parameterEditable(param: MavlinkParameterValue, metadata: ParameterMetadata): boolean {
+export function parameterEditable(param: ParameterRecord, metadata: ParameterMetadata): boolean {
   return param.value !== null && !param.readError && !metadata.readOnly
     && (param.protocol === 'hammer' ? (param.valueSize ?? 0) <= 224 : !['uint64', 'int64', 'float64'].includes(parameterType(param)));
 }
-export function displayParameterValue(param: MavlinkParameterValue, metadata: ParameterMetadata): string {
+export function displayParameterValue(param: ParameterRecord, metadata: ParameterMetadata): string {
   if (!metadata.values?.length) return formatMavlinkParamValue(param.value);
   const display = (value: ParameterValue): string => {
     const option = metadata.values?.find(item => typeof item.value === 'number' && typeof value === 'number'
@@ -22,14 +22,14 @@ export function displayParameterValue(param: MavlinkParameterValue, metadata: Pa
   };
   return Array.isArray(param.value) ? `[${param.value.map(display).join(', ')}]` : display(param.value);
 }
-export function parameterGroupParts(param: MavlinkParameterValue, metadata: ParameterMetadata): string[] {
+export function parameterGroupParts(param: ParameterRecord, metadata: ParameterMetadata): string[] {
   if (metadata.group) return [metadata.group];
   if (param.protocol !== 'hammer') return ['Uncategorized'];
   const parts = param.name.split(/[./:_]+/).filter(Boolean);
   return parts.length > 1 ? parts.slice(0, -1) : ['General'];
 }
 export interface ParameterGroup { path: string; label: string; count: number; children: ParameterGroup[] }
-export function parameterGroups(params: MavlinkParameterValue[], metadata: (param: MavlinkParameterValue) => ParameterMetadata): ParameterGroup[] {
+export function parameterGroups(params: ParameterRecord[], metadata: (param: ParameterRecord) => ParameterMetadata): ParameterGroup[] {
   const roots: ParameterGroup[] = [];
   const nodes = new Map<string, ParameterGroup>();
   for (const param of params) {
@@ -48,7 +48,7 @@ export function parameterGroups(params: MavlinkParameterValue[], metadata: (para
     .map(group => ({ ...group, children: clean(group.children, depth + 1) }));
   return clean(roots, 0);
 }
-export function matchesParameter(param: MavlinkParameterValue, metadata: ParameterMetadata, query: string): boolean {
+export function matchesParameter(param: ParameterRecord, metadata: ParameterMetadata, query: string): boolean {
   return !query || [param.name, formatMavlinkParamValue(param.value), metadata.summary, metadata.description, metadata.unit,
     parameterGroupParts(param, metadata).join('/'), metadata.values?.map(item => item.label).join(' ')].some(value => value?.toLowerCase().includes(query));
 }

@@ -16,8 +16,10 @@ import type {
 } from './session';
 import type { ParameterActivity, ParameterBatchProgress, ParameterDefinitions } from './parameters';
 import type { MessageIntervalStatus } from './mavlink/messageInterval';
+import type { LogParameterSnapshotChunk } from './logParameters';
 
 interface SessionEventPayloads {
+  'session-log-parameter-snapshot': LogParameterSnapshotChunk;
   'session-status': SessionStatusEvent;
   'session-repeat-send': SessionRepeatSendEvent;
   'session-raw-frames': RawFrameEvent[];

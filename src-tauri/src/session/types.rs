@@ -1,5 +1,30 @@
 use serde::{Deserialize, Serialize};
 
+/// A typed value from a log, without a live MAVLink target or write state.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogParameterValue {
+    pub name: String,
+    pub parameter_id: u16,
+    pub protocol: &'static str,
+    pub param_type: String,
+    pub element_count: usize,
+    pub value_size: usize,
+    pub value: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogParameterSnapshot {
+    pub session_id: String,
+    /// File offset identifies snapshots even when they share a timestamp.
+    pub snapshot_id: String,
+    pub timestamp_us: String,
+    pub parameters: Vec<LogParameterValue>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionStatus {

@@ -14,6 +14,7 @@ import { createRadioSlice } from './session/radioSlice';
 import { createTuningSlice } from './session/tuningSlice';
 import { reconcileVehicleCapabilities } from './session/vehicleCapabilities';
 import { createMessageIntervalSlice } from './session/messageIntervalSlice';
+import { createLogParameterSlice } from './session/logParameterSlice';
 
 export const useSessionStore = create<SessionState>((set, get, api) => {
   const boundedSet: typeof set = (update, replace) => {
@@ -37,5 +38,6 @@ export const useSessionStore = create<SessionState>((set, get, api) => {
     ...createRadioSlice(...args),
     ...createTuningSlice(...args),
     ...createMessageIntervalSlice(...args),
+    ...createLogParameterSlice(...args),
   };
 });

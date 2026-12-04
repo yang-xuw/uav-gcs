@@ -9,6 +9,7 @@ use serde::Deserialize;
 const GCS_SYSTEM: u8 = 255;
 const GCS_COMPONENT: u8 = 190;
 const HEARTBEAT_INTERVAL_MS: u64 = 1000;
+const EXCLUSIVE_LEASE_MS: u64 = 30_000;
 
 pub(in crate::protocol::mavlink) struct ShellSession {
     id: String,
@@ -16,6 +17,7 @@ pub(in crate::protocol::mavlink) struct ShellSession {
     tx_sequence: u8,
     output_sequence: u64,
     next_heartbeat_ms: u64,
+    exclusive_until_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +27,8 @@ struct ShellRequest {
     system_id: Option<u8>,
     component_id: Option<u8>,
     bytes: Option<Vec<u8>>,
+    #[serde(default)]
+    exclusive: bool,
 }
 
 impl ShellSession {
@@ -100,6 +104,14 @@ impl MavlinkAdapter {
                     .zip(payload.component_id)
                     .filter(|target| self.discovered_px4_targets.contains(target))
                     .ok_or("Wait for a PX4 HEARTBEAT before opening NSH")?;
+                if self
+                    .shell
+                    .as_ref()
+                    .is_some_and(|shell| payload.exclusive || shell.exclusive_until_ms.is_some())
+                {
+                    return Err("A PX4 shell is already active on this link".into());
+                }
+                let now = now_millis();
                 let mut frames = Vec::new();
                 if let Some(mut previous) = self.shell.take() {
                     frames.push(previous.serial_control(&[], SerialControlFlag::empty()));
@@ -110,8 +122,9 @@ impl MavlinkAdapter {
                     tx_sequence: 0,
                     output_sequence: 0,
                     next_heartbeat_ms: 0,
+                    exclusive_until_ms: payload.exclusive.then_some(now + EXCLUSIVE_LEASE_MS),
                 };
-                frames.push(shell.heartbeat(now_millis()));
+                frames.push(shell.heartbeat(now));
                 // PX4 starts NSH lazily; a newline requests its initial prompt.
                 frames.extend(shell.write(b"\n"));
                 self.shell = Some(shell);
@@ -187,6 +200,18 @@ impl MavlinkAdapter {
         timestamp_ms: u64,
         output: &mut ProtocolOutput,
     ) {
+        if self
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.exclusive_until_ms)
+            .is_some_and(|expires| timestamp_ms >= expires)
+        {
+            let mut shell = self.shell.take().unwrap();
+            output
+                .pending_tx
+                .push(shell.serial_control(&[], SerialControlFlag::empty()));
+            return;
+        }
         if let Some(shell) = &mut self.shell {
             if timestamp_ms >= shell.next_heartbeat_ms {
                 output.pending_tx.push(shell.heartbeat(timestamp_ms));

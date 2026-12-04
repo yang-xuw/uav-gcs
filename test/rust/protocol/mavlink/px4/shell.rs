@@ -128,6 +128,32 @@ fn shell_requires_a_discovered_px4_target_and_opens_with_heartbeat_and_prompt_re
 }
 
 #[test]
+fn an_exclusive_diagnostic_preserves_shell_ownership_and_expires() {
+    let mut adapter = px4();
+    let diagnostic = || {
+        let mut value = request("open", "diagnostic", None);
+        value.payload.as_mut().unwrap()["exclusive"] = json!(true);
+        value
+    };
+    adapter.build_tx(request("open", "operator", None)).unwrap();
+    assert!(adapter.build_tx(diagnostic()).is_err());
+    adapter
+        .build_tx(request("close", "operator", None))
+        .unwrap();
+    adapter.build_tx(diagnostic()).unwrap();
+    assert!(adapter.build_tx(request("open", "operator", None)).is_err());
+    let expires = adapter.shell.as_ref().unwrap().exclusive_until_ms.unwrap();
+    let mut output = ProtocolOutput::new();
+    adapter.shell_idle(expires, &mut output);
+    assert!(adapter.shell.is_none());
+    let MavMessage::SERIAL_CONTROL(release) = decode(&output.pending_tx[0]) else {
+        panic!("Expected shell release");
+    };
+    assert!(release.flags.is_empty());
+    assert!(adapter.build_tx(request("open", "operator", None)).is_ok());
+}
+
+#[test]
 fn shell_splits_utf8_and_control_bytes_into_addressed_sequenced_frames_without_loss() {
     let mut adapter = px4();
     adapter.build_tx(request("open", "a", None)).unwrap();

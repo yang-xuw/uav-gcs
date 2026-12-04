@@ -1,11 +1,13 @@
 import { useEffect } from 'react';
 import { appendAppLog } from '../store/useAppLogStore';
 import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
+import type { SessionRecoveryInfo } from '../models/session';
 import { useRecoveryStore } from '../store/useRecoveryStore';
 import { useSessionStore } from '../store/useSessionStore';
-import { writeSessionArchive } from './SessionArchive';
+import { openSessionArchivePath, writeSessionArchive } from './SessionArchive';
 import {
   clearSessionRecoveries,
+  deleteSessionRecovery,
   listSessionRecoveries,
 } from './SessionBridge';
 
@@ -14,6 +16,49 @@ const SNAPSHOT_INTERVAL_MS = 60_000;
 
 let initializationPromise: Promise<void> | null = null;
 let snapshotInProgress = false;
+const recoveryOperations = new Set<string>();
+
+async function removeRecoveryEntry(sessionId: string): Promise<void> {
+  await deleteSessionRecovery(sessionId);
+  useRecoveryStore.getState().removeEntry(sessionId);
+}
+
+async function withRecoveryEntry<T>(sessionId: string, work: (entry: SessionRecoveryInfo) => Promise<T>): Promise<T> {
+  const entry = useRecoveryStore.getState().entries.find(item => item.sessionId === sessionId);
+  if (!entry) throw new Error('The recovery snapshot is no longer available.');
+  if (recoveryOperations.has(sessionId)) throw new Error('The recovery snapshot is already in use.');
+  recoveryOperations.add(sessionId);
+  try {
+    return await work(entry);
+  } finally {
+    recoveryOperations.delete(sessionId);
+  }
+}
+
+export function discardSessionRecovery(
+  sessionId: string, authorize?: (entry: SessionRecoveryInfo) => Promise<void>,
+): Promise<void> {
+  return withRecoveryEntry(sessionId, async entry => {
+    await authorize?.(entry);
+    await removeRecoveryEntry(sessionId);
+  });
+}
+
+export function restoreSessionRecovery(sessionId: string, options: {
+  signal?: AbortSignal;
+  authorize?: (path: string) => Promise<string>;
+  beforeConsume?: () => void;
+} = {}) {
+  return withRecoveryEntry(sessionId, async entry => {
+    const path = options.authorize ? await options.authorize(entry.path) : entry.path;
+    options.signal?.throwIfAborted();
+    const result = await openSessionArchivePath(path, options.signal);
+    options.signal?.throwIfAborted();
+    options.beforeConsume?.();
+    await removeRecoveryEntry(sessionId);
+    return result;
+  });
+}
 
 async function initializeRecovery() {
   const previousShutdownWasClean = window.localStorage.getItem(CLEAN_SHUTDOWN_KEY) !== 'false';

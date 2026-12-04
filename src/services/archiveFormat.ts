@@ -2,6 +2,7 @@ import type { PlotPanelUiState } from '../models/plot';
 import type {
   ChannelDescriptor,
   ChannelSample,
+  DecodedMessage,
   RawFrameEvent,
   RemoteLogDownloadProgress,
   RemoteLogEntry,
@@ -11,6 +12,7 @@ import type {
   SessionStatus,
 } from '../models/session';
 import type { DecodedMessageGroup } from '../store/session/types';
+import type { LogParameterSnapshot } from '../models/logParameters';
 
 export const ARCHIVE_FORMAT = 'uav-gcs.session-archive';
 export const ARCHIVE_VERSION = 1;
@@ -36,10 +38,12 @@ export interface SessionArchiveV1 {
     peers: SessionPeerInfo[];
   };
   limits: {
-    rawFrames: number;
+    rawFrames: number | null;
   };
   data: {
+    logParameterSnapshots?: LogParameterSnapshot[];
     rawFrames: RawFrameEvent[];
+    messageHistory?: DecodedMessage[];
     decodedGroups: Record<string, DecodedMessageGroup>;
     channelDescriptors: ChannelDescriptor[];
     channelSamples: Record<string, ChannelSample[]>;

@@ -1,6 +1,7 @@
 import type { ParserCapabilities, SessionConfig } from '@src/models/session';
 import {
   documentExtensions,
+  isDocumentPath,
   parserForDocument,
   sessionSourceKind,
 } from '@src/models/sessionSource';
@@ -27,6 +28,9 @@ describe('session source capabilities', () => {
     expect(parserForDocument('/flight.partial.FLIGHTLOG', parsers)?.id).toBe('new-parser');
     expect(documentExtensions(parsers)).toEqual(['ugs', 'flightlog']);
     expect(parserForDocument('/flight.txt', parsers)).toBeUndefined();
+    expect(isDocumentPath('/received/flight (2).flightlog', parsers)).toBe(true);
+    expect(isDocumentPath('/received/session.UGS', parsers)).toBe(true);
+    expect(isDocumentPath('/received/notes.txt', parsers)).toBe(false);
   });
   it('distinguishes an original log from its archived snapshot', () => {
     expect(sessionSourceKind(file('/logs/test.ugs'))).toBe('archive');

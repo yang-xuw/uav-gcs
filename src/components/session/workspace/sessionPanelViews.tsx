@@ -5,6 +5,7 @@ import {
   loadMavlinkFlightPanel,
   loadMavlinkLogBrowserPanel,
   loadMavlinkParameterPanel,
+  loadLogParameterPanel,
   loadHammerActuatorPanel,
   loadHammerRadioPanel,
   loadHammerTuningPanel,
@@ -23,6 +24,7 @@ const DecodedMessagesPanel = lazy(loadDecodedMessagesPanel);
 const PlotPanel = lazy(loadPlotPanel);
 const ProtocolPanelHost = lazy(loadProtocolPanelHost);
 const MavlinkParameterPanel = lazy(loadMavlinkParameterPanel);
+const LogParameterPanel = lazy(loadLogParameterPanel);
 const HammerTuningPanel = lazy(loadHammerTuningPanel);
 const HammerRadioPanel = lazy(loadHammerRadioPanel);
 const HammerActuatorPanel = lazy(loadHammerActuatorPanel);
@@ -59,6 +61,10 @@ export function ProtocolSessionPanel({
 
 export function MavlinkParameterSessionPanel({ sessionId }: SessionPanelRenderProps) {
   return <MavlinkParameterPanel sessionId={sessionId} />;
+}
+
+export function LogParameterSessionPanel({ sessionId }: SessionPanelRenderProps) {
+  return <LogParameterPanel sessionId={sessionId} />;
 }
 
 export function HammerTuningSessionPanel({ sessionId }: SessionPanelRenderProps) {

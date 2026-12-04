@@ -1,8 +1,8 @@
 import type { ParameterMetadata, ParameterValue } from '../../../models/parameters';
-import type { MavlinkParameterValue } from '../../../models/session';
+import type { ParameterRecord } from '../../../models/parameters';
 
 const HAMMER_TYPES: Record<string, string> = { '1': 'bool', '2': 'int32', '3': 'uint32', '4': 'int64', '5': 'uint64', '6': 'float32', '7': 'bytes', '8': 'string' };
-export function parameterType(param: MavlinkParameterValue): string {
+export function parameterType(param: ParameterRecord): string {
   return param.protocol === 'hammer' ? HAMMER_TYPES[param.paramType.replace('HAMMER_PARAM_TYPE_', '')] ?? 'unknown'
     : param.paramType.replace('MAV_PARAM_TYPE_', '').replace('REAL', 'FLOAT').toLowerCase();
 }
@@ -16,7 +16,7 @@ export function hammerParameterWireValue(value: ParameterValue): ParameterValue 
   return Object.is(value, -0) ? '-0' : value;
 }
 
-export function parseParameterDraft(param: MavlinkParameterValue, metadata: ParameterMetadata, draft: string): ParameterValue {
+export function parseParameterDraft(param: ParameterRecord, metadata: ParameterMetadata, draft: string): ParameterValue {
   const type = parameterType(param);
   const array = (param.elementCount ?? 1) > 1 && type !== 'string' || type === 'bytes';
   let input: unknown;

@@ -35,6 +35,24 @@ pub(super) fn encode(
     Ok(frame)
 }
 
+/// PX4 bootloader end-of-command byte. Every PX4 command, including chip erase,
+/// runs only after this byte, so a probe without it cannot act on a PX4 board.
+const PX4_EOC: u8 = 0x20;
+
+/// A GET_INFO frame safe to send to an unknown serial port. Discovery probes
+/// every candidate port, which may be a PX4 bootloader, so the sequence number
+/// is advanced until neither it nor the header CRC contains the PX4 EOC byte.
+pub(super) fn probe_frame(first_sequence: u32) -> Result<(u32, Vec<u8>)> {
+    let mut sequence = first_sequence;
+    loop {
+        let frame = encode(GET_INFO, sequence, 0, &[])?;
+        if !frame.contains(&PX4_EOC) {
+            return Ok((sequence, frame));
+        }
+        sequence = sequence.wrapping_add(1);
+    }
+}
+
 #[derive(Default)]
 struct Decoder {
     bytes: Vec<u8>,
@@ -165,17 +183,7 @@ impl<P: Read + Write, C: Clock> Client<P, C> {
             if attempt > 0 {
                 self.quiet();
             }
-            let result = self
-                .exchange(&frame, command, sequence, transfer_id, timeout)
-                .and_then(|reply| {
-                    if reply.status == 1 {
-                        Err(Error::Protocol(
-                            "Device rejected the FWUP frame CRC or format".into(),
-                        ))
-                    } else {
-                        Ok(reply)
-                    }
-                });
+            let result = self.exchange(&frame, command, sequence, transfer_id, timeout);
             match result {
                 Ok(reply) => return Ok(reply),
                 Err(error)
@@ -189,6 +197,16 @@ impl<P: Read + Write, C: Clock> Client<P, C> {
             }
         }
         unreachable!()
+    }
+
+    pub fn probe_info(&mut self, timeout: Duration, cancel: &AtomicBool) -> Result<DeviceInfo> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
+        let (sequence, frame) = probe_frame(self.sequence)?;
+        self.sequence = sequence.wrapping_add(1);
+        let reply = self.exchange(&frame, GET_INFO, sequence, 0, timeout)?;
+        Self::decode_info(reply)
     }
 
     fn exchange(
@@ -240,6 +258,11 @@ impl<P: Read + Write, C: Clock> Client<P, C> {
                 {
                     return Err(Error::Protocol("GET_INFO transfer IDs disagree".into()));
                 }
+                if status == 1 {
+                    return Err(Error::Protocol(
+                        "Device rejected the FWUP frame CRC or format".into(),
+                    ));
+                }
                 return Ok(Reply {
                     transfer_id: frame.transfer_id,
                     status,
@@ -273,7 +296,10 @@ impl<P: Read + Write, C: Clock> Client<P, C> {
     }
 
     pub fn get_info(&mut self, cancel: &AtomicBool) -> Result<DeviceInfo> {
-        let reply = self.request(GET_INFO, 0, &[], cancel)?;
+        Self::decode_info(self.request(GET_INFO, 0, &[], cancel)?)
+    }
+
+    fn decode_info(reply: Reply) -> Result<DeviceInfo> {
         reply.check()?;
         let bytes = &reply.payload;
         Ok(DeviceInfo {

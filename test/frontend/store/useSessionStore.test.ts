@@ -1,3 +1,4 @@
+import { RawFrameBuffer } from '@src/data/RawFrameBuffer';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { RawFrameEvent, SessionConfig } from '@src/models/session';
 import { useSessionStore } from '@src/store/useSessionStore';
@@ -32,8 +33,8 @@ describe('terminal connection state', () => {
         raw: liveSession('raw', 'raw'),
       },
       rawFramesBySession: {
-        terminal: [rawFrame('terminal')],
-        raw: [rawFrame('raw')],
+        terminal: RawFrameBuffer.empty.append([rawFrame('terminal')]),
+        raw: RawFrameBuffer.empty.append([rawFrame('raw')]),
       },
       sessionStatusById: {},
     });
@@ -45,7 +46,7 @@ describe('terminal connection state', () => {
       status: 'connecting',
     });
 
-    expect(useSessionStore.getState().rawFramesBySession.terminal).toEqual([]);
+    expect(useSessionStore.getState().rawFramesBySession.terminal).toHaveLength(0);
   });
 
   it('keeps the existing raw-console reconnect history behavior', () => {

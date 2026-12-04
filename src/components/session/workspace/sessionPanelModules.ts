@@ -20,6 +20,7 @@ export const loadDecodedMessagesPanel = cachedLoader(() => import('../DecodedMes
 export const loadPlotPanel = cachedLoader(() => import('../PlotPanel'));
 export const loadProtocolPanelHost = cachedLoader(() => import('../ProtocolPanelHost'));
 export const loadMavlinkParameterPanel = cachedLoader(() => import('../mavlink/MavlinkParameterPanel'));
+export const loadLogParameterPanel = cachedLoader(() => import('../parameters/LogParameterPanel'));
 export const loadHammerTuningPanel = cachedLoader(() => import('../mavlink/hammer/HammerTuningPanel'));
 export const loadHammerRadioPanel = cachedLoader(() => import('../mavlink/hammer/HammerRadioPanel'));
 export const loadHammerActuatorPanel = cachedLoader(() => import('../mavlink/hammer/HammerActuatorPanel'));
@@ -38,6 +39,7 @@ export const preloadDecodedMessagesPanel = createPreloader(loadDecodedMessagesPa
 export const preloadPlotPanel = createPreloader(loadPlotPanel);
 export const preloadProtocolPanelHost = createPreloader(loadProtocolPanelHost);
 export const preloadMavlinkParameterPanel = createPreloader(loadMavlinkParameterPanel);
+export const preloadLogParameterPanel = createPreloader(loadLogParameterPanel);
 export const preloadHammerTuningPanel = createPreloader(loadHammerTuningPanel);
 export const preloadHammerRadioPanel = createPreloader(loadHammerRadioPanel);
 export const preloadHammerActuatorPanel = createPreloader(loadHammerActuatorPanel);

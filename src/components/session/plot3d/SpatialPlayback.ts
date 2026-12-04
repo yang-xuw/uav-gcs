@@ -31,14 +31,16 @@ export class SpatialPlayback {
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   setCallbacks(render: typeof this.render, save: typeof this.save): void { this.render = render; this.save = save; }
 
-  sync(source: string, range: PlotAxisRange | null, config: Pick<SpatialPlotConfig, 'timeSeconds' | 'speed' | 'followLive'>, live: boolean): void {
+  sync(source: string, range: PlotAxisRange | null, config: Pick<SpatialPlotConfig, 'timeSeconds' | 'speed' | 'followLive'>, live: boolean,
+    applyPosition = false): void {
     const changed = source !== this.source;
     if (changed) { this.stopFrame(); this.initialized = false; }
     this.source = source; this.range = range; this.live = live;
     if (!range) {
       this.stopFrame(); this.initialized = false;
       this.state = { timeSeconds: null, speed: config.speed, followLive: live && config.followLive, playing: false };
-    } else if (!this.initialized) {
+    } else if (!this.initialized || applyPosition) {
+      this.stopFrame();
       const followLive = live && config.followLive;
       this.state = { timeSeconds: followLive ? range.max : this.clamp(config.timeSeconds ?? range.min),
         speed: config.speed, followLive, playing: false };

@@ -1,10 +1,13 @@
 mod archive;
+mod automation;
 extern crate mavlink as mavlink_core;
 mod bootloader;
 mod cdc_firmware;
 mod documents;
+mod lan_transfer;
 mod parameter_files;
 mod protocol;
+mod serial_probe;
 mod session;
 mod transport;
 
@@ -21,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 const SESSION_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -30,6 +33,7 @@ const SESSION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 struct SerialPortInfo {
     name: String,
     port_type: String,
+    usb: bool,
 }
 
 #[tauri::command]
@@ -64,6 +68,7 @@ fn list_serial_ports() -> Vec<SerialPortInfo> {
             .map(|p| SerialPortInfo {
                 name: p.port_name.clone(),
                 port_type: serial_port_label(&p),
+                usb: matches!(p.port_type, SerialPortType::UsbPort(_)),
             })
             .collect(),
         Err(e) => {
@@ -135,8 +140,9 @@ async fn connect_session(
     session_mgr: State<'_, SessionManager>,
     app_handle: AppHandle,
     session_id: String,
+    document_path: Option<String>,
 ) -> Result<(), String> {
-    let startup = session_mgr.start_connect_session(&session_id, app_handle)?;
+    let startup = session_mgr.start_connect_session(&session_id, app_handle, document_path)?;
     match tokio::time::timeout(SESSION_STARTUP_TIMEOUT, startup).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(format!(
@@ -181,8 +187,9 @@ fn send_session_bytes(
     session_mgr: State<'_, SessionManager>,
     session_id: String,
     bytes: Vec<u8>,
+    generation: Option<u64>,
 ) -> Result<(), String> {
-    session_mgr.send_session_bytes(&session_id, bytes)
+    session_mgr.send_session_bytes(&session_id, bytes, generation)
 }
 
 #[tauri::command]
@@ -193,8 +200,16 @@ fn start_session_repeat_send(
     count: u64,
     interval_ms: u64,
     run_id: u64,
+    generation: Option<u64>,
 ) -> Result<(), String> {
-    session_mgr.start_session_repeat_send(&session_id, bytes, count, interval_ms, run_id)
+    session_mgr.start_session_repeat_send(
+        &session_id,
+        bytes,
+        count,
+        interval_ms,
+        run_id,
+        generation,
+    )
 }
 
 #[tauri::command]
@@ -232,6 +247,55 @@ async fn query_session_message(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageExportRecord {
+    message: session::types::DecodedMessage,
+    // A decimal string preserves the log's u64 clock across the JS boundary.
+    timestamp_us: String,
+    record_index: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageExportPage {
+    records: Vec<MessageExportRecord>,
+    record_count: u64,
+}
+
+#[tauri::command]
+async fn query_message_export_page(
+    session_mgr: State<'_, SessionManager>,
+    mut request: SessionMessageQueryRequest,
+) -> Result<MessageExportPage, String> {
+    let mut index = request
+        .record_index
+        .ok_or("Export requires a record index")?;
+    let mut records = Vec::new();
+    let mut bytes = 0;
+    loop {
+        let response = query_session_message(session_mgr.clone(), request.clone()).await?;
+        let record_count = response.record_count;
+        let record = MessageExportRecord {
+            message: response.message,
+            record_index: response.record_index,
+            timestamp_us: response.timestamp_us.to_string(),
+        };
+        bytes += serde_json::to_vec(&record)
+            .map_err(|e| e.to_string())?
+            .len();
+        records.push(record);
+        index += 1;
+        if index >= record_count || records.len() >= 128 || bytes >= 256 * 1024 {
+            return Ok(MessageExportPage {
+                records,
+                record_count,
+            });
+        }
+        request.record_index = Some(index);
+    }
+}
+
 // --- Bootloader state and commands ---
 
 struct DetectionTask {
@@ -243,8 +307,7 @@ pub struct BootloaderState {
     lifecycle_lock: Mutex<()>,
     detection_task: Mutex<Option<DetectionTask>>,
     detected_connection: bootloader::SharedBootloaderConnection,
-    flash_cancel_flag: Arc<AtomicBool>,
-    flash_running: Arc<AtomicBool>,
+    flash: Arc<bootloader::FlashState>,
 }
 
 impl Default for BootloaderState {
@@ -259,8 +322,7 @@ impl BootloaderState {
             lifecycle_lock: Mutex::new(()),
             detection_task: Mutex::new(None),
             detected_connection: Arc::new(Mutex::new(None)),
-            flash_cancel_flag: Arc::new(AtomicBool::new(false)),
-            flash_running: Arc::new(AtomicBool::new(false)),
+            flash: Arc::new(bootloader::FlashState::default()),
         }
     }
 
@@ -302,10 +364,11 @@ fn start_bootloader_detection(
     if cdc_state.is_running() {
         return Err("A CDC firmware task is already active".into());
     }
-    if bootloader_state.flash_running.load(Ordering::SeqCst) {
+    if bootloader_state.flash.is_running() {
         return Err("Cannot scan for a bootloader while firmware flashing is active".into());
     }
 
+    cdc_state.stop_detection(true);
     bootloader_state.stop_detection(true)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let handle = bootloader::run_detection_loop(
@@ -334,13 +397,31 @@ fn stop_bootloader_detection(state: State<'_, BootloaderState>) -> Result<(), St
 }
 
 #[tauri::command]
+fn bootloader_flash_status(state: State<'_, BootloaderState>) -> Option<bootloader::FlashProgress> {
+    state.flash.snapshot()
+}
+
+#[tauri::command]
 fn flash_bootloader_firmware(
     app_handle: AppHandle,
     port_name: Option<String>,
     file_path: String,
+    expected_board_id: Option<u32>,
+    task_id: Option<String>,
     bootloader_state: State<'_, BootloaderState>,
     cdc_state: State<'_, cdc_firmware::CdcFirmwareState>,
 ) -> Result<(), String> {
+    let exact_port = task_id.is_some();
+    if exact_port
+        && (port_name
+            .as_deref()
+            .map_or(true, |port| port.trim().is_empty())
+            || expected_board_id.is_none())
+    {
+        return Err(
+            "Provide an explicit serial port and PX4 board ID for the firmware task".into(),
+        );
+    }
     let path = PathBuf::from(&file_path);
     if !path.exists() {
         return Err(format!("Firmware file not found: {}", file_path));
@@ -360,17 +441,11 @@ fn flash_bootloader_firmware(
     if cdc_state.is_running() {
         return Err("A CDC firmware task is already active".into());
     }
-    bootloader_state
-        .flash_running
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .map_err(|_| "Firmware flashing is already active".to_string())?;
-
-    if let Err(error) = bootloader_state.stop_detection(false) {
-        bootloader_state
-            .flash_running
-            .store(false, Ordering::SeqCst);
-        return Err(error);
+    if bootloader_state.flash.is_running() {
+        return Err("Firmware flashing is already active".into());
     }
+    cdc_state.stop_detection(true);
+    bootloader_state.stop_detection(false)?;
 
     let retained_connection = bootloader::take_retained_connection(
         &bootloader_state.detected_connection,
@@ -384,74 +459,60 @@ fn flash_bootloader_firmware(
             .take();
     }
 
-    bootloader_state
-        .flash_cancel_flag
-        .store(false, Ordering::SeqCst);
-    let cancel = bootloader_state.flash_cancel_flag.clone();
-    let flash_running = bootloader_state.flash_running.clone();
+    bootloader_state.flash.begin(&app_handle, task_id);
+    let flash = bootloader_state.flash.clone();
     let handle = app_handle.clone();
 
-    std::thread::spawn(move || {
-        let result = bootloader::flash_firmware(
-            port_name.as_deref(),
-            &path,
-            &handle,
-            &cancel,
-            Default::default(),
-            retained_connection,
-        );
-
-        flash_running.store(false, Ordering::SeqCst);
-        match result {
-            Ok(outcome) => {
-                let message = format!(
-                    "Flash complete. {} bytes written, rebooting.",
-                    outcome.bytes_written
-                );
-                bootloader::emit_log(&handle, "info", "done", &message);
-                let _ = handle.emit(
-                    "flash-progress",
-                    bootloader::FlashProgress {
-                        stage: "done".into(),
-                        percent: 100.0,
-                        message,
+    let spawned = std::thread::Builder::new()
+        .name("px4-firmware".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                bootloader::flash_firmware(
+                    port_name.as_deref(),
+                    &path,
+                    &handle,
+                    &flash,
+                    bootloader::FlashFlags {
+                        expected_board_id,
+                        exact_port,
                     },
-                );
+                    retained_connection,
+                )
+            }));
+            match result {
+                Ok(Ok(outcome)) => {
+                    let message = format!(
+                        "Flash complete: {} bytes written and verified. The board is rebooting.",
+                        outcome.bytes_written
+                    );
+                    flash.finish(&handle, "done", "info", &message);
+                }
+                Ok(Err(BootloaderError::Cancelled)) => {
+                    flash.finish(&handle, "cancelled", "warn", "Firmware flash cancelled.")
+                }
+                Ok(Err(error)) => flash.finish(&handle, "error", "error", &error.to_string()),
+                Err(_) => flash.finish(
+                    &handle,
+                    "error",
+                    "error",
+                    "PX4 firmware worker stopped unexpectedly.",
+                ),
             }
-            Err(e) => {
-                let level = if matches!(&e, BootloaderError::Cancelled) {
-                    "warn"
-                } else {
-                    "error"
-                };
-                let msg = match &e {
-                    BootloaderError::Io(io_err) => format!("Serial I/O error: {}", io_err),
-                    BootloaderError::Protocol(p) => p.clone(),
-                    BootloaderError::CrcMismatch { local, board } => {
-                        format!("CRC mismatch: local=0x{:08X}, board=0x{:08X}", local, board)
-                    }
-                    BootloaderError::Cancelled => "Flash cancelled by user".into(),
-                };
-                bootloader::emit_log(&handle, level, "error", &msg);
-                let _ = handle.emit(
-                    "flash-progress",
-                    bootloader::FlashProgress {
-                        stage: "error".into(),
-                        percent: 0.0,
-                        message: msg,
-                    },
-                );
-            }
-        }
-    });
+        });
+    if let Err(error) = spawned {
+        let message = format!("Could not start PX4 firmware worker: {error}");
+        bootloader_state
+            .flash
+            .finish(&app_handle, "error", "error", &message);
+        return Err(message);
+    }
 
     Ok(())
 }
 
 #[tauri::command]
-fn cancel_bootloader_flash(state: State<'_, BootloaderState>) -> Result<(), String> {
-    state.flash_cancel_flag.store(true, Ordering::SeqCst);
-    Ok(())
+fn cancel_bootloader_flash(state: State<'_, BootloaderState>, task_id: Option<String>) {
+    state.flash.cancel(task_id.as_deref());
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -460,9 +521,23 @@ pub fn run() {
         .manage(BootloaderState::new())
         .manage(cdc_firmware::CdcFirmwareState::default())
         .manage(SessionManager::new())
-        .manage(archive::ArchiveWrites::default())
+        .manage(archive::DocumentWrites::default())
+        .manage(automation::Automation::default())
+        .on_window_event(|window, event| {
+            if window.label() == automation::MAIN_WINDOW
+                && matches!(event, tauri::WindowEvent::Destroyed)
+            {
+                window.state::<automation::Automation>().stop();
+                if let Some(transfers) = window.try_state::<Arc<lan_transfer::TransferService>>() {
+                    transfers.shutdown();
+                }
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            if let Err(error) = lan_transfer::commands::install(app) {
+                log::warn!("Could not initialize LAN transfer: {error}");
+            }
             match app.path().app_cache_dir() {
                 Ok(root) => {
                     protocol::mavlink::configure_parameter_cache(root.join("hammer-parameters"))
@@ -488,6 +563,36 @@ pub fn run() {
             list_serial_ports,
             acknowledge_session_events,
             session_delivery_stats,
+            automation::mcp_register_tools,
+            automation::mcp_start,
+            automation::mcp_status,
+            automation::mcp_stop,
+            automation::mcp_grant_client,
+            automation::mcp_revoke_client,
+            automation::mcp_update_client,
+            automation::mcp_review_permission_request,
+            automation::mcp_decide_permission_request,
+            automation::mcp_validate_path,
+            automation::mcp_finish_call,
+            lan_transfer::commands::lan_transfer_status,
+            lan_transfer::commands::lan_transfer_play_notification,
+            lan_transfer::commands::lan_transfer_set_receiving,
+            lan_transfer::commands::lan_transfer_cancel,
+            lan_transfer::commands::lan_transfer_retry,
+            lan_transfer::commands::lan_transfer_describe_paths,
+            lan_transfer::commands::lan_transfer_share,
+            lan_transfer::commands::lan_transfer_stop_share,
+            lan_transfer::commands::lan_chat_history,
+            lan_transfer::commands::lan_chat_send_message,
+            lan_transfer::commands::lan_chat_retry_message,
+            lan_transfer::commands::lan_chat_send_files,
+            lan_transfer::commands::lan_chat_accept_transfer,
+            lan_transfer::commands::lan_chat_set_alias,
+            lan_transfer::commands::lan_chat_set_auto_receive,
+            lan_transfer::commands::lan_chat_mark_read,
+            lan_transfer::commands::lan_chat_add_address,
+            lan_transfer::commands::lan_chat_open_transfer,
+            lan_transfer::commands::lan_chat_open_folder,
             // Generic session commands
             list_parsers,
             create_session,
@@ -500,11 +605,13 @@ pub fn run() {
             stop_session_repeat_send,
             send_session_protocol_command,
             query_session_message,
+            query_message_export_page,
+            archive::begin_message_export,
             documents::ensure_session_archive_directory,
             archive::begin_session_archive_write,
-            archive::append_session_archive_write,
-            archive::finish_session_archive_write,
-            archive::abort_session_archive_write,
+            archive::append_document_write,
+            archive::finish_document_write,
+            archive::abort_document_write,
             documents::load_session_archive,
             documents::inspect_document_path,
             documents::reveal_document_location,
@@ -518,12 +625,15 @@ pub fn run() {
             // Bootloader
             start_bootloader_detection,
             stop_bootloader_detection,
+            bootloader_flash_status,
             flash_bootloader_firmware,
             cancel_bootloader_flash,
             cdc_firmware::runtime::inspect_cdc_firmware_package,
             cdc_firmware::runtime::cdc_firmware_status,
             cdc_firmware::runtime::start_cdc_firmware_task,
             cdc_firmware::runtime::cancel_cdc_firmware_task,
+            cdc_firmware::runtime::start_cdc_detection,
+            cdc_firmware::runtime::stop_cdc_detection,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

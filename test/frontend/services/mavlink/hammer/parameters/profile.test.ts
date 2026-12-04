@@ -16,7 +16,7 @@ describe('parameter difference files', () => {
     expect(restore.writes).toHaveLength(1);
     expect(restore.unchangedReadOnly).toBe(1);
     expect(restore.issues).toEqual([]);
-    expect(() => createParameterProfile([{ ...params[0], value: null }], null, 'all')).toThrow('current value');
+    expect(() => createParameterProfile([{ ...params[0], value: null }], null, 'all')).toThrow('parameter value');
   });
 
   it('compares FLOAT32 values at their actual precision without an epsilon', () => {

@@ -18,6 +18,7 @@ export interface AppPreferences {
   theme: ThemePreference;
   restoreWorkspace: boolean;
   autoRecoveryEnabled: boolean;
+  mcpAutoStart: boolean;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
   plot3DWorldFrame: WorldFrame;
@@ -31,6 +32,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   theme: 'system',
   restoreWorkspace: false,
   autoRecoveryEnabled: false,
+  mcpAutoStart: true,
   sidebarCollapsed: false,
   sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   plot3DWorldFrame: 'ned',
@@ -83,6 +85,7 @@ export function loadAppPreferences(): AppPreferences {
     autoRecoveryEnabled: typeof stored.autoRecoveryEnabled === 'boolean'
       ? stored.autoRecoveryEnabled
       : DEFAULT_APP_PREFERENCES.autoRecoveryEnabled,
+    mcpAutoStart: typeof stored.mcpAutoStart === 'boolean' ? stored.mcpAutoStart : DEFAULT_APP_PREFERENCES.mcpAutoStart,
     sidebarCollapsed: typeof stored.sidebarCollapsed === 'boolean'
       ? stored.sidebarCollapsed
       : DEFAULT_APP_PREFERENCES.sidebarCollapsed,

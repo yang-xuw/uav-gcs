@@ -114,6 +114,7 @@ export const createRuntimeSlice: StateCreator<SessionState, [], [], Actions> = (
 
       return {
         repeatSendBySession: withoutKey(s.repeatSendBySession, event.sessionId),
+        repeatSendResultBySession: { ...s.repeatSendResultBySession, [event.sessionId]: event },
         workspaceErrorsBySession: event.status === 'error'
           ? {
             ...s.workspaceErrorsBySession,

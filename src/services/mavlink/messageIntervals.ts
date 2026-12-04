@@ -77,7 +77,7 @@ export function messageRateAvailableAfter(target: MessageRateTarget, state: Sess
   }, 0);
 }
 
-export async function setMessageInterval(target: MessageRateTarget, intervalUs: number): Promise<void> {
+export async function setMessageInterval(target: MessageRateTarget, intervalUs: number): Promise<string> {
   const unavailable = messageRateUnavailable(target);
   if (unavailable) throw new Error(unavailable);
   if (!Number.isInteger(intervalUs) || intervalUs > MAX_MESSAGE_INTERVAL_US
@@ -129,4 +129,5 @@ export async function setMessageInterval(target: MessageRateTarget, intervalUs: 
       current.applyMessageIntervals([{ ...request, state: 'unconfirmed', message: String(failure), timestampMs: Date.now() }]);
     }
   }
+  return request.requestId;
 }

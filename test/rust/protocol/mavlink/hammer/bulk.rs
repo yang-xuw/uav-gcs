@@ -327,7 +327,7 @@ fn retries_keep_identical_snapshot_and_page_frames_and_cancel_waits_for_the_pend
         adapter.on_idle(pending.sent_at + 2001).pending_tx,
         output.pending_tx
     );
-    adapter.cancel_parameter_refresh().unwrap();
+    adapter.cancel_parameter_refresh(None).unwrap();
     assert!(adapter.parameters.hammer.busy());
     let output = receive(&mut adapter, device.reply(&page));
     assert!(output.pending_tx.is_empty());

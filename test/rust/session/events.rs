@@ -67,6 +67,24 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
             );
         };
     }
+    let log_snapshot = LogParameterSnapshot {
+        session_id: "s".into(),
+        snapshot_id: "120".into(),
+        timestamp_us: "2000001".into(),
+        parameters: vec![LogParameterValue {
+            name: "debug.counter".into(),
+            parameter_id: 42,
+            protocol: "hammer",
+            param_type: "HAMMER_PARAM_TYPE_5".into(),
+            element_count: 1,
+            value_size: 8,
+            value: json!(u64::MAX.to_string()),
+            read_error: None,
+        }],
+    };
+    for chunk in snapshot_chunks(&log_snapshot) {
+        event!("session-log-parameter-snapshot", chunk);
+    }
     event!(
         "session-mavlink-param-activity",
         vec![MavlinkParameterActivityEvent {
@@ -612,4 +630,37 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
         saved, source,
         "Rust IPC changed: update the contract fixture and run frontend typecheck/tests"
     );
+}
+
+#[test]
+fn log_snapshot_chunks_preserve_order_and_stay_under_the_delivery_limit() {
+    use crate::session::types::{LogParameterSnapshot, LogParameterValue};
+    let snapshot = LogParameterSnapshot {
+        session_id: "s".into(),
+        snapshot_id: "123".into(),
+        timestamp_us: "1000000".into(),
+        parameters: (1..600)
+            .map(|id| LogParameterValue {
+                name: format!("value.{id}"),
+                parameter_id: id,
+                protocol: "hammer",
+                param_type: "HAMMER_PARAM_TYPE_7".into(),
+                element_count: 4000,
+                value_size: 4000,
+                value: serde_json::json!(vec![255; 4000]),
+                read_error: None,
+            })
+            .collect(),
+    };
+    let chunks = snapshot_chunks(&snapshot);
+    assert!(chunks.len() > 2);
+    let mut offset = 0;
+    for chunk in chunks {
+        assert_eq!(chunk.offset, offset);
+        assert_eq!(chunk.total_count, 599);
+        assert_eq!(chunk.parameters[0].parameter_id, (offset + 1) as u16);
+        assert!(serde_json::to_vec(&chunk).unwrap().len() < 600 * 1024);
+        offset += chunk.parameters.len();
+    }
+    assert_eq!(offset, 599);
 }

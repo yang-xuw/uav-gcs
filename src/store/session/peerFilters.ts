@@ -2,7 +2,6 @@ import type { ChannelSampleMap } from '../../data/ChannelSampleBuffer';
 import type {
   ChannelDescriptor,
   MavlinkParameterValue,
-  RawFrameEvent,
   RemoteLogDeleteProgress,
   RemoteLogDownloadProgress,
   RemoteLogEntry,
@@ -15,14 +14,6 @@ export function matchesPeerFilter(
   selectedPeerId: string | null | undefined,
 ): boolean {
   return !selectedPeerId || itemPeerId === selectedPeerId;
-}
-
-export function filterRawFramesByPeer(
-  frames: RawFrameEvent[],
-  selectedPeerId: string | null | undefined,
-): RawFrameEvent[] {
-  if (!selectedPeerId) return frames;
-  return frames.filter((frame) => matchesPeerFilter(frame.peerId, selectedPeerId));
 }
 
 export function filterDecodedGroupsByPeer(

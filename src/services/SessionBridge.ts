@@ -6,8 +6,8 @@ import { hammerParameterWireValue } from './mavlink/parameters/valueDraft';
 
 import type {
   AppRuntimeInfo,
+  DecodedMessage,
   DocumentPathInfo,
-  LoadSessionArchiveResult,
   MavlinkParameterSetRequest,
   ParserDescriptor,
   ProtocolCommandRequest,
@@ -47,16 +47,16 @@ export function removeSession(sessionId: string): Promise<void> {
   return invoke('remove_session', { sessionId });
 }
 
-export function connectSession(sessionId: string): Promise<void> {
-  return invoke('connect_session', { sessionId });
+export function connectSession(sessionId: string, documentPath?: string): Promise<void> {
+  return invoke('connect_session', { sessionId, ...(documentPath === undefined ? {} : { documentPath }) });
 }
 
 export function disconnectSession(sessionId: string): Promise<void> {
   return invoke('disconnect_session', { sessionId });
 }
 
-export function sendSessionBytes(sessionId: string, bytes: number[]): Promise<void> {
-  return invoke('send_session_bytes', { sessionId, bytes });
+export function sendSessionBytes(sessionId: string, bytes: number[], generation?: number): Promise<void> {
+  return invoke('send_session_bytes', { sessionId, bytes, generation });
 }
 
 export function startSessionRepeatSend(
@@ -65,6 +65,7 @@ export function startSessionRepeatSend(
   count: number,
   intervalMs: number,
   runId: number,
+  generation?: number,
 ): Promise<void> {
   return invoke('start_session_repeat_send', {
     sessionId,
@@ -72,6 +73,7 @@ export function startSessionRepeatSend(
     count,
     intervalMs,
     runId,
+    generation,
   });
 }
 
@@ -95,20 +97,22 @@ export function beginSessionArchiveWrite(target: { path: string; } | { recoveryS
   return invoke('begin_session_archive_write', target);
 }
 
-export function appendSessionArchiveWrite(writeId: number, chunk: string): Promise<void> {
-  return invoke('append_session_archive_write', { writeId, chunk });
+export function appendDocumentWrite(writeId: number, chunk: string): Promise<void> {
+  return invoke('append_document_write', { writeId, chunk });
 }
 
-export function finishSessionArchiveWrite(writeId: number): Promise<SaveSessionArchiveResult> {
-  return invoke('finish_session_archive_write', { writeId });
+export function finishDocumentWrite(writeId: number): Promise<SaveSessionArchiveResult> {
+  return invoke('finish_document_write', { writeId });
 }
 
-export function abortSessionArchiveWrite(writeId: number): Promise<void> {
-  return invoke('abort_session_archive_write', { writeId });
+export function abortDocumentWrite(writeId: number): Promise<void> {
+  return invoke('abort_document_write', { writeId });
 }
 
-export function loadSessionArchive(path: string): Promise<LoadSessionArchiveResult> {
-  return invoke('load_session_archive', { path });
+export async function loadSessionArchive(path: string): Promise<ArrayBuffer> {
+  // Tauri's postMessage fallback can deliver raw responses as an array of bytes.
+  const payload = await invoke<ArrayBuffer | number[]>('load_session_archive', { path });
+  return Array.isArray(payload) ? Uint8Array.from(payload).buffer : payload;
 }
 
 export function inspectDocumentPath(path: string): Promise<DocumentPathInfo> {
@@ -167,6 +171,7 @@ export interface RemoteLogTarget {
   generation: number;
   systemId?: number;
   componentId?: number;
+  peerConnectedAtMs?: number;
   protocol?: 'ftp' | 'standard';
 }
 
@@ -194,7 +199,7 @@ export function downloadMavlinkRemoteLog(
 export function cancelMavlinkRemoteLogDownload(
   sessionId: string,
   peerId?: string,
-  target?: RemoteLogTarget,
+  target?: RemoteLogTarget & { logId?: number; },
 ): Promise<void> {
   const { generation, ...payload } = target ?? {};
   return sendSessionProtocolCommand({ sessionId, peerId, generation, commandId: 'mavlink.logs.cancel', ...(target ? { payload } : {}) });
@@ -216,22 +221,31 @@ export function deleteMavlinkRemoteLogs(
   });
 }
 
-export function refreshMavlinkParams(sessionId: string, peerId?: string, target?: { systemId?: number; componentId?: number; protocol?: 'auto' | 'standard' | 'hammer' }): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.params.refresh', ...(target ? { payload: target } : {}) });
+interface ParameterRefreshAddress {
+  systemId: number;
+  componentId: number;
+  requestId: string;
+  peerConnectedAtMs?: number;
 }
 
-export function cancelMavlinkParameterRefresh(sessionId: string, peerId?: string): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.params.cancel' });
+export function refreshMavlinkParams(sessionId: string, peerId?: string, target?: Partial<ParameterRefreshAddress> & { protocol?: 'auto' | 'standard' | 'hammer'; }, generation?: number): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, peerId, generation, commandId: 'mavlink.params.refresh', ...(target ? { payload: target } : {}) });
+}
+
+export function cancelMavlinkParameterRefresh(sessionId: string, peerId?: string, target?: ParameterRefreshAddress, generation?: number): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, peerId, generation, commandId: 'mavlink.params.cancel', ...(target ? { payload: { ...target } } : {}) });
 }
 
 export function setMavlinkParam(
   sessionId: string,
   payload: MavlinkParameterSetRequest,
   peerId?: string,
+  generation?: number,
 ): Promise<void> {
   return sendSessionProtocolCommand({
     sessionId,
     peerId,
+    generation,
     commandId: 'mavlink.params.set',
     payload: { ...payload, value: payload.protocol === 'hammer' ? hammerParameterWireValue(payload.value) : payload.value },
   });
@@ -239,13 +253,27 @@ export function setMavlinkParam(
 
 export function saveParameterBatch(sessionId: string, target: { peerId?: string; systemId: number; componentId: number }, batchId: string,
   baseline: Array<{ parameterId: number; value: import('../models/parameters').ParameterValue }>,
-  writes: Array<{ parameterId: number; value: import('../models/parameters').ParameterValue }>, metadataHash?: string, purpose?: 'configuration' | 'tuning'): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, peerId: target.peerId, commandId: 'mavlink.params.batch',
+  writes: Array<{ parameterId: number; value: import('../models/parameters').ParameterValue }>, metadataHash?: string, purpose?: 'configuration' | 'tuning',
+  generation?: number): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, peerId: target.peerId, generation, commandId: 'mavlink.params.batch',
     payload: { batchId, systemId: target.systemId, componentId: target.componentId,
       baseline: baseline.map(entry => ({ ...entry, value: hammerParameterWireValue(entry.value) })),
       writes: writes.map(entry => ({ ...entry, value: hammerParameterWireValue(entry.value) })),
       metadataHash, ...(purpose ? { purpose } : {}) } });
 }
-export function cancelParameterBatch(sessionId: string, peerId: string | undefined, batchId: string): Promise<void> {
-  return sendSessionProtocolCommand({ sessionId, peerId, commandId: 'mavlink.params.batch.cancel', payload: { batchId } });
+export function cancelParameterBatch(sessionId: string, peerId: string | undefined, batchId: string, generation?: number): Promise<void> {
+  return sendSessionProtocolCommand({ sessionId, peerId, generation, commandId: 'mavlink.params.batch.cancel', payload: { batchId } });
+}
+
+export function beginMessageExport(path: string): Promise<number> {
+  return invoke('begin_message_export', { path });
+}
+
+export interface MessageExportPage {
+  records: { message: DecodedMessage; recordIndex: number; timestampUs: string; }[];
+  recordCount: number;
+}
+
+export function queryMessageExportPage(request: SessionMessageQueryRequest): Promise<MessageExportPage> {
+  return invoke('query_message_export_page', { request });
 }

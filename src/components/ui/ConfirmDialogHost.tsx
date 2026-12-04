@@ -50,7 +50,7 @@ export default function ConfirmDialogHost() {
             <h2 id={`confirm-title-${current.id}`} className="text-base font-semibold text-slate-100">
               {current.title}
             </h2>
-            <p id={`confirm-message-${current.id}`} className="mt-2 whitespace-pre-line text-sm leading-6 text-slate-400">
+            <p id={`confirm-message-${current.id}`} className="mt-2 max-h-[50vh] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-slate-400">
               {current.message}
             </p>
           </div>

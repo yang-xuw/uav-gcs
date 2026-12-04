@@ -7,6 +7,7 @@ use crate::session::types::{
 
 #[derive(Debug)]
 pub enum ProtocolEvent {
+    LogParameterSnapshot(crate::session::types::LogParameterSnapshot),
     MavlinkAutopilotVersion(MavlinkAutopilotVersionEvent),
     MavlinkParameter(MavlinkParameterValueEvent),
     MavlinkParameterActivity(MavlinkParameterActivityEvent),

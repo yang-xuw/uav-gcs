@@ -1,3 +1,4 @@
+import { RawFrameBuffer } from '../../data/RawFrameBuffer';
 import type { SessionStatusEvent } from '../../models/session';
 import type { ParameterActivity } from '../../models/parameters';
 import { withoutKey } from './buffers';
@@ -40,10 +41,14 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     cacheErrorsBySession: withoutKey(state.cacheErrorsBySession, id),
     channelSamplesBySession: { ...state.channelSamplesBySession, [id]: {} },
     tuningTelemetryBySession: withoutKey(state.tuningTelemetryBySession, id),
+    messageHistoryBySession: withoutKey(state.messageHistoryBySession, id),
     decodedGroupsBySession: { ...state.decodedGroupsBySession, [id]: {} },
     channelDescriptorsBySession: { ...state.channelDescriptorsBySession, [id]: [] },
     mavlinkProtocolStatsBySession: { ...state.mavlinkProtocolStatsBySession, [id]: EMPTY_MAVLINK_PROTOCOL_STATS },
     mavlinkParamsBySession: { ...state.mavlinkParamsBySession, [id]: {} },
+    logParameterSnapshotsBySession: withoutKey(state.logParameterSnapshotsBySession, id),
+    pendingLogParameterSnapshotBySession: withoutKey(state.pendingLogParameterSnapshotBySession, id),
+    selectedLogParameterSnapshotBySession: withoutKey(state.selectedLogParameterSnapshotBySession, id),
     hammerDevicesBySession: withoutKey(state.hammerDevicesBySession, id),
     messageIntervalsBySession: withoutKey(state.messageIntervalsBySession, id),
     parameterActivityBySession: { ...state.parameterActivityBySession, [id]: {} },
@@ -58,8 +63,10 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     workspaceErrorsBySession: withoutKey(state.workspaceErrorsBySession, id),
   } satisfies Partial<SessionState>);
   if (starting || stopped) {
+    patch.pendingLogParameterSnapshotBySession = withoutKey(state.pendingLogParameterSnapshotBySession, id);
     patch.pendingMavlinkParamWritesBySession = withoutKey(state.pendingMavlinkParamWritesBySession, id);
     patch.repeatSendBySession = withoutKey(state.repeatSendBySession, id);
+    patch.repeatSendResultBySession = withoutKey(state.repeatSendResultBySession, id);
   }
   if (stopped && state.parameterActivityBySession[id]) {
     patch.parameterActivityBySession = { ...state.parameterActivityBySession, [id]: Object.fromEntries(
@@ -92,11 +99,11 @@ export function sessionStatusPatch(state: SessionState, event: SessionStatusEven
     };
   }
   if (file && event.status === 'loading') {
-    patch.rawFramesBySession = { ...state.rawFramesBySession, [id]: [] };
+    patch.rawFramesBySession = { ...state.rawFramesBySession, [id]: RawFrameBuffer.empty };
     patch.logsBySession = { ...state.logsBySession, [id]: [] };
     patch.sessionStartedAtMsById = { ...state.sessionStartedAtMsById, [id]: 0 };
   } else if (starting && state.sessionsById[id].parser.id === 'terminal') {
-    patch.rawFramesBySession = { ...state.rawFramesBySession, [id]: [] };
+    patch.rawFramesBySession = { ...state.rawFramesBySession, [id]: RawFrameBuffer.empty };
   }
   if (event.status === 'connected') patch.sessionStartedAtMsById = { ...state.sessionStartedAtMsById, [id]: Date.now() };
   if (file && event.status === 'ready' && state.plotUiBySession[id]) {

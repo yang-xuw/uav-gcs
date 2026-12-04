@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react';
+import { consumeSessionDraft, sessionDraft, useDeviceHandoffStore } from '../../services/automation/deviceHandoffs';
+import { requireLiveSession } from '../../services/automation/deviceTarget';
+import { consolePayloadBytes, nextRepeatRunId, normalizeConsoleHex } from '../../services/consoleTransmission';
 import {
   sendSessionBytes,
   startSessionRepeatSend,
   stopSessionRepeatSend,
 } from '../../services/SessionBridge';
 import { useSessionStore } from '../../store/useSessionStore';
-
-const textEncoder = new TextEncoder();
+import OperatorDraftReview from './shared/OperatorDraftReview';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -23,8 +25,9 @@ interface Props {
 export default function SendComposer({ sessionId }: Props) {
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const config = useSessionStore((s) => s.sessionsById[sessionId] ?? null);
+  const generation = useSessionStore((s) => s.sessionGenerationById[sessionId] ?? 0);
+  const draft = useDeviceHandoffStore(state => sessionDraft(state, 'raw', sessionId, generation));
   const repeatSend = useSessionStore((s) => s.repeatSendBySession[sessionId] ?? null);
-  const applySessionRepeatSend = useSessionStore((s) => s.applySessionRepeatSend);
   const setSessionWorkspaceError = useSessionStore((s) => s.setSessionWorkspaceError);
 
   const [mode, setMode] = useState<'text' | 'hex'>('text');
@@ -35,6 +38,7 @@ export default function SendComposer({ sessionId }: Props) {
   const [intervalMs, setIntervalMs] = useState(100);
   const [oneShotSending, setOneShotSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [draftGeneration, setDraftGeneration] = useState<number | null>(null);
 
   const runIdRef = useRef(0);
   const oneShotSendingRef = useRef(false);
@@ -49,38 +53,41 @@ export default function SendComposer({ sessionId }: Props) {
   // Text validation
   const textValid = textDraft.length > 0 || lineEnding !== 'none';
 
-  const lineEndingBytes =
-    lineEnding === 'lf'
-      ? [0x0a]
-      : lineEnding === 'crlf'
-        ? [0x0d, 0x0a]
-        : [];
-
   // Hex validation.
-  const normalizedHex = hexDraft.replace(/[\s\r\n\t]/g, '');
+  const normalizedHex = normalizeConsoleHex(hexDraft);
   const hexEmpty = normalizedHex.length === 0;
   const hexOdd = normalizedHex.length % 2 !== 0;
   const hexInvalid = /[^0-9a-fA-F]/.test(normalizedHex);
-  const hexValid = (!hexEmpty || lineEndingBytes.length > 0) && !hexOdd && !hexInvalid;
+  const hexValid = (!hexEmpty || lineEnding !== 'none') && !hexOdd && !hexInvalid;
 
-  const canSubmit = (mode === 'text' && textValid) || (mode === 'hex' && hexValid);
+  const staleDraft = draftGeneration !== null && draftGeneration !== generation;
+  const canSubmit = !staleDraft && ((mode === 'text' && textValid) || (mode === 'hex' && hexValid));
 
-  // --- Send one payload ---
-
-  const buildPayloadBytes = () => {
-    if (mode === 'text') {
-      let payload = textDraft;
-      if (lineEnding === 'lf') payload += '\n';
-      else if (lineEnding === 'crlf') payload += '\r\n';
-      return Array.from(textEncoder.encode(payload));
+  const loadDraft = () => {
+    if (!draft || sending || oneShotSendingRef.current || repeatStartPendingRef.current) return;
+    try {
+      requireLiveSession(draft.identity);
+      if (!consumeSessionDraft(draft)) return;
+      setMode(draft.mode);
+      setTextDraft(draft.mode === 'text' ? draft.payload : '');
+      setHexDraft(draft.mode === 'hex' ? draft.payload : '');
+      setLineEnding(draft.ending);
+      setRepeatCount(draft.repeatCount);
+      setIntervalMs(draft.intervalMs);
+      setDraftGeneration(draft.identity.generation);
+      setError(null);
+    } catch (error) {
+      setError(String(error));
     }
+  };
 
-    const bytes: number[] = [];
-    for (let index = 0; index < normalizedHex.length; index += 2) {
-      bytes.push(parseInt(normalizedHex.slice(index, index + 2), 16));
-    }
-    bytes.push(...lineEndingBytes);
-    return bytes;
+  const clearDraft = () => {
+    setTextDraft('');
+    setHexDraft('');
+    setLineEnding('none');
+    setRepeatCount(1);
+    setIntervalMs(100);
+    setDraftGeneration(null);
   };
 
   // --- Start repeat send ---
@@ -97,10 +104,18 @@ export default function SendComposer({ sessionId }: Props) {
     ) {
       return;
     }
+    if (draftGeneration !== null) {
+      try {
+        requireLiveSession({ sessionId, generation: draftGeneration });
+      } catch (error) {
+        setError(String(error));
+        return;
+      }
+    }
 
     const interval = Math.max(1, Math.min(intervalMs, 100000));
-    const runId = runIdRef.current + 1;
-    const payloadBytes = buildPayloadBytes();
+    const runId = nextRepeatRunId();
+    const payloadBytes = consolePayloadBytes(mode, mode === 'hex' ? hexDraft : textDraft, lineEnding);
 
     runIdRef.current = runId;
     setError(null);
@@ -109,7 +124,7 @@ export default function SendComposer({ sessionId }: Props) {
       oneShotSendingRef.current = true;
       setOneShotSending(true);
       try {
-        await sendSessionBytes(sessionId, payloadBytes);
+        await sendSessionBytes(sessionId, payloadBytes, draftGeneration ?? undefined);
       } catch (e) {
         if (runIdRef.current === runId) {
           setError(e instanceof Error ? e.message : String(e));
@@ -127,13 +142,6 @@ export default function SendComposer({ sessionId }: Props) {
       ? undefined
       : Math.max(1, Math.min(repeatCount, 100000));
     repeatStartPendingRef.current = true;
-    applySessionRepeatSend({
-      sessionId,
-      runId,
-      status: 'started',
-      sentCount: 0,
-      totalCount,
-    });
     try {
       await startSessionRepeatSend(
         sessionId,
@@ -141,17 +149,12 @@ export default function SendComposer({ sessionId }: Props) {
         totalCount ?? 0,
         interval,
         runId,
+        draftGeneration ?? undefined,
       );
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      applySessionRepeatSend({
-        sessionId,
-        runId,
-        status: 'error',
-        sentCount: 0,
-        totalCount,
-        message,
-      });
+      if (draftGeneration !== null && useSessionStore.getState().sessionGenerationById[sessionId] !== draftGeneration) return;
+      setError(message);
     } finally {
       repeatStartPendingRef.current = false;
     }
@@ -190,6 +193,13 @@ export default function SendComposer({ sessionId }: Props) {
 
   return (
     <div className="flex flex-col bg-slate-950">
+      {draft && <OperatorDraftReview clientName={draft.clientName} action="Load draft" onApply={loadDraft} disabled={sending}
+        detail={`${draft.mode.toUpperCase()} · ${draft.ending.toUpperCase()} · ${draft.repeatCount || '∞'} send(s) · ${draft.intervalMs} ms`}
+        text={JSON.stringify(draft.payload)} onDismiss={() => consumeSessionDraft(draft)} />}
+      {staleDraft && <div className="flex items-center gap-2 border-b border-slate-800 px-3 py-2 text-xs text-amber-400">
+        <span>The staged transmission belongs to an earlier connection.</span>
+        <button type="button" onClick={clearDraft} className="underline">Clear draft</button>
+      </div>}
       {/* Composer toolbar */}
       <div className="flex items-center gap-2 px-3 py-1 border-b border-slate-800 bg-slate-900 text-xs">
         <div className="flex h-6 items-center overflow-hidden rounded border border-slate-700 bg-slate-950">
@@ -318,9 +328,9 @@ export default function SendComposer({ sessionId }: Props) {
 
           {/* Send / Stop — fixed width prevents layout shift */}
           <button
-            onClick={() => {
+            onClick={event => {
               if (repeatSending) stopSend();
-              else void startSend();
+              else if (draftGeneration === null || event.nativeEvent.isTrusted) void startSend();
             }}
             disabled={oneShotSending || (!repeatSending && (!canSend || !canSubmit))}
             className={`w-36 py-1 text-xs rounded transition-colors ${repeatSending

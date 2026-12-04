@@ -2,12 +2,18 @@ import { create } from 'zustand';
 
 export type ToastTone = 'success' | 'info' | 'warning' | 'error';
 
+interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export interface ToastMessage {
   id: string;
   title: string;
   message?: string;
   tone: ToastTone;
   durationMs: number;
+  action?: ToastAction;
 }
 
 interface ToastInput {
@@ -15,6 +21,7 @@ interface ToastInput {
   message?: string;
   tone?: ToastTone;
   durationMs?: number;
+  action?: ToastAction;
 }
 
 interface ToastState {
@@ -35,6 +42,7 @@ export const useToastStore = create<ToastState>((set) => ({
         message: input.message,
         tone: input.tone ?? 'info',
         durationMs: input.durationMs ?? (input.tone === 'error' ? 7000 : 4500),
+        action: input.action,
       },
     ].slice(-4),
   })),

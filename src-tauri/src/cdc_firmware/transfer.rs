@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use super::package::Package;
 use super::types::DeviceInfo;
@@ -15,6 +16,34 @@ pub enum Event {
         message: String,
     },
     Committed,
+    /// A user-facing task log line that is not a stage change.
+    Log {
+        level: &'static str,
+        message: String,
+    },
+}
+
+fn kib(bytes: u32) -> f64 {
+    bytes as f64 / 1024.0
+}
+
+/// Body progress text. The rate covers only bytes sent in this connection, so a
+/// resumed transfer does not report the device's earlier bytes as throughput.
+fn body_message(offset: u32, total: u32, sent: u32, started: Instant) -> String {
+    let seconds = started.elapsed().as_secs_f64();
+    if sent == 0 || seconds <= 0.0 {
+        return format!(
+            "Writing firmware: {:.0} / {:.0} KiB",
+            kib(offset),
+            kib(total)
+        );
+    }
+    format!(
+        "Writing firmware: {:.0} / {:.0} KiB · {:.1} KiB/s",
+        kib(offset),
+        kib(total),
+        kib(sent) / seconds
+    )
 }
 
 #[derive(Debug)]
@@ -150,16 +179,20 @@ pub fn upload<P: Read + Write, C: Clock>(
     emit(Event::Device(current.clone()));
     let chunk_size = info.maximum_chunk_size.min(u16::MAX as u32 - 4);
     let mut corrections = 0;
+    let started = Instant::now();
+    let mut sent = 0;
+    if offset > 0 {
+        emit(Event::Log {
+            level: "info",
+            message: format!("Resuming the device transfer at byte {offset} of {total}"),
+        });
+    }
     progress(
         emit,
         "transferring",
         offset,
         total,
-        if offset == 0 {
-            "Sending firmware body…".into()
-        } else {
-            format!("Resuming at byte {offset} of {total}")
-        },
+        body_message(offset, total, sent, started),
     );
     while offset < total {
         if cancel.load(Ordering::SeqCst) {
@@ -189,13 +222,10 @@ pub fn upload<P: Read + Write, C: Clock>(
                 ));
             }
             offset = reply.next_offset;
-            progress(
-                emit,
-                "transferring",
-                offset,
-                total,
-                format!("Device corrected the next body offset to {offset}"),
-            );
+            emit(Event::Log {
+                level: "warn",
+                message: format!("Device corrected the next body offset to {offset}"),
+            });
             continue;
         }
         reply.check()?;
@@ -205,14 +235,25 @@ pub fn upload<P: Read + Write, C: Clock>(
                 reply.next_offset
             )));
         }
+        sent += count;
         offset = next;
         progress(
             emit,
             "transferring",
             offset,
             total,
-            format!("{offset} / {total} bytes acknowledged"),
+            body_message(offset, total, sent, started),
         );
+    }
+    if sent > 0 {
+        let seconds = started.elapsed().as_secs_f64();
+        emit(Event::Log {
+            level: "info",
+            message: format!(
+                "Sent {sent} bytes in {seconds:.1}s ({:.1} KiB/s)",
+                kib(sent) / seconds.max(0.001)
+            ),
+        });
     }
     if cancel.load(Ordering::SeqCst) {
         return Ok(abort(client, id, emit));
@@ -222,7 +263,7 @@ pub fn upload<P: Read + Write, C: Clock>(
         "verifying",
         total,
         total,
-        "Body sent; waiting for END verification and commit…",
+        "Waiting for the device to verify and commit the firmware…",
     );
     match client.request(END, id, &[], cancel) {
         Ok(reply) => {

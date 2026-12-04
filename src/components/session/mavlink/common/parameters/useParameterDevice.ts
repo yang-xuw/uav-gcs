@@ -12,7 +12,7 @@ const EMPTY_BATCHES: Record<string, ParameterBatchProgress> = {};
 const EMPTY_DEFINITIONS: Record<string, ParameterDefinitions> = {};
 export type ParameterDevice = ReturnType<typeof useParameterDevice>;
 
-export function useParameterDevice(sessionId: string, options: { family?: VehicleFamily; protocol?: ParameterProtocolChoice } = {}) {
+export function useParameterDevice(sessionId: string, options: { family?: VehicleFamily; protocol?: ParameterProtocolChoice; sourceKey?: string; } = {}) {
   const peer = useSessionStore(state => state.selectedPeerBySession[sessionId] ?? null);
   const live = useSessionStore(state => state.sessionStatusById[sessionId] === 'connected');
   const generation = useSessionStore(state => state.sessionGenerationById[sessionId] ?? 0);
@@ -26,7 +26,7 @@ export function useParameterDevice(sessionId: string, options: { family?: Vehicl
   const [protocol, setProtocol] = useState<ParameterProtocolChoice>(options.protocol ?? 'auto');
   const all = useMemo(() => Object.values(filterMavlinkParamsByPeer(raw, peer)), [raw, peer]);
   const sources = useMemo(() => targets.filter(source => !options.family || source.family === options.family), [targets, options.family]);
-  const source = sources.find(source => source.key === sourceChoice) ?? sources[0];
+  const source = sources.find(source => source.key === options.sourceKey) ?? sources.find(source => source.key === sourceChoice) ?? sources[0];
   const systemId = source?.systemId, componentId = source?.componentId, peerId = source?.peerId;
   const peerConnected = useSessionStore(state => !peerId || Boolean(state.peersBySession[sessionId]?.some(peer => peer.peerId === peerId && peer.connected)));
   const peerConnectedAtMs = useSessionStore(state => state.peersBySession[sessionId]?.find(peer => peer.peerId === peerId)?.connectedAtMs);

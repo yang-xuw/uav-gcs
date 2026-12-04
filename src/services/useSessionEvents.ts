@@ -174,6 +174,7 @@ export function useSessionEvents() {
       }
       const store = useSessionStore.getState();
       switch (event.name) {
+        case 'session-log-parameter-snapshot': store.applyLogParameterSnapshot(event.payload); acknowledge(event); break;
         case 'session-status':
           batchers.forEach(batcher => batcher.flush());
           store.applySessionStatus(event.payload);

@@ -1,5 +1,8 @@
 import { RowHeightIndex } from '../../../data/RowHeightIndex';
+import type { RawFrameBuffer } from '../../../data/RawFrameBuffer';
 import type { RawFrameEvent } from '../../../models/session';
+
+export type FrameSeries = RawFrameBuffer | readonly RawFrameEvent[];
 
 export interface TextDisplayRow {
   key: string;
@@ -45,7 +48,7 @@ function sameSource(a: RawFrameEvent, b: RawFrameEvent): boolean {
 
 /** Memoized text layout. Completed frames are parsed once; only visible rows become strings. */
 export class RawTextIndex {
-  private frames: RawFrameEvent[] = [];
+  private frames: FrameSeries = [];
   private orderByFrame = new WeakMap<RawFrameEvent, number>();
   private order = 0;
   private lines: (Line | undefined)[] = [];
@@ -58,13 +61,13 @@ export class RawTextIndex {
     return Math.max(1, Math.ceil((line.segments.at(-1)!.endChars - line.skippedChars) / this.width));
   }
 
-  update(frames: RawFrameEvent[], width: number, timeout: number | null): void {
+  update(frames: FrameSeries, width: number, timeout: number | null): void {
     let retained = 0;
     if (frames.length && this.frames.length) {
-      const start = this.frames.indexOf(frames[0]);
-      if (start >= 0) {
-        const count = this.frames.length - start;
-        if (frames[count - 1] === this.frames.at(-1)) retained = count;
+      const firstOrder = this.orderByFrame.get(frames.at(0)!);
+      if (firstOrder !== undefined) {
+        const count = this.order - firstOrder + 1;
+        if (count <= this.frames.length && frames.at(count - 1) === this.frames.at(-1)) retained = count;
       }
     }
     if (timeout !== this.timeout || (frames !== this.frames && !retained)) {
@@ -81,8 +84,8 @@ export class RawTextIndex {
     }
     if (frames === this.frames && retained) return;
     this.frames = frames;
-    if (retained) this.trimBefore(this.orderByFrame.get(frames[0])!);
-    for (let i = retained; i < frames.length; i++) this.append(frames[i]);
+    if (retained) this.trimBefore(this.orderByFrame.get(frames.at(0)!)!);
+    for (let i = retained; i < frames.length; i++) this.append(frames.at(i)!);
   }
 
   private append(frame: RawFrameEvent): void {

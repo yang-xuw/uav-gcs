@@ -1,5 +1,5 @@
 import type { ParameterExportScope, ParameterProfile, ProfileParameter, ProfileParameterType } from '../../../../models/mavlink/hammer/parameterProfile';
-import type { ParameterScalar, ParameterValue } from '../../../../models/parameters';
+import type { ParameterRecord, ParameterScalar, ParameterValue } from '../../../../models/parameters';
 import type { MavlinkParameterValue } from '../../../../models/session';
 import { hammerParameterWireValue, parameterDraft, parameterType, parseParameterDraft } from '../../parameters/valueDraft';
 
@@ -46,12 +46,11 @@ function validateEntry(input: unknown): ProfileParameter {
   return entry;
 }
 
-function profileParameter(entry: ProfileParameter): MavlinkParameterValue {
+function profileParameter(entry: ProfileParameter): ParameterRecord {
   return {
-    sessionId: '', systemId: 0, componentId: 0, protocol: 'hammer',
+    protocol: 'hammer',
     name: entry.name, paramType: `HAMMER_PARAM_TYPE_${TYPES.indexOf(entry.type) + 1}`,
     elementCount: entry.elementCount, valueSize: entry.valueSize, value: entry.value,
-    paramIndex: 0, paramCount: 0, timestampMs: 0,
   };
 }
 
@@ -91,14 +90,14 @@ export function sameProfileValue(a: ParameterValue, b: ParameterValue, float32: 
 }
 
 export function createParameterProfile(
-  params: MavlinkParameterValue[],
+  params: ParameterRecord[],
   metadataHash: string | null,
   scope: ParameterExportScope = 'differences',
 ): ParameterProfile {
   const parameters: ProfileParameter[] = [];
   for (const param of params) {
     if (param.protocol !== 'hammer' || param.readError || param.value === null) {
-      throw new Error(`${param.name}: current value is unavailable. Refresh before saving a file.`);
+      throw new Error(`${param.name}: ${param.readError ?? 'parameter value is unavailable for export.'}`);
     }
     const type = parameterType(param);
     if (scope === 'differences') {

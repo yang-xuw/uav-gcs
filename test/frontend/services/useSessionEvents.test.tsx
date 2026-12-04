@@ -2,6 +2,7 @@ import { useSessionEvents } from '@src/services/useSessionEvents';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { logParameterSnapshots } from '../fixtures/logParameters.generated';
 
 const events = vi.hoisted(() => new Map<string, (event: { payload: unknown; }) => void>());
 vi.mock('@tauri-apps/api/event', () => ({
@@ -24,6 +25,23 @@ beforeEach(() => {
 });
 
 describe('session event ordering', () => {
+  it('rejects snapshot chunks from an earlier file load without mixing parameters across generations', async () => {
+    renderHook(() => useSessionEvents());
+    await act(async () => {});
+    const send = (generation: number, name: string, payload: unknown) => events.get('session-event')!({ payload: { sessionId: 's', generation, name, payload } });
+    const snapshot = { ...logParameterSnapshots[0], sessionId: 's' };
+    act(() => {
+      send(1, 'session-log-parameter-snapshot', { ...snapshot, totalCount: 9, offset: 0, parameters: snapshot.parameters.slice(0, 3) });
+      send(2, 'session-status', { sessionId: 's', status: 'loading' });
+      send(1, 'session-log-parameter-snapshot', { ...snapshot, totalCount: 9, offset: 3, parameters: snapshot.parameters.slice(3) });
+      expect(useSessionStore.getState().logParameterSnapshotsBySession.s).toBeUndefined();
+      send(2, 'session-log-parameter-snapshot', { ...snapshot, totalCount: 9, offset: 0 });
+      send(2, 'session-status', { sessionId: 's', status: 'ready' });
+    });
+    expect(useSessionStore.getState().logParameterSnapshotsBySession.s).toEqual([snapshot]);
+    expect(useSessionStore.getState().mavlinkParamsBySession.s).toEqual({});
+    expect(useSessionStore.getState().decodedGroupsBySession.s).toEqual({});
+  });
   it('rejects shell output from a previous connection and clears it on reconnect', async () => {
     renderHook(() => useSessionEvents());
     await act(async () => { });
@@ -153,7 +171,7 @@ it('accepts the Rust-generated event contracts through the real frontend event b
     });
   });
   const state = useSessionStore.getState();
-  expect(state.rawFramesBySession.s[0].frameId).toBe('2:1');
+  expect(state.rawFramesBySession.s.at(0)?.frameId).toBe('2:1');
   expect(state.channelSamplesBySession.s.v.at(0)?.value).toBe(1.25);
   expect(state.decodedGroupsBySession.s.m.lastMessage.fields).toHaveLength(4);
   expect(Object.values(state.mavlinkParamsBySession.s)[0].name).toBe('GAIN');

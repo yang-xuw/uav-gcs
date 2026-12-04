@@ -3,6 +3,10 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { ACTUATOR_FIELD_BY_ID, ACTUATOR_FIELDS, COMMON_FIELDS, actuatorCode, actuatorName, sameActuator, sameActuatorValue,
   type ActuatorSelection, type ActuatorValues } from '../../../../../models/mavlink/hammer/actuators';
 import { parameterBatchActive, type ParameterBatchProgress } from '../../../../../models/parameters';
+import {
+  consumeSessionDraft, reportActuatorView, sameDeviceIdentity, sessionDraft, useDeviceHandoffStore,
+} from '../../../../../services/automation/deviceHandoffs';
+import { requireDevice } from '../../../../../services/automation/deviceTarget';
 import { activeSelections, actuatorConfiguration, actuatorSnapshot, assignActuatorPort } from '../../../../../services/mavlink/hammer/actuators/configuration';
 import { resolveActuatorLayout } from '../../../../../services/mavlink/hammer/actuators/kinematics';
 import { validateActuators } from '../../../../../services/mavlink/hammer/actuators/validation';
@@ -10,6 +14,7 @@ import { dshotOptions } from '../../../../../services/mavlink/hammer/actuators/c
 import { actuatorTestValues } from '../../../../../services/mavlink/hammer/actuators/testing';
 import { cancelParameterBatch, saveParameterBatch } from '../../../../../services/SessionBridge';
 import { useSessionStore } from '../../../../../store/useSessionStore';
+import OperatorDraftReview from '../../../shared/OperatorDraftReview';
 import ConfigurationMenu from '../../common/parameters/ConfigurationMenu';
 import ConfigurationToolbar, { CONFIGURATION_ICON_BUTTON } from '../configuration/ConfigurationToolbar';
 import Button from '../../../../ui/Button';
@@ -25,7 +30,12 @@ import './ActuatorPanel.css';
 const ActuatorCanvas = lazy(() => import('./ActuatorCanvas'));
 const EMPTY_VALUES: ActuatorValues = {}, EMPTY_PREVIEW: Record<number, number> = {};
 export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
-  const { sessionId, source, generation, params, batch, busy, loading, live, peerConnected } = device;
+  const { sessionId, source, generation, params, batch, busy, loading, live, peerConnected, peerConnectedAtMs } = device;
+  const peerId = source?.peerId, systemId = source?.systemId, componentId = source?.componentId;
+  const identity = useMemo(() => systemId === undefined || componentId === undefined ? null
+    : { sessionId, generation, peerId, peerConnectedAtMs, systemId, componentId }, [sessionId, generation, peerId, peerConnectedAtMs, systemId, componentId]);
+  const staged = useDeviceHandoffStore(state => sessionDraft(state, 'actuator', sessionId, generation));
+  const preview = staged && identity && sameDeviceIdentity(staged.identity, identity) ? staged : undefined;
   const target = source?.key ?? '';
   const draft = useSessionStore(state => state.configurationBySession[sessionId]?.targets[target]);
   const sync = useSessionStore(state => state.syncActuatorDraft);
@@ -53,6 +63,7 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
     && !sameActuatorValue(id, draft?.base[id], snapshot.values[id]) && !sameActuatorValue(id, edits[id], snapshot.values[id])), [draft?.base, edits, snapshot.values]);
   const targets = draft?.preview ?? EMPTY_PREVIEW;
   const [motors, setMotors] = useState<Record<number, number>>({});
+  const [loadedPreview, setLoadedPreview] = useState(false);
   const angles = useActuatorPreview(config, targets);
   const layout = useMemo(() => resolveActuatorLayout(config, angles), [angles, config]);
   const changeCount = Object.keys(edits).length;
@@ -71,8 +82,26 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
   else if (issues.length) testBlock = 'Resolve configuration issues before sending';
   else if (!(testValues.motorMask || testValues.servoMask)) testBlock = 'Assign an output port to send test targets';
   const test = useActuatorTest(source ? { sessionId, generation, peerId: source.peerId, systemId: source.systemId, componentId: source.componentId } : null, testValues, testBlock);
+  const { sending, error: testError } = test;
+  useEffect(() => {
+    if (identity) return reportActuatorView({ identity, sending, blocked: testBlock, error: testError });
+  }, [identity, sending, testBlock, testError]);
   const disabled = busy || !complete || test.sending;
-  const resetTests = () => { setMotors({}); updateView({ preview: {} }); };
+  const resetTests = () => { setMotors({}); updateView({ preview: {} }); setLoadedPreview(false); };
+  const previewChanged = preview && preview.configurationSignature !== `${snapshot.signature}\n${JSON.stringify(snapshot.values)}`;
+  const loadPreview = () => {
+    if (!preview || sending || !complete || previewChanged || changeCount || busy) return;
+    try {
+      requireDevice(preview.identity, undefined, 'actuator');
+      if (!consumeSessionDraft(preview)) return;
+      device.setSourceChoice(target);
+      setMotors(preview.motors);
+      updateView({ preview: preview.servos });
+      setLoadedPreview(true);
+    } catch (error) {
+      useSessionStore.getState().setSessionWorkspaceError(sessionId, String(error));
+    }
+  };
   const progressCount = batch?.items.filter(item => ['saved', 'verified'].includes(item.state)).length ?? 0;
   const progressText = batch?.state === 'checking' ? 'Checking current values…' : batch?.state === 'verifying' ? 'Verifying saved values…' : `Saving ${progressCount} / ${batch?.items.length ?? 0}`;
   const submit = async () => {
@@ -126,7 +155,14 @@ export default function ActuatorPanel({ device }: { device: ParameterDevice }) {
           : <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-slate-500">Loading 3D view…</div>}><ActuatorCanvas config={config} layout={layout} selection={selected} motorValues={motors} onSelect={select} /></Suspense>}
         {owners.length === 0 && <div className="px-5 pb-5 text-xs text-slate-500">No enabled outputs. Set motor and servo counts in Output settings.</div>}
         {snapshot.missing.length > 0 && !loading && <p role="alert" className="px-5 pb-4 text-xs text-amber-400">Missing or incompatible parameters: {snapshot.missing.slice(0, 3).join(', ')}{snapshot.missing.length > 3 ? ` (+${snapshot.missing.length - 3})` : ''}</p>}
-        {owners.length > 0 && <ActuatorTestPanel config={config} motors={motors} targets={targets} angles={angles}
+        {preview && <OperatorDraftReview clientName={preview.clientName} action="Load test preview" onApply={loadPreview}
+          disabled={!complete || sending || Boolean(previewChanged) || Boolean(changeCount) || busy}
+          detail={previewChanged ? 'Device configuration changed' : 'Actuator test preview'}
+          text={[
+            ...Object.entries(preview.motors).map(([index, value]) => `M${Number(index) + 1} · ${value * 100}%`),
+            ...Object.entries(preview.servos).map(([index, value]) => `S${Number(index) + 1} · ${value}°`),
+          ].join('\n')} onDismiss={() => consumeSessionDraft(preview)} />}
+        {owners.length > 0 && <ActuatorTestPanel config={config} motors={motors} targets={targets} angles={angles} requireTrustedStart={loadedPreview}
           onMotor={(index, value) => setMotors(previous => ({ ...previous, [index]: value }))}
           onServo={(index, value) => updateView({ preview: { ...targets, [index]: value } })}
           onSelect={select} onReset={resetTests} sending={test.sending} blocked={testBlock} error={test.error} onToggle={test.toggle} />}

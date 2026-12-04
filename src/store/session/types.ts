@@ -1,3 +1,5 @@
+import type { RecordBuffer } from '../../data/RecordBuffer';
+import type { RawFrameBuffer } from '../../data/RawFrameBuffer';
 import type { HammerDeviceCapabilities } from '../../models/mavlink/vehicle';
 import type { MessageIntervalStatus } from '../../models/mavlink/messageInterval';
 import type { ChannelSampleBuffer } from '../../data/ChannelSampleBuffer';
@@ -9,6 +11,7 @@ import type { TuningResponses, TuningTelemetry } from '../../models/mavlink/hamm
 import type { ParameterValues } from '../../models/mavlink/hammer/parameterConfiguration';
 import type { PlotPanelUiState, PlotPanelUiUpdater } from '../../models/plot';
 import type { SessionDeliveryStats } from '../../models/resources';
+import type { LogParameterSnapshot, LogParameterSnapshotChunk } from '../../models/logParameters';
 import type {
   ChannelDescriptor,
   ChannelSample,
@@ -77,13 +80,19 @@ export interface SessionState {
   sessionGenerationById: Record<string, number>;
 
   // Data buffers
-  rawFramesBySession: Record<string, RawFrameEvent[]>;
+  messageHistoryBySession: Record<string, RecordBuffer<DecodedMessage>>;
+  rawFramesBySession: Record<string, RawFrameBuffer>;
   decodedGroupsBySession: Record<string, Record<string, DecodedMessageGroup>>;
   mavlinkAutopilotVersionsBySession: Record<
     string,
     Record<string, MavlinkAutopilotVersion>
   >;
   mavlinkParamsBySession: Record<string, Record<string, MavlinkParameterValue>>;
+  logParameterSnapshotsBySession: Record<string, LogParameterSnapshot[]>;
+  pendingLogParameterSnapshotBySession: Record<string, LogParameterSnapshotChunk>;
+  selectedLogParameterSnapshotBySession: Record<string, string>;
+  applyLogParameterSnapshot: (chunk: LogParameterSnapshotChunk) => void;
+  selectLogParameterSnapshot: (sessionId: string, snapshotId: string) => void;
   hammerDevicesBySession: Record<string, Record<string, HammerDeviceCapabilities>>;
   messageIntervalsBySession: Record<string, Record<string, MessageIntervalStatus>>;
   beginMessageIntervalRequest: (event: MessageIntervalStatus & { state: 'pending' }) => void;
@@ -108,6 +117,7 @@ export interface SessionState {
   messageInspectorBySession: Record<string, MessageInspectorView>;
   dynamicPanelsBySession: Record<string, MavlinkToolPanelTabId[]>;
   repeatSendBySession: Record<string, SessionRepeatSendEvent>;
+  repeatSendResultBySession: Record<string, SessionRepeatSendEvent>;
   pendingMavlinkParamWritesBySession: Record<
     string,
     Record<string, PendingMavlinkParameterWrite>
@@ -187,11 +197,11 @@ export interface SessionState {
   applySessionPeers: (sessionId: string, peers: SessionPeerInfo[]) => void;
 
   // Buffer management
-  clearRawFrames: (sessionId: string, peerId?: string | null) => void;
+  clearRawFrames: (sessionId: string, peerId?: string | null, direction?: RawFrameEvent['direction']) => void;
   clearDecodedGroups: (sessionId: string, peerId?: string | null) => void;
   clearMavlinkParams: (sessionId: string, peerId?: string | null, target?: { systemId: number; componentId: number }) => void;
   clearChannelSamples: (sessionId: string, peerId?: string | null) => void;
-  setRawFrameLimit: (sessionId: string, maxFrames: number) => void;
+  setRawFrameLimit: (sessionId: string, maxFrames: number | null) => void;
   clearLogs: (sessionId: string, peerId?: string | null) => void;
   updatePlotUi: (
     sessionId: string,

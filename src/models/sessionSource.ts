@@ -22,6 +22,11 @@ export function isSessionArchivePath(path: string): boolean {
   return path.toLowerCase().endsWith('.ugs');
 }
 
+/** Whether UAV GCS can open the file at `path`: a session archive or a log a file parser reads. */
+export function isDocumentPath(path: string, parsers: readonly ParserDescriptor[]): boolean {
+  return isSessionArchivePath(path) || parserForDocument(path, parsers) !== undefined;
+}
+
 export function isSessionArchiveConfig(config: SessionConfig): boolean {
   return sessionSourceKind(config) === 'archive';
 }

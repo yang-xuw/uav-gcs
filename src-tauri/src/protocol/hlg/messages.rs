@@ -95,7 +95,6 @@ impl HlgAdapter {
                     .pop()
                     .ok_or("Invalid HLG loss record")?
             }
-            65_533 => decode_parameter(payload, selection.location.timestamp_us)?,
             _ => {
                 decode_topic(
                     self.schema.as_ref().ok_or("HLG schema is unavailable")?,

@@ -14,9 +14,7 @@ use crate::transport::TransportPeer;
 const CHANNEL_SAMPLE_BATCH_LIMIT: usize = 5000;
 const PARAMETER_BATCH_BYTES: usize = 512 * 1024;
 
-fn parameter_batches(
-    parameters: &[super::types::MavlinkParameterValueEvent],
-) -> Vec<&[super::types::MavlinkParameterValueEvent]> {
+fn parameter_batches<T: Serialize>(parameters: &[T]) -> Vec<&[T]> {
     let mut batches = Vec::new();
     let mut start = 0;
     let mut bytes = 2usize;
@@ -37,6 +35,38 @@ fn parameter_batches(
         batches.push(&parameters[start..]);
     }
     batches
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogParameterSnapshotChunk<'a> {
+    session_id: &'a str,
+    snapshot_id: &'a str,
+    timestamp_us: &'a str,
+    total_count: usize,
+    offset: usize,
+    parameters: &'a [super::types::LogParameterValue],
+}
+
+fn snapshot_chunks(
+    snapshot: &super::types::LogParameterSnapshot,
+) -> Vec<LogParameterSnapshotChunk<'_>> {
+    let mut offset = 0;
+    parameter_batches(&snapshot.parameters)
+        .into_iter()
+        .map(|parameters| {
+            let chunk = LogParameterSnapshotChunk {
+                session_id: &snapshot.session_id,
+                snapshot_id: &snapshot.snapshot_id,
+                timestamp_us: &snapshot.timestamp_us,
+                total_count: snapshot.parameters.len(),
+                offset,
+                parameters,
+            };
+            offset += parameters.len();
+            chunk
+        })
+        .collect()
 }
 
 #[derive(Clone, Serialize)]
@@ -190,6 +220,12 @@ pub(super) fn emit_protocol_output(
     let mut message_intervals = Vec::new();
     for event in output.protocol_events {
         match event {
+            ProtocolEvent::LogParameterSnapshot(mut snapshot) => {
+                snapshot.session_id = session_id.into();
+                for chunk in snapshot_chunks(&snapshot) {
+                    emit(app, "session-log-parameter-snapshot", chunk);
+                }
+            }
             ProtocolEvent::MavlinkParameter(value) => parameters.push(value),
             ProtocolEvent::MavlinkParameterActivity(value) => parameter_activity.push(value),
             ProtocolEvent::MavlinkParameterDefinitions(value) => parameter_definitions.push(value),

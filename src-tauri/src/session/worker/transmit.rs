@@ -1,4 +1,30 @@
 use super::*;
+use crate::session::manager::{REPEAT_SEND_MAX_COUNT, REPEAT_SEND_MAX_INTERVAL_MS};
+use serde::Deserialize;
+
+const MAX_CONSOLE_WRITE_BYTES: usize = 32 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalWrite {
+    bytes: Vec<u8>,
+    peer_connected_at_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsoleRepeat {
+    run_id: u64,
+    count: u64,
+    interval_ms: u64,
+    #[serde(flatten)]
+    write: TerminalWrite,
+}
+
+pub(super) enum ConsoleTarget {
+    Stream,
+    Peer { id: String, connected_at_ms: u64 },
+}
 
 impl SessionWorker {
     pub(super) fn handle_tx_bytes(&mut self, data: &[u8]) -> Result<(), String> {
@@ -41,6 +67,27 @@ impl SessionWorker {
         &mut self,
         request: ProtocolCommandRequest,
     ) -> Result<(), String> {
+        match request.command_id.as_str() {
+            "terminal.write" => return self.handle_terminal_write(request),
+            "console.write" | "console.repeat.start" | "console.repeat.stop" => {
+                return self.handle_console_command(request)
+            }
+            _ => {}
+        }
+        if let Some(connected_at) = request
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.get("peerConnectedAtMs"))
+        {
+            let id = request
+                .peer_id
+                .as_deref()
+                .ok_or("Select a peer for this command")?;
+            let connected_at = connected_at
+                .as_u64()
+                .ok_or("Invalid peer connection timestamp")?;
+            require_peer_incarnation(&self.peers, id, connected_at)?;
+        }
         let peers = self.transport.peers();
         if peers.is_empty() {
             if let Some(peer_id) = request.peer_id.as_deref() {
@@ -67,6 +114,124 @@ impl SessionWorker {
         }
         Ok(())
     }
+
+    fn handle_terminal_write(&mut self, request: ProtocolCommandRequest) -> Result<(), String> {
+        if self.parser_id != "terminal" || request.generation.is_none() {
+            return Err("Select a live Terminal connection and its current generation".into());
+        }
+        let write: TerminalWrite = serde_json::from_value(request.payload.unwrap_or_default())
+            .map_err(|error| format!("Invalid Terminal payload: {error}"))?;
+        if write.bytes.is_empty() || write.bytes.len() > 16 * 1024 {
+            return Err("Terminal writes require 1 to 16384 bytes".into());
+        }
+        match (request.peer_id.as_deref(), write.peer_connected_at_ms) {
+            (Some(id), Some(connected_at)) => {
+                let peer = require_peer_incarnation(&self.peers, id, connected_at)?.clone();
+                self.handle_tx_bytes_to_peer(&peer, &write.bytes)
+            }
+            (None, None) if self.transport.peers().is_empty() => self.handle_tx_bytes(&write.bytes),
+            _ => Err("Select an explicit connected Terminal peer".into()),
+        }
+    }
+
+    fn handle_console_command(&mut self, request: ProtocolCommandRequest) -> Result<(), String> {
+        if request.generation.is_none() {
+            return Err("Select the current Console connection generation".into());
+        }
+        let payload = request.payload.unwrap_or_default();
+        if request.command_id == "console.repeat.stop" {
+            let run_id = payload
+                .get("runId")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|id| {
+                    self.repeat_send
+                        .as_ref()
+                        .is_some_and(|state| state.run_id == *id)
+                })
+                .ok_or("The selected repeat transmission is no longer running")?;
+            self.stop_repeat_send(run_id);
+            return Ok(());
+        }
+        if !matches!(self.parser_id.as_str(), "raw" | "line-csv") {
+            return Err("Select a Raw or Line CSV Console connection".into());
+        }
+        if self.repeat_send.is_some() {
+            return Err("A repeat transmission is already running".into());
+        }
+
+        if request.command_id == "console.repeat.start" {
+            let repeat: ConsoleRepeat = serde_json::from_value(payload)
+                .map_err(|error| format!("Invalid Console repeat request: {error}"))?;
+            let target = self.console_target(request.peer_id, &repeat.write)?;
+            if repeat.run_id == 0
+                || !(2..=REPEAT_SEND_MAX_COUNT).contains(&repeat.count)
+                || !(1..=REPEAT_SEND_MAX_INTERVAL_MS).contains(&repeat.interval_ms)
+            {
+                return Err("Invalid Console repeat run, count or interval".into());
+            }
+            return self.start_repeat_send(
+                repeat.write.bytes,
+                Some(repeat.count),
+                Duration::from_millis(repeat.interval_ms),
+                repeat.run_id,
+                Some(target),
+            );
+        }
+
+        let write: TerminalWrite = serde_json::from_value(payload)
+            .map_err(|error| format!("Invalid Console payload: {error}"))?;
+        let target = self.console_target(request.peer_id, &write)?;
+        self.write_console_target(&target, &write.bytes)
+    }
+
+    fn console_target(
+        &self,
+        peer_id: Option<String>,
+        write: &TerminalWrite,
+    ) -> Result<ConsoleTarget, String> {
+        if write.bytes.is_empty() || write.bytes.len() > MAX_CONSOLE_WRITE_BYTES {
+            return Err(format!(
+                "Console writes require 1 to {MAX_CONSOLE_WRITE_BYTES} bytes"
+            ));
+        }
+        match (peer_id, write.peer_connected_at_ms) {
+            (Some(id), Some(connected_at_ms)) => {
+                require_peer_incarnation(&self.peers, &id, connected_at_ms)?;
+                Ok(ConsoleTarget::Peer {
+                    id,
+                    connected_at_ms,
+                })
+            }
+            (None, None) if self.transport.peers().is_empty() => Ok(ConsoleTarget::Stream),
+            _ => Err("Select an explicit connected Console peer".into()),
+        }
+    }
+
+    pub(super) fn write_console_target(
+        &mut self,
+        target: &ConsoleTarget,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        match target {
+            ConsoleTarget::Stream if self.transport.peers().is_empty() => {
+                self.handle_tx_bytes(bytes)
+            }
+            ConsoleTarget::Stream => Err("Select an explicit connected Console peer".into()),
+            ConsoleTarget::Peer {
+                id,
+                connected_at_ms,
+            } => {
+                let peer = require_peer_incarnation(&self.peers, id, *connected_at_ms)?.clone();
+                self.handle_tx_bytes_to_peer(&peer, bytes)?;
+                if let Some(parser) = self.peer_parsers.get_mut(id) {
+                    let output = parser.on_rx(bytes, now_millis());
+                    self.emit_protocol_output_for_peer(output, Some(&peer));
+                }
+                Ok(())
+            }
+        }
+    }
+
     pub(super) fn handle_tx_protocol_command_for_default(
         &mut self,
         request: ProtocolCommandRequest,
@@ -103,6 +268,18 @@ impl SessionWorker {
         self.emit_peer_snapshot(false);
         Ok(())
     }
+}
+
+fn require_peer_incarnation<'a>(
+    peers: &'a HashMap<String, WorkerPeerState>,
+    id: &str,
+    connected_at: u64,
+) -> Result<&'a TransportPeer, String> {
+    peers
+        .get(id)
+        .filter(|peer| peer.connected && peer.connected_at_ms == connected_at)
+        .map(|peer| &peer.info)
+        .ok_or_else(|| format!("Peer {id} changed or disconnected"))
 }
 
 /// Protocol operations require one unambiguous source. Raw byte broadcasts are

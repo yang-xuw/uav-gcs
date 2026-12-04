@@ -9,6 +9,7 @@ interface Output { samples: ChannelSampleMap; errors: Record<string, string>; bu
 
 export class DerivedDataRunner {
   private worker: Worker | null = null;
+  private reject: ((reason: Error) => void) | null = null;
   private sent = new Map<string, SampleSeries>();
   private pending: Input | null = null;
   private running = false;
@@ -68,10 +69,11 @@ export class DerivedDataRunner {
       }
       if (epoch !== this.epoch || this.stopped) return;
       const response = await new Promise<{ results?: DerivedResult[]; error?: string }>((resolve, reject) => {
+        this.reject = reject;
         worker.onmessage = event => { if (event.data.id === id) resolve(event.data); };
         worker.onerror = event => reject(new Error(event.message || 'Analysis worker failed'));
         worker.postMessage({ id, kind: 'derive', definitions: input.definitions, patches }, patches.map(patch => patch.numbers.buffer as ArrayBuffer));
-      });
+      }).finally(() => { if (epoch === this.epoch) this.reject = null; });
       if (epoch !== this.epoch || this.stopped) return;
       if (response.error) throw new Error(response.error);
       this.sent = next;
@@ -101,6 +103,7 @@ export class DerivedDataRunner {
 
   stop(): void {
     this.stopped = true; this.epoch++; this.pending = null; this.running = false;
+    this.reject?.(new Error('Analysis cancelled')); this.reject = null;
     this.worker?.terminate(); this.worker = null; this.sent.clear();
   }
 }

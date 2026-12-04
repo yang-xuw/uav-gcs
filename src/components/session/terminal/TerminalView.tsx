@@ -9,7 +9,7 @@ import { readMonoFontFamily } from '../../../services/theme';
 interface Props<T> {
   streamKey: string;
   enabled: boolean;
-  items: readonly T[];
+  items: { readonly length: number; at(index: number): T | undefined; };
   itemId: (item: T) => string;
   itemBytes: (item: T) => Uint8Array;
   onInput: (bytes: number[]) => Promise<void>;
@@ -93,10 +93,15 @@ export default function TerminalView<T>({ streamKey, enabled, items, itemId, ite
     if (!instance) return;
     // IDs are opaque (for example "generation:sequence"), not decimal counters.
     // If the cursor was evicted, render all remaining items in their original order.
-    const previous = instance.lastId === null ? -1 : items.findIndex(item => itemId(item) === instance.lastId);
+    let previous = -1;
+    if (instance.lastId !== null) {
+      previous = items.length - 1;
+      while (previous >= 0 && itemId(items.at(previous)!) !== instance.lastId) previous--;
+    }
     for (let index = previous + 1; index < items.length; index++) {
-      instance.terminal.write(itemBytes(items[index]));
-      instance.lastId = itemId(items[index]);
+      const item = items.at(index)!;
+      instance.terminal.write(itemBytes(item));
+      instance.lastId = itemId(item);
     }
   }, [items, itemId, itemBytes, streamKey, convertEol]);
 

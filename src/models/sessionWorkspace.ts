@@ -3,6 +3,7 @@ export type BaseSessionPanelTabId =
   | 'io'
   | 'decoded'
   | 'plot'
+  | 'log-params'
   | 'protocol'
   | 'logs';
 export type MavlinkToolPanelTabId = 'mavlink-params' | 'mavlink-actuator' | 'mavlink-radio' | 'mavlink-tuning' | 'mavlink-sdlogs' | 'mavlink-shell';

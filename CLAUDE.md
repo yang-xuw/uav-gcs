@@ -47,9 +47,23 @@ when behavior changes. The agent entry point is [AGENTS.md](AGENTS.md).
 - Parallel Tools entries for PX4 bootloader `.bin` flashing and FWUP v1 USB CDC `.pkg` updates.
   CDC updates validate package CRC32/SHA-256 and device policy, preserve all payload bytes,
   retry identical requests with their sequence, and resume via GET_INFO/BEGIN on the same device.
+  Tracked updates capture the running USB serial port before reset. Windows uses the USB
+  device's location paths to link a re-enumerated COM port to that connection.
   Only END SUCCESS confirms commit; missing REBOOT acknowledgement does not invalidate it.
   `cdc_firmware/` owns wire framing, packages, transfer and worker state. Its revisioned status
   survives view navigation. Never scan continuously after completion; PX4 and CDC tasks are mutually exclusive.
+  Both panels share `components/firmware/` progress, log and stage presentation. Native workers own
+  task-scoped logs: stage changes, device identity, transfer summaries and warnings only; probe and wire
+  detail is emitted at debug level to application diagnostics. `percent` is the share of image bytes the
+  device acknowledged (PX4 programming, CDC DATA). Waits without byte progress show elapsed time, and a
+  transfer without a new acknowledgement for 2 s says the device may be erasing or writing flash; never
+  synthesize progress. Both tools scan while visible and idle, probing every candidate serial port
+  (`serial_probe.rs`: USB/ACM ports, newly enumerated first, exponential backoff), and retain the
+  handshaken bootloader for the next task. CDC never identifies its bootloader by USB VID/PID:
+  automatic mode probes every port; tracking probes every port newly enumerated on the source's USB
+  connection; only GET_INFO confirms the bootloader. A fixed port must match exactly one port. CDC discovery GET_INFO
+  frames choose a sequence so no byte equals PX4 EOC (0x20). Scanning pauses after a task until the
+  operator chooses Scan again; starting either tool's scan or task stops the other tool's scan.
 - Lazy panel loading with idle-time preload.
 - Settings, connection dialogs and tool modules load on first use. Keep map code
   and Leaflet CSS behind the Overview import; manual vendor chunks must not pull
@@ -62,10 +76,25 @@ when behavior changes. The agent entry point is [AGENTS.md](AGENTS.md).
   navigation, and reports progress through the application-level event store.
 - Embedded firmware and diagnostics panels under Tools; firmware progress stays
   active while navigating between workspaces.
+- Tools → LAN Transfer is a conversation view between UAV GCS computers: text
+  messages, files and directory trees over HTTP, mDNS discovery or add-by-address,
+  per-contact auto-receive, persistent history, and temporary browser downloads.
 - Application diagnostics are also available with `Ctrl+Alt+L`.
 - Diagnostics support search, level filtering, pause, clipboard copy, and export.
 - The session toolbar reports RX rate, staleness, and MAVLink packet loss.
 - Settings includes runtime/build information and a copyable support summary.
+- Settings → AI access manages the automatically started loopback MCP server.
+  Revocable client grants persist across restarts and contain token hashes,
+  tool scopes, and authorized folders. New credentials start with all five
+  scopes and the app Documents directory selected. Owners can edit granted
+  settings in the desktop app and approve or deny a client's request for its
+  own permissions. Editing a grant keeps its bearer token. Parameter,
+  configuration, and message rate writes proceed directly after validation.
+  Authorized clients can send Terminal input and finite Console transmissions,
+  run a PX4 diagnostic or a bounded Hammer actuator test, and maintain firmware
+  on an explicit port. Link health, cache management, source log reloads and
+  plot playback reuse their desktop application services. See the
+  [automation architecture](md/architecture.md#ai-接入).
 
 ## Stack
 
@@ -285,7 +314,7 @@ for budget scope, defaults, queue sizes and failure behavior.
 - `RawTextIndex` processes appended frames incrementally and generates visible rows only.
 - Optional RX timeout line breaking starts the next logical line when the gap
   between receive chunks reaches the configured threshold.
-- Raw-frame limit: default 10,000, range 100 to 100,000.
+- Raw frames share the dynamic memory budget by default. An optional manual limit of 100 to 1,000,000 applies to RX and TX combined. Clear the I/O limit to return to Auto.
 - Horizontal scrollbar wheel handling must not scroll the vertical list.
 
 ## Decoded and MAVLink Tools
@@ -302,8 +331,11 @@ for budget scope, defaults, queue sizes and failure behavior.
   next animation frame, never wait for dragging to stop. Show completed results
   from the current source during movement; source changes and teardown invalidate
   them.
-- UGS has only per-group decoded snapshots, not full message history; label those
-  details as snapshots and never query a nonexistent file worker.
+- UGS details use per-group snapshots. Live UGS files may also carry retained decoded
+  history for export. Older archives export the available group snapshots.
+- Messages exports JSON, JSONL and field-oriented CSV. Capture the current peer,
+  type and pause snapshot. Read indexed logs by ordinal and preserve source microseconds.
+  Commit chunked exports atomically and release temporary files on failure or cancel.
 - Message context actions capture the displayed record at menu opening, including
   history query timestamps and paused snapshots. Match plot channels by message,
   field and peer, and reject ambiguous sources or changed worker generations.
@@ -352,6 +384,23 @@ for budget scope, defaults, queue sizes and failure behavior.
   metadata adds groups, descriptions, units, ranges, and enum options. Hammer
   records carry device metadata; never replace it with PX4 metadata. Both use
   `models/parameters.ts`, the parameter store slice and one browser/editor.
+- `ParameterWorkspace` shares the Parameters layout with HLG's read-only
+  `LogParameterPanel`: groups, search, virtual rows and typed details use
+  `ParameterRecord`, without requiring a MAVLink address. Device selection,
+  refresh and writes remain in `ParameterBrowser`; log controls select a complete
+  snapshot and export it with the existing full parameter profile format.
+- HLG parameter records are not Decoded messages or message-history entries.
+  The parser publishes complete CRC-checked snapshots only; snapshot IDs use file
+  offsets so equal timestamps do not merge records. Session events split large
+  snapshots into bounded chunks, and `logParameterSlice` publishes them only after
+  reassembly. Reload/removal clears the state; shared memory limits include it.
+- HLG Parameters defaults to the first complete snapshot and retains selection
+  across tab switches. INT64/UINT64 values remain decimal strings, boolean arrays
+  remain booleans, and FLOAT32 negative zero remains `"-0"`. Missing metadata stays
+  absent. No refresh/edit/write controls or automatic parameter reads are exposed.
+  Export captures the entire selected snapshot before opening the file dialog;
+  search does not filter it, and replacement/closed views discard delayed results.
+  UGS saves complete snapshots with backward-compatible empty defaults.
 - `useAutomaticParameters` starts parameter reads at app scope once a live MAVLink
   target has sent a heartbeat. `parameters/requests` coordinates background and page
   requests, publishing loading before IPC and serializing operations on each peer.
@@ -531,9 +580,12 @@ for budget scope, defaults, queue sizes and failure behavior.
   outside the SVG transform so resizing the plot cannot stretch them.
   `services/mavlink/hammer/actuators/testing.ts` converts raw degree targets to radians,
   excludes unassigned outputs and serializes start/update/stop on the existing peer
-  connection. Only explicit Send enables TX; stop preserves local preview values.
+  connection. In the panel, Send enables TX and stop preserves local preview values.
   Leaving the view, changing target/generation or invalidating its send conditions
   closes the sender. Never send the simulated rate-limited angle as the target.
+  MCP tests send one request with a device-side timeout and a native task ID.
+  The native worker observes the selected device's ACK and stops on deadline,
+  rejection or loss of the disarmed heartbeat.
 - Actuator drafts, conflicts and batch results live in `configurationSlice`, scoped
   by session and device. `hammer/batch.rs` performs a fresh baseline read, sequential
   SET acknowledgements and final readback. Count reductions precede other writes;
@@ -660,6 +712,77 @@ keeps its `Open` action.
 Recovery snapshots are stored under `session/recovery/`. They are disabled by
 default, contain data only (never automatic reconnection), and are offered from
 the Logs sidebar after an unclean shutdown.
+
+## LAN Transfer
+
+- Desktop reception starts by default and the pause setting persists. A paused
+  receiver can send and can explicitly create a browser link. Use the displayed
+  IPv4 address and port when mDNS discovery is unavailable.
+- The panel is a chat layout: conversation list on the left, the selected
+  conversation on the right, composer at the bottom (Enter sends, Shift+Enter and
+  IME composition do not). The composer has separate Attach files and Attach folders
+  buttons (native dialogs pick one kind); chosen or dropped items are staged as removable composer
+  attachments and sent only with Send. Keep `LanTransferPanel` self-contained.
+- Each process on a computer locks an instance slot (`lan-transfer-N.lock`). Slot 1
+  keeps `lan-transfer-id`, `lan-transfer-reception` and its records directly in `lan/`;
+  slot N uses `-N` config suffixes, records in `lan/instances/N/` and a "host (N)" name.
+  Every slot saves into the shared `lan/received/`; name reservation and no-overwrite
+  saves are atomic, so concurrent processes are safe. Never share one identity,
+  `contacts.json` or history between running processes: discovery and messages
+  reject the own ID. Do not create sibling `lan-N/` folders.
+- Device identity persists in `lan-transfer-id` (app config). mDNS TXT carries
+  `id`, `name` and `chat=1`; `GET /v1/identity` serves the same for add-by-address.
+  Offers include `senderId`/`replyPort` only for `chat=1` receivers, because older
+  receivers reject unknown fields. Older senders are filed under `ip-a-b-c-d`
+  contacts, which are files-only.
+- `POST /v1/messages` bounds body size, text length and per-address rate, and
+  deduplicates message IDs so retries reuse the same ID. Delivery failures stay in
+  history with a manual Retry; there is no offline queue.
+- Records live in `Documents/uav-gcs/lan/` (slot N: `lan/instances/N/`): `contacts.json`
+  (atomic replace) and append-only `history/<contact>.jsonl`. Received files go to the
+  shared `lan/received/<display name>/`; Records opens `lan/`. All record
+  I/O goes through one FIFO writer thread so reads see earlier appends. Never
+  overwrite an unreadable or newer `contacts.json`; fall back to in-memory history
+  and report `recordsError`. History is never pruned or exported.
+- History folds records by ID: later delivery and transfer-end records supersede
+  earlier state. A transfer with no recorded end and no live job is shown as
+  interrupted. Transfer ends are appended once per terminal phase by the history
+  task woken from `changed()`, and again before pruning and on shutdown.
+- Each incoming offer shows its peer and file summary before acceptance.
+  Accept saves into the contact's received folder; Save to… chooses another
+  location. With per-contact auto-receive the native service approves directly
+  into that folder. Entries go directly into the chosen folder, with no folder per
+  transfer: top-level folders are created at approval to reserve their names, and
+  taken top-level names get ` (N)` suffixes; never overwrite existing entries.
+  Regular files and empty directories are retained.
+  Symbolic links, reparse points and unsupported or conflicting names are rejected.
+- A file is complete after SHA-256 and length verification and an atomic save
+  without overwriting. Retry reuses the transfer ID. Completed files remain in
+  place after cancellation or a later file failure.
+- Completed incoming views and TransferEnd records carry `saved`: the final path of
+  each listed root, including ` (N)` renames. Bubbles offer Open in UAV GCS for saved
+  UGS or file-parser documents via `openDocumentPath`; the host (`onOpenSession`)
+  shows Logs. Never rebuild saved paths from `roots` and `destination`.
+- Live/Logs resource rows and Recent documents offer Send to computer… through the
+  lazy `SendToComputerDialog`. Documents send their own path; live sessions first
+  write a timestamped UGS snapshot to `session/` (kept there), saved once per dialog
+  so retries to another computer reuse it. Sending only queues `lan_chat_send_files`;
+  failures stay in the conversation with Retry.
+- Desktop upload progress follows bytes reported by the receiver. Byte advances
+  keep the upload active, and saving has a separate confirmation deadline.
+  Older receivers remain compatible and update sender progress after each save.
+  Transfers show the current rate while bytes advance. Live progress merges into
+  history entries by transfer ID.
+- Contacts expose a per-process `revision`; the frontend reloads a conversation's
+  history only when it changes. Unread counts increase for incoming messages and
+  transfers. Announce (toast + system sound) only when the conversation is not open
+  and focused; the open conversation marks itself read. Clicking the toast opens it.
+- The Browser link dialog keeps the browser share flow: selected files generate a
+  link automatically. Editing the selection invalidates the previous link for new
+  requests. In-progress responses can finish. Stop sharing revokes the current link
+  and cancels browser responses. Editing the selection after stopping creates a new link.
+  Links expire after 15 minutes. HTTP sends data and tokens in plaintext on a trusted LAN;
+  there is no pairing, and auto-receive trusts the sender's self-declared device ID.
 
 ## MAVLink Remote Logs
 

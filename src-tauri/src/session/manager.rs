@@ -16,8 +16,8 @@ use crate::session::types::{
     SessionMessageQueryResponse, SessionStatus, SessionStatusEvent, TransportConfig,
 };
 
-const REPEAT_SEND_MAX_COUNT: u64 = 100_000;
-const REPEAT_SEND_MAX_INTERVAL_MS: u64 = 100_000;
+pub(super) const REPEAT_SEND_MAX_COUNT: u64 = 100_000;
+pub(super) const REPEAT_SEND_MAX_INTERVAL_MS: u64 = 100_000;
 const DOCUMENTS_APP_DIR_NAME: &str = "uav-gcs";
 
 // ---------------------------------------------------------------------------
@@ -112,12 +112,19 @@ impl SessionManager {
         &self,
         session_id: &str,
         app_handle: AppHandle,
+        document_path: Option<String>,
     ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
         let sessions = self.sessions.lock().unwrap();
-        let config = sessions
+        let mut config = sessions
             .get(session_id)
             .map(|def| def.config.clone())
             .ok_or_else(|| format!("Session {} not found", session_id))?;
+        if let Some(document_path) = document_path {
+            let TransportConfig::File { path, .. } = &mut config.transport else {
+                return Err("Select a source log session".into());
+            };
+            *path = document_path;
+        }
         let mut active = self.active_tx.lock().unwrap();
         if let Some(handle) = active.get(session_id) {
             return Err(if handle.disconnect_requested {
@@ -344,14 +351,20 @@ impl SessionManager {
 
     // -- Send ---------------------------------------------------------------
 
-    pub fn send_session_bytes(&self, session_id: &str, bytes: Vec<u8>) -> Result<(), String> {
+    pub fn send_session_bytes(
+        &self,
+        session_id: &str,
+        bytes: Vec<u8>,
+        generation: Option<u64>,
+    ) -> Result<(), String> {
         validate_command_size(bytes.len())?;
-        self.ensure_tx_allowed(session_id)?;
+        self.ensure_tx_allowed(session_id, false)?;
         let active = self.active_tx.lock().unwrap();
         let handle = active
             .get(session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
         ensure_worker_ready(handle, session_id)?;
+        ensure_worker_generation(handle, generation, "Transmission")?;
         handle
             .tx
             .try_send(WorkerCommand::SendBytes(bytes))
@@ -365,8 +378,9 @@ impl SessionManager {
         count: u64,
         interval_ms: u64,
         run_id: u64,
+        generation: Option<u64>,
     ) -> Result<(), String> {
-        self.ensure_tx_allowed(session_id)?;
+        self.ensure_tx_allowed(session_id, false)?;
         validate_command_size(bytes.len())?;
         if bytes.is_empty() {
             return Err("Repeat send payload is empty".into());
@@ -384,6 +398,7 @@ impl SessionManager {
             .get(session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
         ensure_worker_ready(handle, session_id)?;
+        ensure_worker_generation(handle, generation, "Repeat transmission")?;
         handle
             .tx
             .try_send(WorkerCommand::StartRepeatSend {
@@ -396,7 +411,7 @@ impl SessionManager {
     }
 
     pub fn stop_session_repeat_send(&self, session_id: &str, run_id: u64) -> Result<(), String> {
-        self.ensure_tx_allowed(session_id)?;
+        self.ensure_tx_allowed(session_id, false)?;
         let active = self.active_tx.lock().unwrap();
         let handle = active
             .get(session_id)
@@ -418,18 +433,18 @@ impl SessionManager {
                 .len(),
         )?;
         let session_id = request.session_id.clone();
-        self.ensure_tx_allowed(&session_id)?;
+        let require_single_stream = request.peer_id.is_none()
+            && matches!(
+                request.command_id.as_str(),
+                "terminal.write" | "console.write" | "console.repeat.start"
+            );
+        self.ensure_tx_allowed(&session_id, require_single_stream)?;
         let active = self.active_tx.lock().unwrap();
         let handle = active
             .get(&session_id)
             .ok_or_else(|| format!("Session {} is not connected", session_id))?;
         ensure_worker_ready(handle, &session_id)?;
-        if request
-            .generation
-            .is_some_and(|generation| generation != handle.worker_id)
-        {
-            return Err("Protocol command belongs to a previous connection".into());
-        }
+        ensure_worker_generation(handle, request.generation, "Protocol command")?;
         let (reply_tx, reply_rx) = oneshot::channel();
         handle
             .tx
@@ -458,9 +473,7 @@ impl SessionManager {
             .get(&request.session_id)
             .ok_or("Source log is no longer open")?;
         ensure_worker_ready(handle, &request.session_id)?;
-        if handle.worker_id != request.generation {
-            return Err("Message query belongs to a previous connection".into());
-        }
+        ensure_worker_generation(handle, Some(request.generation), "Message query")?;
         let (reply_tx, reply_rx) = oneshot::channel();
         handle
             .tx
@@ -469,7 +482,11 @@ impl SessionManager {
         Ok(reply_rx)
     }
 
-    fn ensure_tx_allowed(&self, session_id: &str) -> Result<(), String> {
+    fn ensure_tx_allowed(
+        &self,
+        session_id: &str,
+        require_single_stream: bool,
+    ) -> Result<(), String> {
         let sessions = self.sessions.lock().unwrap();
         let config = sessions
             .get(session_id)
@@ -480,6 +497,14 @@ impl SessionManager {
                 "Session {} is read-only and does not support TX",
                 session_id
             ));
+        }
+        if require_single_stream
+            && matches!(
+                config.transport,
+                TransportConfig::TcpServer { .. } | TransportConfig::Udp { .. }
+            )
+        {
+            return Err("Select an explicit connected peer".into());
         }
         Ok(())
     }
@@ -527,6 +552,17 @@ fn consume_startup_commands(cmd_rx: &mpsc::Receiver<WorkerCommand>) -> bool {
         }
     }
     cancelled
+}
+
+fn ensure_worker_generation(
+    handle: &ActiveWorkerHandle,
+    generation: Option<u64>,
+    operation: &str,
+) -> Result<(), String> {
+    if generation.is_some_and(|generation| generation != handle.worker_id) {
+        return Err(format!("{operation} belongs to a previous connection"));
+    }
+    Ok(())
 }
 
 fn ensure_worker_ready(handle: &ActiveWorkerHandle, session_id: &str) -> Result<(), String> {

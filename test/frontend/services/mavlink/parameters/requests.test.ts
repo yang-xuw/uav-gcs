@@ -30,7 +30,7 @@ afterEach(() => { disposers.splice(0).forEach(stop => stop()); });
 it('reads after connection and heartbeat without a mounted parameter page, once per connection', async () => {
   start(); heartbeat(); await settle(); expect(refresh).not.toHaveBeenCalled();
   useSessionStore.getState().applySessionStatus({ sessionId: sid, status: 'connected' });
-  await settle(); expect(refresh).toHaveBeenCalledWith(sid, undefined, { systemId: 2, componentId: 1, protocol: 'auto' });
+  await settle(); expect(refresh).toHaveBeenCalledWith(sid, undefined, { systemId: 2, componentId: 1, protocol: 'auto', requestId: expect.any(String) });
   activity(2, 'ready'); heartbeat(); await settle(); expect(refresh).toHaveBeenCalledOnce();
   await requestParameters(sid, { systemId: 2, componentId: 1 });
   expect(refresh).toHaveBeenCalledOnce();
@@ -58,7 +58,7 @@ it('serializes devices on each peer while independent peers can read concurrentl
   start(); heartbeat(1, 'a'); heartbeat(2, 'a'); heartbeat(3, 'b'); await settle();
   expect(refresh.mock.calls.map(([, peer, target]) => [peer, target.systemId])).toEqual([['a', 1], ['b', 3]]);
   activity(1, 'ready', 'a'); await settle();
-  expect(refresh.mock.calls[2]).toEqual([sid, 'a', { systemId: 2, componentId: 1, protocol: 'auto' }]);
+  expect(refresh.mock.calls[2]).toEqual([sid, 'a', { systemId: 2, componentId: 1, protocol: 'auto', requestId: expect.any(String) }]);
 });
 
 it('waits for parameter writes and batches before starting a read', async () => {

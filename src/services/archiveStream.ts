@@ -1,17 +1,19 @@
+import { RecordBuffer } from '../data/RecordBuffer';
 import { ChannelSampleBuffer } from '../data/ChannelSampleBuffer';
 
 const CHUNK_CHARACTERS = 64 * 1024;
 const WORK_SLICE_MS = 8;
 
 function* jsonTokens(value: unknown): Generator<string> {
-  if (value instanceof ChannelSampleBuffer || Array.isArray(value)) {
+  if (value instanceof ChannelSampleBuffer || value instanceof RecordBuffer || Array.isArray(value)) {
     yield '[';
     let first = true;
     for (const entry of value) {
       if (!first) yield ',';
       first = false;
-      // Archive array entries are individual samples/messages, never the whole history.
-      yield JSON.stringify(entry) ?? 'null';
+      // A snapshot can contain a large parameter array; keep its serialization interruptible.
+      if (value instanceof ChannelSampleBuffer || value instanceof RecordBuffer) yield JSON.stringify(entry) ?? 'null';
+      else yield* jsonTokens(entry);
     }
     yield ']';
   } else if (value !== null && typeof value === 'object') {

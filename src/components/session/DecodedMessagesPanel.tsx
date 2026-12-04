@@ -11,7 +11,10 @@ export default function DecodedMessagesPanel({ sessionId }: Props) {
   );
   const file = useSessionStore(state => state.sessionsById[sessionId]?.transport.kind === 'file');
 
+  const peer = useSessionStore(state => state.selectedPeerBySession[sessionId]);
+  const generation = useSessionStore(state => state.sessionGenerationById[sessionId]);
+  const sourceKey = file ? sessionId : JSON.stringify([sessionId, generation, peer]);
   return parserId === 'mavlink' && !file
-    ? <MavlinkDecodedPanel sessionId={sessionId} />
-    : <GenericDecodedMessagesPanel sessionId={sessionId} />;
+    ? <MavlinkDecodedPanel key={sourceKey} sessionId={sessionId} />
+    : <GenericDecodedMessagesPanel key={sourceKey} sessionId={sessionId} />;
 }

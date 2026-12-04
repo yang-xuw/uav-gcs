@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useEffect } from 'react';
 import { useToastStore, type ToastMessage, type ToastTone } from '../../store/useToastStore';
 
@@ -19,16 +19,29 @@ function ToastItem({ message }: { message: ToastMessage }) {
     return () => window.clearTimeout(timer);
   }, [dismiss, message.durationMs, message.id]);
 
+  const content = <>
+    <Icon size={17} className={`mt-0.5 shrink-0 ${style.iconClass}`} />
+    <span className="min-w-0 flex-1">
+      <span className="block break-words text-sm font-medium text-slate-200">{message.title}</span>
+      {message.message && <span className="mt-1 block break-words text-xs leading-5 text-slate-500">{message.message}</span>}
+    </span>
+  </>;
+
   return (
     <div
       role={message.tone === 'error' ? 'alert' : 'status'}
       className={`flex w-80 max-w-[calc(100vw-2rem)] items-start gap-3 rounded-xl border bg-slate-900/95 px-4 py-3 shadow-xl shadow-black/30 backdrop-blur ${style.border}`}
     >
-      <Icon size={17} className={`mt-0.5 shrink-0 ${style.iconClass}`} />
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium text-slate-200">{message.title}</div>
-        {message.message && <div className="mt-1 break-words text-xs leading-5 text-slate-500">{message.message}</div>}
-      </div>
+      {message.action ? <button
+        type="button"
+        className="flex min-w-0 flex-1 items-start gap-3 rounded-md text-left hover:bg-slate-800/50 focus-visible:outline focus-visible:outline-cyan-500"
+        aria-label={message.action.label}
+        onClick={() => {
+          dismiss(message.id);
+          message.action?.run();
+        }}
+      >{content}<ArrowRight size={15} className="mt-0.5 shrink-0 text-cyan-400" /></button>
+        : <div className="flex min-w-0 flex-1 items-start gap-3">{content}</div>}
       <button
         type="button"
         onClick={() => dismiss(message.id)}

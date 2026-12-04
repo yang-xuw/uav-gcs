@@ -41,7 +41,7 @@ it('limits a restored Hammer panel to Hammer devices even when a PX4 is also con
   useSessionStore.getState().applyMavlinkParams(tuningParameters().map(param => ({ ...param, sessionId: sid })));
   render(<HammerDevicePanel sessionId={sid}>{device => <p>{device.source?.key}</p>}</HammerDevicePanel>);
   expect(screen.getByText('local:2/1')).toBeTruthy();
-  await waitFor(() => expect(refresh).toHaveBeenCalledWith(sid, undefined, { systemId: 2, componentId: 1, protocol: 'hammer' }));
+  await waitFor(() => expect(refresh).toHaveBeenCalledWith(sid, undefined, { systemId: 2, componentId: 1, protocol: 'hammer', requestId: expect.any(String) }));
   expect(refresh).toHaveBeenCalledOnce();
 });
 it('does not send Hammer configuration requests from an old tab when only a PX4 is connected', () => {

@@ -80,11 +80,15 @@ pub(super) struct HammerClient {
     count: u16,
     definition_hash: Option<String>,
     pub probing: bool,
+    refresh_request_id: Option<String>,
 }
 
 impl HammerClient {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+    pub fn download_target(&self) -> Option<(u8, u8)> {
+        (self.download.is_some() || self.bulk.is_some()).then_some(self.target)
     }
     pub fn retained_bytes(&self) -> usize {
         self.records
@@ -129,7 +133,7 @@ impl HammerClient {
                     received: self.records.len(),
                     total: self.count as usize,
                     message,
-                    request_id,
+                    request_id: request_id.or_else(|| self.refresh_request_id.clone()),
                     parameter_id,
                     timestamp_ms: now_millis(),
                     transfer: self.bulk.as_ref().and_then(bulk::BulkDownload::progress),
@@ -186,6 +190,7 @@ impl HammerClient {
         &mut self,
         target: (u8, u8),
         probing: bool,
+        refresh_request_id: Option<String>,
         output: &mut ProtocolOutput,
     ) -> Result<(), String> {
         if self.busy() {
@@ -200,6 +205,7 @@ impl HammerClient {
         *self = Self {
             target,
             probing,
+            refresh_request_id,
             cache,
             read_timeout_ms,
             sequence: self.sequence,

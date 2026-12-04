@@ -2,7 +2,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { DerivedChannel, PlotMessageOption } from '../../../models/plot';
 import Modal from '../../ui/Modal';
-import { compileExpression } from './expression';
+import { prepareDerivedChannel } from '../../../services/plotConfiguration';
 
 const inputClass = 'h-8 min-w-0 rounded border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200 outline-none focus:border-emerald-500';
 const blank = (): DerivedChannel => ({ id: crypto.randomUUID(), name: '', unit: '', expression: 'A - B',
@@ -18,12 +18,8 @@ export default function DerivedChannelsDialog({ definitions, messages, onSave, o
   const editing = definitions.some(definition => definition.id === draft.id);
   const save = () => {
     try {
-      if (!draft.name.trim()) throw new Error('Enter a name for the curve.');
-      if (draft.inputs.some(input => !input.channelKey || !messages.some(message => message.fields.some(field => field.channelKey === input.channelKey)))) {
-        throw new Error('Select an available field for every input.');
-      }
-      compileExpression(draft.expression, draft.inputs.map(input => input.alias));
-      onSave({ ...draft, name: draft.name.trim(), unit: draft.unit.trim() });
+      const available = new Set(messages.flatMap(message => message.fields.map(field => field.channelKey)));
+      onSave(prepareDerivedChannel(draft, available));
       setDraft(blank()); setError('');
     } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
   };

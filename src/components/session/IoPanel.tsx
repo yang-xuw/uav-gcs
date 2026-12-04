@@ -1,3 +1,4 @@
+import { RawFrameBuffer } from '../../data/RawFrameBuffer';
 import { ListEnd, Pause, Play, Trash2, WrapText } from 'lucide-react';
 import {
   useCallback,
@@ -14,9 +15,7 @@ import {
   normalizeBufferLimits,
   sessionBufferLimits,
 } from '../../models/bufferLimits';
-import type { RawFrameEvent } from '../../models/session';
-import { EMPTY_RAW_FRAMES } from '../../store/session/defaults';
-import { filterRawFramesByPeer, matchesPeerFilter } from '../../store/session/peerFilters';
+import { matchesPeerFilter } from '../../store/session/peerFilters';
 import { useSessionStore } from '../../store/useSessionStore';
 import RawFrameList from './RawFrameList';
 import SendComposer from './SendComposer';
@@ -77,18 +76,6 @@ function shouldIgnoreToolbarWheel(target: EventTarget | null): boolean {
 
 
 
-function splitRawFrames(frames: RawFrameEvent[]) {
-  const rx: RawFrameEvent[] = [];
-  const tx: RawFrameEvent[] = [];
-
-  for (const frame of frames) {
-    if (frame.direction === 'rx') rx.push(frame);
-    else tx.push(frame);
-  }
-
-  return { rx, tx };
-}
-
 // ---------------------------------------------------------------------------
 // Shared controls
 // ---------------------------------------------------------------------------
@@ -96,7 +83,7 @@ function splitRawFrames(frames: RawFrameEvent[]) {
 interface FrameLimitControlProps {
   label: 'RX' | 'TX';
   totalCount: number;
-  limit: number;
+  limit: number | null;
   onCommitLimit: (el: HTMLInputElement) => void;
 }
 
@@ -115,17 +102,19 @@ function FrameLimitControl({
       <span className="font-mono tabular-nums text-slate-300">{totalCount}</span>
       <span>/</span>
       <input
-        key={limit}
+        key={limit ?? 'auto'}
         type="number"
         min={MIN_RAW_FRAMES}
         max={MAX_RAW_FRAMES}
-        step={100}
-        defaultValue={limit}
+        step={1}
+        placeholder="Auto"
+        title="Clear for automatic memory budgeting, or enter 100 to 1,000,000 frames (RX and TX combined)"
+        defaultValue={limit ?? ''}
         onBlur={(event) => onCommitLimit(event.currentTarget)}
         onKeyDown={(event) => {
           if (event.key === 'Enter') event.currentTarget.blur();
         }}
-        className="h-4 w-14 appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-xs text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        className="h-4 w-[10ch] appearance-none rounded border border-slate-700 bg-slate-950 px-1 text-center font-mono text-xs text-slate-200 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         aria-label={`${label} raw frame buffer limit`}
       />
     </label>
@@ -412,7 +401,7 @@ interface Props {
 
 export default function IoPanel({ sessionId }: Props) {
   const allRawFrames =
-    useSessionStore((s) => s.rawFramesBySession[sessionId] ?? EMPTY_RAW_FRAMES);
+    useSessionStore((s) => s.rawFramesBySession[sessionId] ?? RawFrameBuffer.empty);
   const selectedPeerId = useSessionStore((s) => s.selectedPeerBySession[sessionId] ?? null);
   const status = useSessionStore((s) => s.sessionStatusById[sessionId] ?? 'idle');
   const rawFrameLimit =
@@ -425,25 +414,23 @@ export default function IoPanel({ sessionId }: Props) {
   const [rxPaused, setRxPaused] = useState(false);
   const [rxAutoScroll, setRxAutoScroll] = useState(true);
   const [rxDisplayMode, setRxDisplayMode] = useState<DisplayMode>('text');
-  const [rxSnapshot, setRxSnapshot] = useState<RawFrameEvent[] | null>(null);
+  const [rxSnapshot, setRxSnapshot] = useState<RawFrameBuffer | null>(null);
   const [rxLineTimeoutEnabled, setRxLineTimeoutEnabled] = useState(false);
   const [rxLineTimeoutMs, setRxLineTimeoutMs] = useState(DEFAULT_RX_LINE_TIMEOUT_MS);
 
   const [txAutoScroll, setTxAutoScroll] = useState(true);
   const [txDisplayMode, setTxDisplayMode] = useState<DisplayMode>('text');
   const [txPaused, setTxPaused] = useState(false);
-  const [txSnapshot, setTxSnapshot] = useState<RawFrameEvent[] | null>(null);
+  const [txSnapshot, setTxSnapshot] = useState<RawFrameBuffer | null>(null);
 
   const contentRef = useRef<HTMLDivElement>(null);
 
-  const rawFrames = useMemo(
-    () => filterRawFramesByPeer(allRawFrames, selectedPeerId),
-    [allRawFrames, selectedPeerId],
-  );
-  const { rx: rxFrames, tx: txFrames } = useMemo(
-    () => splitRawFrames(rawFrames),
-    [rawFrames],
-  );
+  const selectRx = useMemo(() => RawFrameBuffer.select(frame =>
+    frame.direction === 'rx' && matchesPeerFilter(frame.peerId, selectedPeerId)), [selectedPeerId]);
+  const selectTx = useMemo(() => RawFrameBuffer.select(frame =>
+    frame.direction === 'tx' && matchesPeerFilter(frame.peerId, selectedPeerId)), [selectedPeerId]);
+  const rxFrames = useMemo(() => selectRx(allRawFrames), [allRawFrames, selectRx]);
+  const txFrames = useMemo(() => selectTx(allRawFrames), [allRawFrames, selectTx]);
   const rxSource = rxSnapshot ?? rxFrames;
   const txSource = txSnapshot ?? txFrames;
   const showTwoColumns = contentWidth >= MIN_TWO_COLUMN_WIDTH;
@@ -489,32 +476,20 @@ export default function IoPanel({ sessionId }: Props) {
   // --- Shared actions ---
 
   const handleClearRx = useCallback(() => {
-    useSessionStore.setState((s) => {
-      const all = s.rawFramesBySession[sessionId] ?? [];
-      const retained = all.filter((frame) =>
-        frame.direction !== 'rx' || !matchesPeerFilter(frame.peerId, selectedPeerId),
-      );
-      return { rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: retained } };
-    });
-    if (rxPaused) setRxSnapshot([]);
+    useSessionStore.getState().clearRawFrames(sessionId, selectedPeerId, 'rx');
+    if (rxPaused) setRxSnapshot(RawFrameBuffer.empty);
   }, [sessionId, selectedPeerId, rxPaused]);
 
   const handleClearTx = useCallback(() => {
-    useSessionStore.setState((s) => {
-      const all = s.rawFramesBySession[sessionId] ?? [];
-      const retained = all.filter((frame) =>
-        frame.direction !== 'tx' || !matchesPeerFilter(frame.peerId, selectedPeerId),
-      );
-      return { rawFramesBySession: { ...s.rawFramesBySession, [sessionId]: retained } };
-    });
-    if (txPaused) setTxSnapshot([]);
+    useSessionStore.getState().clearRawFrames(sessionId, selectedPeerId, 'tx');
+    if (txPaused) setTxSnapshot(RawFrameBuffer.empty);
   }, [sessionId, selectedPeerId, txPaused]);
 
   const commitRawFrameLimit = useCallback(
     (el: HTMLInputElement) => {
-      const rawValue = Number(el.value);
+      const rawValue = el.valueAsNumber;
       const nextLimit = normalizeBufferLimits({ rawFrames: rawValue }).rawFrames;
-      el.value = String(nextLimit);
+      el.value = nextLimit === null ? '' : String(nextLimit);
       if (nextLimit !== rawFrameLimit) setRawFrameLimit(sessionId, nextLimit);
     },
     [sessionId, setRawFrameLimit, rawFrameLimit],

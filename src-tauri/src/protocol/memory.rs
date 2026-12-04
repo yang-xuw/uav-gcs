@@ -22,7 +22,7 @@ pub(super) fn message_bytes(message: &DecodedMessage) -> usize {
             .sum::<usize>()
 }
 
-fn json_bytes(value: &serde_json::Value) -> usize {
+pub(super) fn json_bytes(value: &serde_json::Value) -> usize {
     64 + match value {
         serde_json::Value::String(value) => value.capacity(),
         serde_json::Value::Array(values) => values.iter().map(json_bytes).sum(),

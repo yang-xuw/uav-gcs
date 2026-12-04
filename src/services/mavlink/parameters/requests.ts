@@ -17,14 +17,17 @@ export function parameterLinkBusy(state: SessionState, sessionId: string, peerId
 
 export async function requestParameters(
   sessionId: string,
-  target: VehicleAddress,
+  target: VehicleAddress & { peerConnectedAtMs?: number; },
   protocol: ParameterProtocolChoice = 'auto',
   mode: 'ensure' | 'refresh' = 'ensure',
+  expectedGeneration?: number,
 ): Promise<void> {
   const state = useSessionStore.getState();
   const config = state.sessionsById[sessionId];
+  const generation = state.sessionGenerationById[sessionId] ?? 0;
   if (!config || config.parser.id !== 'mavlink' || config.transport.kind === 'file'
-    || state.sessionStatusById[sessionId] !== 'connected' || !target.systemId || !target.componentId) return;
+    || state.sessionStatusById[sessionId] !== 'connected' || !target.systemId || !target.componentId
+    || expectedGeneration !== undefined && generation !== expectedGeneration) return;
   if (target.peerId && !state.peersBySession[sessionId]?.some(peer => peer.peerId === target.peerId && peer.connected)) return;
   if ((config.transport.kind === 'tcp-server' || config.transport.kind === 'udp') && !target.peerId) return;
 
@@ -34,18 +37,21 @@ export async function requestParameters(
   if (mode === 'ensure' && activity && (protocol === 'auto' || activity.protocol === protocol)) return;
   if (parameterLinkBusy(state, sessionId, target.peerId)) return;
 
-  const generation = state.sessionGenerationById[sessionId] ?? 0;
   const heartbeat = state.mavlinkProtocolStatsBySession[sessionId]?.sources[key]?.heartbeat;
+  const requestId = crypto.randomUUID();
   const started: ParameterActivity = {
     sessionId, peerId: target.peerId, systemId: target.systemId, componentId: target.componentId,
     protocol: protocol === 'auto' ? isPx4Autopilot(heartbeat?.autopilot) ? 'standard' : 'hammer' : protocol,
-    state: 'loading', received: 0, total: 0, requestId: crypto.randomUUID(), timestampMs: Date.now(),
+    state: 'loading', received: 0, total: 0, requestId, timestampMs: Date.now(),
   };
   if (mode === 'refresh') state.setSessionWorkspaceError(sessionId, null);
   state.applyParameterActivity([started]);
   state.clearMavlinkParams(sessionId, target.peerId ?? null, target);
   try {
-    await refreshMavlinkParams(sessionId, target.peerId, { systemId: target.systemId, componentId: target.componentId, protocol });
+    const address = { systemId: target.systemId, componentId: target.componentId, protocol, requestId,
+      ...(target.peerConnectedAtMs === undefined ? {} : { peerConnectedAtMs: target.peerConnectedAtMs }) };
+    if (expectedGeneration === undefined) await refreshMavlinkParams(sessionId, target.peerId, address);
+    else await refreshMavlinkParams(sessionId, target.peerId, address, generation);
   } catch (failure) {
     const current = useSessionStore.getState();
     if (current.sessionStatusById[sessionId] !== 'connected'

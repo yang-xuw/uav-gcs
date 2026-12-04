@@ -9,7 +9,7 @@ import {
 import type { RawFrameEvent } from '../../models/session';
 import { copyText, openContextMenu } from '../../services/contextMenu';
 import { rawFrameKey, rawFramesText, selectedConsoleText } from './io/consoleClipboard';
-import { RawTextIndex, type TextDisplayRow } from './io/RawTextIndex';
+import { RawTextIndex, type FrameSeries, type TextDisplayRow } from './io/RawTextIndex';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -34,7 +34,7 @@ const MIN_TEXT_CHARS_PER_ROW = 8;
 // ---------------------------------------------------------------------------
 
 interface Props {
-  frames: RawFrameEvent[];
+  frames: FrameSeries;
   displayMode: 'text' | 'hex';
   paused: boolean;
   autoScroll: boolean;

@@ -48,7 +48,7 @@ describe('telemetry cache budgets', () => {
     expect(Object.keys(state.decodedGroupsBySession.s)).toHaveLength(2);
     state.setRawFrameLimit('s', NaN);
     state = useSessionStore.getState();
-    expect(state.sessionsById.s.limits?.rawFrames).toBe(10000);
+    expect(state.sessionsById.s.limits?.rawFrames).toBeNull();
   });
 
   it('bounds live data by estimated bytes across multiple sessions and retains recent samples', () => {
@@ -125,4 +125,48 @@ describe('telemetry cache budgets', () => {
     state.removeSessionDef('f');
     expect(useSessionStore.getState().cacheEstimatedBytes).toBe(0);
   });
+});
+
+it('keeps raw history beyond the old default, honours manual limits and reclaims under memory pressure', () => {
+  const store = useSessionStore.getState();
+  store.addSession(config('s'));
+  const frames = Array.from({ length: 12000 }, (_, i) => ({
+    sessionId: 's', frameId: String(i), timestampMs: i, direction: 'rx' as const,
+    sizeBytes: 1, textPreview: 'a', hexPreview: '61', truncated: false,
+  }));
+  store.applyRawFrames(frames);
+  const history = () => useSessionStore.getState().rawFramesBySession.s;
+  expect(history()).toHaveLength(12000);
+  store.setRawFrameLimit('s', 2_000_000);
+  expect(useSessionStore.getState().sessionsById.s.limits?.rawFrames).toBe(1_000_000);
+  store.setRawFrameLimit('s', 100);
+  expect(history().at(0)).toBe(frames[11900]);
+  store.setRawFrameLimit('s', null);
+  store.applyRawFrames(frames);
+  expect(history()).toHaveLength(12100);
+  useSessionStore.setState({ cacheBudgetBytes: 4 * MIB });
+  expect(history().length).toBeLessThan(12100);
+  expect(history().at(-1)).toBe(frames.at(-1));
+  expect(useSessionStore.getState().cacheEstimatedBytes).toBeLessThanOrEqual(4 * MIB);
+});
+
+it('reclaims older live decoded records within the shared byte budget and keeps the latest summary', () => {
+  const store = useSessionStore.getState();
+  store.addSession(config('s'));
+  const messages = Array.from({ length: 8192 }, (_, i) => ({
+    sessionId: 's', messageKey: 'sensor', messageName: 'sensor', timestampMs: i,
+    fields: [{ kind: 'number' as const, key: 'value', value: i }],
+  }));
+  store.applyDecodedMessages(messages);
+  const before = useSessionStore.getState();
+  expect(before.messageHistoryBySession.s.length).toBe(messages.length);
+  useSessionStore.setState({ cacheBudgetBytes: Math.floor(before.cacheEstimatedBytes * 0.7) });
+  const after = useSessionStore.getState();
+  const retained = after.messageHistoryBySession.s;
+  expect(retained.length).toBeGreaterThan(0);
+  expect(retained.at(-1)).toBe(messages.at(-1));
+  expect(retained.at(0)?.timestampMs).toBe(messages.length - retained.length);
+  expect(after.cacheUsageBySession.s.evictedMessages).toBeGreaterThan(0);
+  expect(after.cacheEstimatedBytes).toBeLessThanOrEqual(after.cacheBudgetBytes!);
+  expect(after.decodedGroupsBySession.s.sensor.count).toBe(messages.length);
 });

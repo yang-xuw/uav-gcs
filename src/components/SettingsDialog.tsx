@@ -1,4 +1,4 @@
-import { Box, Clipboard, Info, Monitor, PanelsTopLeft, RotateCcw, ScrollText } from 'lucide-react';
+import { Box, Clipboard, Info, Monitor, PanelsTopLeft, Plug, RotateCcw, ScrollText } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { AppRuntimeInfo } from '../models/session';
 import type { BodyFrame, RotationDirection, WorldFrame } from '../models/spatialPlot';
@@ -7,6 +7,7 @@ import { getAppRuntimeInfo } from '../services/SessionBridge';
 import { useAppLogStore } from '../store/useAppLogStore';
 import { useAppPreferencesStore } from '../store/useAppPreferencesStore';
 import { showToast } from '../store/useToastStore';
+import AutomationSettings from './AutomationSettings';
 import Button from './ui/Button';
 import Modal from './ui/Modal';
 import SegmentedControl from './ui/SegmentedControl';
@@ -208,6 +209,14 @@ export default function SettingsDialog({ open, onClose }: Props) {
             <option value="world-to-body">World → Body</option>
           </select>
         </SettingRow>
+      </SettingSection>
+
+      <SettingSection
+        icon={Plug}
+        title="AI access"
+        description="Allow local AI clients to use uav-gcs tools."
+      >
+        <AutomationSettings />
       </SettingSection>
 
       <SettingSection

@@ -1,5 +1,4 @@
 import {
-  DEFAULT_MAX_RAW_FRAMES,
   MAX_RAW_FRAMES,
   MIN_RAW_FRAMES,
 } from '../models/bufferLimits';
@@ -7,6 +6,7 @@ import type { DecodedField, JsonValue, TransportConfig } from '../models/session
 import type { DesiredAttitudeReference, DesiredReferenceTiming, AttitudeReference, Vector3Tuple } from '../models/spatialPlot';
 import { compileExpression } from '../components/session/analysis/expression';
 import { spatialActuationSchema } from './spatialActuationSchema';
+import { logParameterSnapshotSchema } from './logParameterSchema';
 import { ARCHIVE_FORMAT, ARCHIVE_VERSION, type SessionArchiveV1 } from './archiveFormat';
 import {
   array,
@@ -191,14 +191,16 @@ export const readSessionArchive: Reader<SessionArchiveV1> = object({
     })),
   }),
   limits: fallback(object({
-    rawFrames: boundedCount(MIN_RAW_FRAMES, MAX_RAW_FRAMES),
+    rawFrames: nullable(boundedCount(MIN_RAW_FRAMES, MAX_RAW_FRAMES)),
   }),
-    () => ({ rawFrames: DEFAULT_MAX_RAW_FRAMES })),
+    () => ({ rawFrames: null })),
   data: object({
+    logParameterSnapshots: emptyArray(logParameterSnapshotSchema),
     rawFrames: emptyArray(object({
       ...source, frameId: text, timestampMs: number, direction: oneOf('rx', 'tx'), sizeBytes: count,
       textPreview: nullable(text), hexPreview: text, truncated: boolean
     })),
+    messageHistory: optional(array(message)),
     decodedGroups: emptyRecord(object({
       messageKey: text, messageName: text, count, lastMessage: message,
       lastSeenMs: number, recentTimestamps: array(number)
@@ -219,8 +221,8 @@ export const readSessionArchive: Reader<SessionArchiveV1> = object({
   }),
 });
 
-export function parseSessionArchive(archiveJson: string): SessionArchiveV1 {
-  const value: unknown = JSON.parse(archiveJson);
+export function parseSessionArchive(bytes: ArrayBuffer): SessionArchiveV1 {
+  const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   const root = asObject(value, 'root');
   if (root.format !== ARCHIVE_FORMAT) throw new Error('Unsupported archive format');
   if (root.version !== ARCHIVE_VERSION) throw new Error(`Unsupported archive version: ${String(root.version)}`);

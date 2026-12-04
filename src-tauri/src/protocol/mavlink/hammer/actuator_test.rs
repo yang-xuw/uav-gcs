@@ -4,14 +4,18 @@ use dialect::{HAMMER_ACTUATOR_TEST_ACK_DATA, HAMMER_ACTUATOR_TEST_DATA};
 use serde::Deserialize;
 
 const SEND_INTERVAL_MS: u64 = 50;
-const UI_TIMEOUT_MS: u64 = 500;
+const VIEW_TIMEOUT_MS: u64 = 500;
 const ACK_TIMEOUT_MS: u64 = 1000;
+const MAX_TEST_DURATION_MS: u16 = 3000;
+const MISSING_ACK: &str = "No actuator test acknowledgement from the flight controller";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Request {
     system_id: u8,
     component_id: u8,
+    test_id: Option<String>,
+    duration_ms: Option<u16>,
     #[serde(default)]
     motor_value: [f32; 16],
     #[serde(default)]
@@ -22,17 +26,41 @@ struct Request {
     servo_mask: u16,
 }
 
+struct TimedTest {
+    id: String,
+    deadline: u64,
+}
+
 struct Running {
     target: HAMMER_ACTUATOR_TEST_DATA,
+    started_at: u64,
     updated_at: u64,
-    acknowledged_at: u64,
+    acknowledged_at: Option<u64>,
     next_send: u64,
+    timed: Option<TimedTest>,
+}
+
+impl Running {
+    fn address(&self) -> (u8, u8) {
+        (self.target.target_system, self.target.target_component)
+    }
+
+    fn matches(&self, target: (u8, u8), test_id: Option<&str>) -> bool {
+        self.address() == target && self.timed.as_ref().map(|test| test.id.as_str()) == test_id
+    }
+}
+
+struct FinishedTest {
+    id: String,
+    target: (u8, u8),
+    result: Result<(), String>,
 }
 
 #[derive(Default)]
 pub(in crate::protocol::mavlink) struct ActuatorTest {
     running: Option<Running>,
     error: Option<String>,
+    finished: Option<FinishedTest>,
     sequence: u8,
 }
 
@@ -56,15 +84,48 @@ impl ActuatorTest {
     }
 
     fn stop(&mut self, error: Option<String>) -> Vec<Vec<u8>> {
-        self.error = error;
         let Some(running) = self.running.take() else {
             return Vec::new();
         };
+        let target = running.address();
+        if let Some(timed) = running.timed {
+            let error = error.clone().or_else(|| {
+                running
+                    .acknowledged_at
+                    .is_none()
+                    .then(|| MISSING_ACK.into())
+            });
+            self.finished = Some(FinishedTest {
+                id: timed.id,
+                target,
+                result: error.map_or(Ok(()), Err),
+            });
+        }
+        self.error = error;
         vec![self.frame(HAMMER_ACTUATOR_TEST_DATA {
-            target_system: running.target.target_system,
-            target_component: running.target.target_component,
+            target_system: target.0,
+            target_component: target.1,
             ..Default::default()
         })]
+    }
+
+    fn verify(&self, target: (u8, u8), test_id: &str) -> Result<Vec<Vec<u8>>, String> {
+        if let Some(running) = self
+            .running
+            .as_ref()
+            .filter(|running| running.matches(target, Some(test_id)))
+        {
+            return running
+                .acknowledged_at
+                .map(|_| Vec::new())
+                .ok_or_else(|| MISSING_ACK.into());
+        }
+        let result = self
+            .finished
+            .as_ref()
+            .filter(|test| test.id == test_id && test.target == target)
+            .ok_or("The actuator test result is unavailable")?;
+        result.result.clone().map(|()| Vec::new())
     }
 }
 
@@ -83,18 +144,35 @@ impl MavlinkAdapter {
         let data: Request = serde_json::from_value(request.payload.unwrap_or_default())
             .map_err(|error| format!("Invalid actuator targets: {error}"))?;
         let target = (data.system_id, data.component_id);
+        let test_id = data.test_id.as_deref();
         if request.command_id == "mavlink.actuator-test.stop" {
-            if self.actuator_test.running.as_ref().is_some_and(|running| {
-                (
-                    running.target.target_system,
-                    running.target.target_component,
-                ) == target
-            }) {
-                return Ok(self.actuator_test.stop(None));
+            if self
+                .actuator_test
+                .running
+                .as_ref()
+                .is_some_and(|running| running.matches(target, test_id))
+            {
+                return Ok(self
+                    .actuator_test
+                    .stop(test_id.map(|_| "Actuator test cancelled".into())));
             }
             return Ok(Vec::new());
         }
+        if request.command_id == "mavlink.actuator-test.verify" {
+            return self
+                .actuator_test
+                .verify(target, test_id.ok_or("Provide a timed actuator test ID")?);
+        }
         let now = now_millis();
+        let (timed, timeout_ms) = match (data.test_id, data.duration_ms) {
+            (None, None) => (None, VIEW_TIMEOUT_MS as u16),
+            (Some(id), Some(duration)) if request.command_id == "mavlink.actuator-test.start"
+                && !id.is_empty() && id.len() <= 128 && (1..=MAX_TEST_DURATION_MS).contains(&duration)
+                && (data.motor_mask != 0 || data.servo_mask != 0) => {
+                    (Some(TimedTest { id, deadline: now + u64::from(duration) }), duration)
+                }
+            _ => return Err("A timed actuator test requires a test ID, selected outputs and a duration from 1 to 3000 ms".into()),
+        };
         if !self.actuator_target_ready(target, now) {
             return Err("A recent disarmed heartbeat is required for actuator testing".into());
         }
@@ -118,7 +196,7 @@ impl MavlinkAdapter {
         let mut message = HAMMER_ACTUATOR_TEST_DATA {
             target_system: target.0,
             target_component: target.1,
-            timeout_ms: 500,
+            timeout_ms,
             motor_mask: data.motor_mask,
             servo_mask: data.servo_mask,
             ..Default::default()
@@ -138,9 +216,11 @@ impl MavlinkAdapter {
             self.actuator_test.error = None;
             self.actuator_test.running = Some(Running {
                 target: message.clone(),
+                started_at: now,
                 updated_at: now,
-                acknowledged_at: now,
+                acknowledged_at: None,
                 next_send: now + SEND_INTERVAL_MS,
+                timed,
             });
             return Ok(vec![self.actuator_test.frame(message)]);
         }
@@ -150,11 +230,7 @@ impl MavlinkAdapter {
                 .clone()
                 .unwrap_or("Actuator sending has stopped".into())
         })?;
-        if (
-            running.target.target_system,
-            running.target.target_component,
-        ) != target
-        {
+        if !running.matches(target, None) {
             return Err("Actuator test belongs to a different device".into());
         }
         running.target = message;
@@ -170,24 +246,28 @@ impl MavlinkAdapter {
         let Some(running) = &self.actuator_test.running else {
             return;
         };
-        let target = (
-            running.target.target_system,
-            running.target.target_component,
-        );
-        let error = if now.saturating_sub(running.updated_at) >= UI_TIMEOUT_MS {
-            Some("Actuator test view stopped updating")
-        } else if !self.actuator_target_ready(target, now) {
+        let target = running.address();
+        let error = if !self.actuator_target_ready(target, now) {
             Some("Actuator test stopped: device armed or heartbeat lost")
-        } else if now.saturating_sub(running.acknowledged_at) >= ACK_TIMEOUT_MS {
-            Some("No actuator test acknowledgement from the flight controller")
+        } else if running.timed.is_none()
+            && now.saturating_sub(running.updated_at) >= VIEW_TIMEOUT_MS
+        {
+            Some("Actuator test view stopped updating")
         } else {
-            None
+            let last_ack = running.acknowledged_at.unwrap_or(running.started_at);
+            let missing_ack = (running.timed.is_none() || running.acknowledged_at.is_none())
+                && now.saturating_sub(last_ack) >= ACK_TIMEOUT_MS;
+            missing_ack.then_some(MISSING_ACK)
         };
-        if let Some(error) = error {
+        let expired = running
+            .timed
+            .as_ref()
+            .is_some_and(|test| now >= test.deadline);
+        if error.is_some() || expired {
             output
                 .pending_tx
-                .extend(self.actuator_test.stop(Some(error.into())));
-        } else if now >= running.next_send {
+                .extend(self.actuator_test.stop(error.map(str::to_string)));
+        } else if running.timed.is_none() && now >= running.next_send {
             let running = self.actuator_test.running.as_mut().unwrap();
             running.next_send = now + SEND_INTERVAL_MS;
             let data = running.target.clone();
@@ -204,17 +284,13 @@ impl MavlinkAdapter {
         let Some(running) = &mut self.actuator_test.running else {
             return;
         };
-        if (header.system_id, header.component_id)
-            != (
-                running.target.target_system,
-                running.target.target_component,
-            )
+        if (header.system_id, header.component_id) != running.address()
             || (ack.target_system, ack.target_component) != (HOST_SYSTEM, HOST_COMPONENT)
         {
             return;
         }
         match ack.result as u8 {
-            0 => running.acknowledged_at = now_millis(),
+            0 => running.acknowledged_at = Some(now_millis()),
             result => {
                 let error = if result == 1 {
                     "Flight controller rejected the actuator targets"

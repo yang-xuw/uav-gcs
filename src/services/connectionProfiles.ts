@@ -6,7 +6,7 @@ import { createSession } from './sessionActions';
 const STORAGE_KEY = 'uav-gcs-connection-profiles-v1';
 
 interface StoredProfiles {
-  version: 1;
+  version: 2;
   profiles: SessionConfig[];
 }
 
@@ -48,10 +48,14 @@ export function loadConnectionProfiles(): SessionConfig[] {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const stored: unknown = JSON.parse(raw);
-    if (!isObject(stored) || stored.version !== 1 || !Array.isArray(stored.profiles)) {
+    if (!isObject(stored) || (stored.version !== 1 && stored.version !== 2) || !Array.isArray(stored.profiles)) {
       return [];
     }
-    return stored.profiles.filter(isConnectionProfile);
+    const profiles = stored.profiles.filter(isConnectionProfile);
+    // V1 wrote the 10,000-frame default into every profile, including untouched connections.
+    if (stored.version === 1) return profiles.map(profile => profile.limits?.rawFrames === 10_000
+      ? { ...profile, limits: { ...profile.limits, rawFrames: null } } : profile);
+    return profiles;
   } catch {
     return [];
   }
@@ -59,7 +63,7 @@ export function loadConnectionProfiles(): SessionConfig[] {
 
 export function saveConnectionProfiles(profiles: SessionConfig[]) {
   const value: StoredProfiles = {
-    version: 1,
+    version: 2,
     profiles: profiles.filter((profile) => profile.transport.kind !== 'file'),
   };
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));

@@ -1,6 +1,6 @@
 // Serialized session contracts shared with src-tauri/src/session/types.rs.
 // No Tauri or React runtime dependencies belong in this module.
-import type { ParameterMetadata, ParameterProtocol, ParameterValue } from './parameters';
+import type { ParameterRecord, ParameterProtocol, ParameterValue } from './parameters';
 
 export type SessionStatus =
   | 'idle'
@@ -47,7 +47,7 @@ export interface ParserDescriptor {
 }
 
 export interface BufferLimits {
-  rawFrames?: number;
+  rawFrames?: number | null;
   decodedMessages?: number;
   logs?: number;
 }
@@ -177,24 +177,15 @@ export interface ProtocolCommandRequest {
   payload?: Record<string, unknown>;
 }
 
-export interface MavlinkParameterValue {
+export interface MavlinkParameterValue extends ParameterRecord {
   sessionId: string;
   peerId?: string;
   peerAddr?: string;
-  name: string;
-  value: ParameterValue;
-  paramType: string;
   paramIndex: number;
   paramCount: number;
   timestampMs: number;
   systemId: number;
   componentId: number;
-  protocol?: ParameterProtocol;
-  parameterId?: number;
-  elementCount?: number;
-  valueSize?: number;
-  metadata?: ParameterMetadata;
-  readError?: string;
 }
 
 export interface MavlinkAutopilotVersion {
@@ -311,11 +302,6 @@ export interface SaveSessionArchiveResult {
   bytesWritten: number;
 }
 
-export interface LoadSessionArchiveResult {
-  path: string;
-  archiveJson: string;
-}
-
 export interface SessionArchiveDirectoryResult {
   path: string;
 }
@@ -347,4 +333,5 @@ export interface AppRuntimeInfo {
 export interface SerialPortInfo {
   name: string;
   port_type: string;
+  usb?: boolean;
 }

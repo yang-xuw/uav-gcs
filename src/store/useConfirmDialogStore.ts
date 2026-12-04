@@ -15,16 +15,11 @@ interface PendingConfirmation extends ConfirmationOptions {
   resolve: (confirmed: boolean) => void;
 }
 
-interface QueuedConfirmation {
-  options: ConfirmationOptions;
-  resolve: (confirmed: boolean) => void;
-}
-
 interface ConfirmDialogState {
   current: PendingConfirmation | null;
 }
 
-const queue: QueuedConfirmation[] = [];
+const queue: PendingConfirmation[] = [];
 
 export const useConfirmDialogStore = create<ConfirmDialogState>(() => ({
   current: null,
@@ -32,20 +27,12 @@ export const useConfirmDialogStore = create<ConfirmDialogState>(() => ({
 
 function showNextConfirmation() {
   if (useConfirmDialogStore.getState().current || queue.length === 0) return;
-  const next = queue.shift();
-  if (!next) return;
-  useConfirmDialogStore.setState({
-    current: {
-      id: crypto.randomUUID(),
-      ...next.options,
-      resolve: next.resolve,
-    },
-  });
+  useConfirmDialogStore.setState({ current: queue.shift() ?? null });
 }
 
 export function requestConfirmation(options: ConfirmationOptions): Promise<boolean> {
   return new Promise((resolve) => {
-    queue.push({ options, resolve });
+    queue.push({ ...options, id: crypto.randomUUID(), resolve });
     showNextConfirmation();
   });
 }

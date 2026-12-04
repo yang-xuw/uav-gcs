@@ -744,6 +744,30 @@ fn px4_parameter_target_is_known_even_after_a_different_vehicle_heartbeat() {
 }
 
 #[test]
+fn parameter_refresh_cancellation_matches_the_active_source_and_request_id() {
+    for protocol in ["standard", "hammer"] {
+        let mut adapter = MavlinkAdapter::new();
+        let active = serde_json::json!({
+            "systemId": 7, "componentId": 1, "requestId": "current", "protocol": protocol,
+        });
+        adapter.start_parameter_refresh(Some(&active)).unwrap();
+        let mut wrong = active.clone();
+        wrong["requestId"] = serde_json::json!("previous");
+        assert!(adapter.cancel_parameter_refresh(Some(&wrong)).is_err());
+        wrong["requestId"] = serde_json::json!("current");
+        wrong["systemId"] = serde_json::json!(8);
+        assert!(adapter.cancel_parameter_refresh(Some(&wrong)).is_err());
+        adapter.cancel_parameter_refresh(Some(&active)).unwrap();
+        let output = adapter.on_idle(now_millis() + 10_000);
+        assert!(output.protocol_events.into_iter().any(
+            |event| matches!(event, ProtocolEvent::MavlinkParameterActivity(activity)
+                if activity.state == "ready" && activity.request_id.as_deref() == Some("current"))
+        ));
+        assert!(adapter.cancel_parameter_refresh(Some(&active)).is_err());
+    }
+}
+
+#[test]
 fn parameter_refresh_recovers_missing_indices_and_ignores_other_sources() {
     let mut adapter = MavlinkAdapter::new();
     adapter

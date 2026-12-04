@@ -27,6 +27,12 @@ python3 test/simulators/mock_drone_tcp.py
 
 按模拟器输出的地址创建对应的 TCP Client 会话。MAVLink 模拟器还需要 Python 的 `pymavlink` 包。
 
+## 实时数据与会话归档
+
+I/O 面板的 **Frames** 默认为 **Auto**。实时原始帧使用各会话共享的可用内存预算，预算紧张时回收较早的帧。输入 **100 至 1,000,000** 可限制当前会话 RX 与 TX 合计保留的帧数，清空输入框并按回车可恢复自动模式。调低上限会立即丢弃超出的旧帧。
+
+**Save session archive** 保存当时仍在缓存中的数据。手动保存、崩溃恢复快照和打开 UGS 的单文件上限均为 **500 MiB**，打开归档还需足够的可用内存。
+
 ## 设备终端
 
 Zephyr 等设备的 USB 串口控制台使用 **Terminal** 协议。打开串口时会拉起 DTR；终端保留原始字节，支持设备返回的 ANSI 控制序列。
@@ -113,6 +119,10 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 
 ## 查看日志消息
 
+HLG 中记录的参数在独立的 **Parameters** 页查看，使用与设备参数页相同的分组、搜索、列表及详情布局。默认展示第一份完整快照；有多份时可按记录时刻切换。日志参数只读，可复制或通过 **Export parameters…** 导出当前快照的全部参数，搜索和分组不会缩小导出范围。导出的 JSON 可在连接设备后的参数页中加载、选择并应用。
+
+参数快照不再占用 Messages 列表。日志未记录的默认值、范围和说明不会补入；不完整的快照不作为参数集显示。UGS 保存和恢复会保留完整快照、原始类型、数组及精确的 64 位整数值。
+
 在 Logs 的已打开文件、Recent 或恢复记录上右键，选择 **Open file location** 可打开文件所在目录并定位文件。Vehicle Logs 中已下载到本地的日志也提供该菜单；文件不存在或无法访问时会提示错误。
 
 从 Logs 打开 ULG、HLOG 或 HLG 后，**Messages** 使用统一布局：左侧显示消息名称和实际数量，右侧保留数量、平均频率、记录时间以及字段值和类型。字段之间不使用横线分隔。
@@ -122,6 +132,18 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 - 切换消息类型时沿用所选时间，离开页面后返回会恢复消息及记录位置。
 
 历史字段按需从源文件读取，查看期间请保持文件可读且内容不变。UGS 保存的是会话快照，使用相同的字段详情布局并标注 Snapshot，不提供原始日志的完整消息时间条。
+
+### 导出解码消息
+
+在 **Messages → Export…** 选择导出范围和格式，然后点击 **Save file…**。实时连接默认导出当前来源仍保留的逐条消息，也可只选当前消息类型。快照取自打开导出窗口时；如果已经暂停，则取暂停时的数据。相同时间戳的多条消息会逐条保留。内存紧张时可回收早期记录；清空和重新连接会重置相应历史。
+
+| 格式 | 文件内容 |
+| --- | --- |
+| JSONL | 每行一条消息，适合逐行处理大文件 |
+| JSON | 一个消息数组，保留字段类型、单位、来源和元数据 |
+| CSV | 每个字段一行，带消息标识、时间、类型、单位和值；数组写成 JSON，可能被表格软件解释为公式的文本带单引号前缀 |
+
+HLG、HLOG 和 ULG 从源文件读取选定类型或列表中各类型的索引记录，每种类型内按日志时间排序，导出包含原始微秒时间和记录序号。新保存的实时 UGS 可导出所含的逐条历史。只有消息摘要的 UGS 每种类型导出一条，窗口会标明来源。导出时可以切换面板，回到 Messages 可以取消任务。
 
 ### 字段右键菜单
 
@@ -149,7 +171,7 @@ Overview 顶部统一显示 Vehicle、GPS、Battery 状态卡片，点击查看�
 图表右上角直接提供删除按钮。新增分析入口放在折叠菜单中，消息选择、字段按钮以及 Pan / Zoom 保留在外部。
 
 - **时间联动**：在 Plot 顶栏的 **Analysis tools（…）→ Link time across views** 开启。同一会话的时间图、3D 和日志 Messages 共用查看时刻。单击时间图定位，拖动青色 **T** 竖线的任意位置或标签连续查看；普通拖动仍执行 Pan / Zoom。开启后 Plot 底部显示共用播放条，支持播放、倍速和实时 Live，各图缩放与 3D 视角独立保留。游标移出视窗后可点 **Go to time cursor** 定位。
-- **Messages 联动**：HLOG、ULG、HLG 的时间条与逐帧按钮可反向定位图表，工具栏的折叠菜单也可切换联动。字段仍来自真实记录，显示实际记录时间。实时 Messages 和 UGS 的解码快照没有完整消息历史；它们的缓存数值曲线仍可参与绘图分析。
+- **Messages 联动**：HLOG、ULG、HLG 的时间条与逐帧按钮可反向定位图表，工具栏的折叠菜单也可切换联动。字段仍来自真实记录，显示实际记录时间。实时 Messages 和 UGS 的详情显示每组的消息快照；它们的缓存数值曲线仍可参与绘图分析。
 - **区间统计**：在某张时间图的 **Chart settings → Measure interval…** 开启，横向拖动选区，再拖动绿色 **A / B** 边界线的任意位置或标签调整；选中后支持方向键，Shift 加速。竖线两侧均可抓取，靠近时标签自动错开。图下方显示有效样本数、最小值、最大值、均值、总体标准差、RMS 和首尾有效样本差。统计包含区间端点，使用完整缓存，按样本等权计算，不把缺失值当作零。联动时其他时间图也标记同一区间。Esc 取消正在进行的测量选择，统计区右侧 × 关闭结果。
 - **派生曲线**：在 **Analysis tools → Calculated curves…** 管理，或从 **Chart settings → Add calculated curve…** 添加到当前图。选择输入字段 A、B 等，填写名字、单位和公式，如 `A-B`、`(A+B+C+D)/4`、`sqrt(A*A+B*B+C*C)`、`A*180/pi`。保存后出现在 **Calculated curves** 字段组中，可正常绘图、隐藏并参与区间统计。
 
@@ -203,19 +225,68 @@ PX4 通常选择 `vehicle_local_position` 的 x／y／z 和 `vehicle_attitude` �
 
 日志回放可通过 **Load model…** 加载对应机体的参数 JSON，建议使用 **Save all…** 导出的完整文件，以包含默认几何值。缺少几何时继续使用四旋翼简笔示意和按编号显示的目标值。模型是捕获时的快照，不会随当前另一架飞控的配置变化；图层配置、单位和模型快照随 UGS 保存。已捕获设备模型与所选遥测来源不一致时回退到通用模型。
 
+## 局域网传输
+
+**Tools → LAN Transfer** 以对话方式与同网的其他 UAV GCS 电脑互发消息、文件和文件夹。左栏列出电脑，已有记录的对话按最近活动排序，其后是新发现的电脑；未读数显示在对话旁。右栏是所选电脑的对话，底部输入框按 Enter 发送，Shift+Enter 换行。输入框左侧的回形针按钮选择文件，文件夹按钮选择文件夹，也可以把文件和文件夹一起拖到对话区域；它们先作为附件显示在输入框中，可逐项移除，按发送后与文字一起发出。
+
+- 地面站启动后默认监听，左上角开关可暂停接收，设置跨重启保存。电脑通过 mDNS 自动出现；网络不支持组播时，点击 **+** 输入对方左上角显示的 `IPv4:端口`。添加或通信过的电脑保留在列表中，下次启动后仍能看到历史。
+- 收到当前未打开对话的消息或文件时弹出通知并播放系统提示音，点击通知打开对应对话。
+- 对方发来的文件在对话中显示为请求。**Accept** 保存到该电脑的接收目录，**Save to…** 另选位置，**Decline** 拒绝。对话顶部的 **Auto-receive** 开关对这台电脑自动接收，无需逐次确认。文件和文件夹直接保存在所选位置，保留文件夹结构和空目录；与已有项目同名时自动编号为 `name (2)`，不会覆盖。
+- Live 和 Logs 侧栏的资源行（以及 Recent 中的文档）右键可选 **Send to computer…**，选择一台电脑直接发送。日志和 `.ugs` 按磁盘上的原文件发送；在线连接先把当前数据保存为带时间戳的 `.ugs` 快照（留在 `session/` 目录），再发送这份快照，对方看到的是发送那一刻的数据。
+- 收到的 ULG、HLOG、HLG 或 `.ugs` 完成后，传输气泡上出现 **Open in UAV GCS**，直接在 Logs 中打开；收到多个可打开的文件时从菜单中选择。重名而被编号保存的文件也能正确打开。
+- 传输中显示进度和实时速度，发送端跟随接收端报告的写入进度。完成后可用 **Open folder** 打开接收目录，发送记录可用 **Show in folder** 定位源文件。失败的直传可按文件重试，未送达的消息可点击 **Retry** 重发。传输进行中关闭地面站，历史中会显示 **Interrupted**。
+- 对话详情可设置仅本机可见的显示名，并显示接收目录、历史文件和设备 ID。较旧版本的 UAV GCS 只能接收文件，对话按其 IP 地址归档。
+- 同一台电脑可以同时运行多个 UAV GCS 互相收发，便于测试。第一个进程使用默认身份和 `lan/`；之后启动的进程各自使用独立且跨重启保留的身份，名称显示为“主机名 (2)”，联系人和聊天记录放在 `lan/instances/2/` 等目录；收到的文件仍统一存入 `lan/received/`。
+- 所有记录保存在 `Documents/uav-gcs/lan/`：`contacts.json` 保存电脑、显示名和自动接收设置，`history/<设备 ID>.jsonl` 按行追加完整消息和传输记录，`received/<显示名>/` 直接存放从这台电脑接收的文件和文件夹。记录不删除也不导出，可直接备份该目录。左栏底部 **Records** 打开此目录。
+- **Browser link** 为没有安装 UAV GCS 的手机或电脑生成二维码和链接，用 **Add…** 选择文件或文件夹。增删文件时更新链接，已经开始的下载可以继续。可选择手机所在网络对应的本机地址。单文件直接下载，多项或目录生成 ZIP。链接可在 15 分钟内打开。**Stop sharing** 撤销当前链接并结束浏览器下载。
+
+传输使用普通 HTTP，不做配对和加密。两端需要在可互访的 IPv4 局域网内，接收端防火墙需要允许连接。消息、文件和临时令牌以明文传输，设备 ID 由对方自报，自动接收只适用于可信局域网。
+
 ## 固件升级
 
 **Tools** 中提供两个并列入口：**PX4 Firmware Flash** 使用 PX4 bootloader 和 `.bin` 文件；**CDC Firmware Update** 使用 [FWUP v1 协议](md/cdc-firmware-update.md) 和 `.pkg` 文件。
 
-CDC 升级先选择固件包，等待长度、包头／正文 CRC32 和正文 SHA-256 校验通过，再点击 **Start update** 并复位或重连设备。自动识别只探测 `cafe:1004`，也可手动选择串口；多个匹配设备需要明确选择。握手后会核对目标 ID、硬件范围、容量和版本，原样发送 512 字节包头及全部正文，保留对齐填充和末尾不足一块的数据。
+两个页面使用相同的布局和操作：选择固件文件，确认设备，点击 **Start update**，用 **Cancel** 停止。进度条表示设备已确认写入的固件字节，并显示传输速率；等待 bootloader、擦除、校验和重启等无法计量的阶段显示已用时间。传输持续 2 秒没有新的确认时，页面提示设备可能正在擦除或写入 Flash。**Task log** 只记录阶段变化、设备信息、传输汇总和警告；端口探测等细节以 debug 级别写入诊断日志（`Ctrl+Alt+L`）。两个页面打开时都会在后台扫描所有 USB 串口，新出现的端口优先，找到 bootloader 后直接显示设备信息，**Start update** 复用这次握手。任务结束后暂停扫描，让设备正常启动应用；需要再次升级时点击 **Scan again**。
 
-- **Read device**：握手并读取设备与已安装固件信息。
-- 上传中断后会尝试重连同一设备，通过 GET_INFO／BEGIN 使用设备返回的会话 ID 和偏移继续；设备复位后可从头重新发送。存在 USB 序列号时可跟随端口号变化，否则只重试原端口。
+CDC 升级先选择固件包，等待长度、包头／正文 CRC32 和正文 SHA-256 校验通过。飞控仍在运行时，可在 **Follow a running USB device** 选择它的当前串口。点击 **Start update**，等到状态提示正在监听，再用原 USB 连接复位飞控。复位后，同一 USB 连接（Windows 用连接位置，其他系统用 USB 序列号）上新出现的端口逐个握手确认，不依赖特定的 VID/PID。默认 **Auto detect bootloader** 会探测所有 USB 串口，也可指定固定的 bootloader 串口。握手后会核对目标 ID、硬件范围、容量和版本，原样发送 512 字节包头及全部正文，保留对齐填充和末尾不足一块的数据。
+
+- 页面打开期间，进入 CDC bootloader 的设备会被握手并保持在升级模式，直到升级或重启；页面显示实际端口和已安装固件信息，有未完成传输时可 **Abort transfer**，有有效固件时可 **Reboot device**。探测帧不含 PX4 的命令结束字节 `0x20`，误发到 PX4 bootloader 也不会执行任何命令。
+- 上传中断后会尝试重连同一设备，通过 GET_INFO／BEGIN 使用设备返回的会话 ID 和偏移继续。设备复位后可从头重新发送。
 - 传输达到 100% 后仍会等待 END 校验和提交成功，再发送 REBOOT。重启应答丢失会保留“已提交”的结果，单独提示重启未确认。
-- **Cancel task** 等待正在处理的命令结束，再尝试 ABORT 已确认的会话。若断线导致取消无法确认，会明确提示；可重新 **Read device** 后使用 **Abort transfer**。已经擦除的原固件无法通过取消恢复。
+- **Cancel** 等待正在处理的命令结束，再尝试 ABORT 已确认的会话。若断线导致取消无法确认，会明确提示；可点击 **Scan again** 重新识别设备后使用 **Abort transfer**。已经擦除的原固件无法通过取消恢复。
 - 切换工具或工作区不会中断升级；PX4 与 CDC 升级任务互斥。完成或停止后不自动继续握手，确保设备能正常启动应用。
 
 协议层和文件校验位于 `src-tauri/src/cdc_firmware/`；测试位于 `test/rust/cdc_firmware/` 和 `test/frontend/`。当前包头校验以本仓库提供的协议文档为准，其他包头字节原样传输，由设备进一步检查。
+
+## AI 接入
+
+uav-gcs 默认在 `http://127.0.0.1:32123/mcp` 启动本机 MCP 服务。在 **Settings → AI access** 输入客户端名称并选择权限，点击 **Authorize client**，再使用 **Copy configuration** 将 URL 和 Authorization 标头复制到支持 Streamable HTTP 的本机 MCP 客户端。客户端只需配对一次，凭证在撤销前可跨重启使用。**Stop MCP** 同时关闭后续自动启动，**Start MCP** 可重新开启。
+
+新凭证默认勾选五项权限，并授权 **Settings → About → Documents** 所示的 uav-gcs 数据目录。这个目录存放下载的飞控日志和会话归档。授权前可以调整权限或移除目录，额外目录通过 **Choose folder** 添加。已有凭证的 **Edit** 可以修改名称、权限和目录。保存后，客户端用原令牌即可按新权限调用。
+
+MCP 客户端通过 `client_request_permissions` 申请修改自己的权限。传入 `scopes` 或 `directories` 时，该字段为期望的完整列表。省略的字段沿用现有设置，`reason` 可填写申请原因。在 **Settings → AI access → Permission requests** 点击 **Review** 查看生效后的权限和目录，然后选择 **Approve** 或 **Deny**。每个凭证在 MCP 运行期间保留最近一项申请。客户端可以用返回的 `request.id` 作为 `requestId` 再调用该工具查询结果。无参数调用读取当前授权和最近的申请，批准后可用 `tools/list` 刷新工具列表。
+
+授权后，AI 可直接管理连接、文档和分析工作区，读取或导出数据，以及删除当前目录中明确选定的飞控日志。具备 **Device maintenance and control** 权限的客户端也可写入飞控参数、导入 Hammer 参数文件、修改 Hammer 配置和设置消息频率。应用校验通过后直接提交设备操作。
+
+| MCP 工具 | 操作 |
+| --- | --- |
+| `session_link_health` | 读取接收速率、MAVLink 收包、估计丢包、序号跳变及复位次数。用 `includeOverview` 读取同一会话或 peer 的飞行概览。 |
+| `device_terminal_send` | 向在线 Terminal 会话写入 UTF-8 文本或发送 `interrupt`、`escape`、`tab`、`enter`。 |
+| `device_raw_transmission_send`、`device_raw_transmission_stop` | 在 Raw 或 Line CSV Console 上发送文本或十六进制数据，支持单次、有限次数重复和停止。用 `device_raw_transmission_status` 取得当前 `runId`。 |
+| `device_px4_shell_diagnostics` | 在指定 PX4 上读取版本、内存、任务、Commander 或传感器状态。诊断结束后释放临时 Shell。 |
+| `device_parameter_refresh_stop`、`device_log_download_stop` | 停止指定设备上当前的参数读取或飞控日志下载。分别从 `device_parameters` 和 `device_log_catalog` 取得请求 ID 或日志 ID。 |
+| `device_actuator_test_start` | 对上锁且配置完整的 Hammer 飞控发起一次 1–3000 毫秒的执行器测试。明确选择电机或舵机编号及目标值。飞控超时会停止测试，任务结果报告测试期间的设备应答。 |
+| `device_firmware_update` | PX4 提供 `.bin`、`port` 和 `boardId`。CDC 提供 `.pkg`，并选择固定 `port`、运行时 `sourcePort` 或 `device_list` 返回的 USB 直连 Hammer `target`。 |
+| `device_firmware_maintenance` | CDC 的 `inspect` 支持同样的端口选择。中止传输或重启使用固定端口及状态修订号。取消进行中的升级使用原生 `taskId`。 |
+| `session_buffer_clear`、`session_raw_retention`、`diagnostics_clear` | 按会话及 peer 清理 Console、Messages 或 Events 的缓存，设置 Console 帧数上限，或清理应用诊断。 |
+| `document_set_loaded`、`document_forget_recent`、`document_discard_recovery` | 在同一会话卸载或重载源日志，移除 Recent 项，或删除授权目录中的指定恢复快照。 |
+| `plot_spatial_config`、`channel_samples` | 播放或暂停可见的独立 3D 图，从授权的参数文件导入三维模型，读取指定计算曲线的逐点采样值。 |
+
+用 `session_list` 获取当前会话代次，用 `device_list` 获取 MAVLink 目标。TCP Server 和 UDP 的 Terminal 和 Console 写入需要从 `session_peers` 取得 `peerId` 和 `connectedAtMs`，将后者传为 `peerConnectedAtMs`。通过 `workspace_open_firmware` 启动 PX4 探测，再用 `device_firmware_inspect` 读取端口和板卡 ID，也可用 `serial_port_list` 列出当前串口。
+
+跟踪运行中的 CDC 设备时，等 `task_status` 的 `progress.stage` 为 `waiting` 再复位。状态中的 `sourcePortName` 是起始串口，`portName` 是通过 FWUP 握手确认的端口。
+
+长操作返回任务 ID。用 `task_status` 查询进度、应答和取消可用性，用 `task_cancel` 请求停止本客户端的任务。**Tools → Diagnostics** 在 Info 级别显示 MCP 调用和任务结果。无限重复发送、任意 PX4 Shell 输入和系统剪贴板由桌面控件提供。
 
 ## 从哪里读代码
 

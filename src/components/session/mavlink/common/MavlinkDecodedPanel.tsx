@@ -1,3 +1,4 @@
+import MessageExportControl from '../../messages/MessageExportControl';
 import { Pause, Play, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { EMPTY_DECODED_GROUPS, EMPTY_MAVLINK_PROTOCOL_STATS } from '../../../../store/session/defaults';
@@ -39,7 +40,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
     () => filterDecodedGroupsByPeer(unfilteredGroups, selectedPeerId),
     [unfilteredGroups, selectedPeerId],
   );
-  const inspector = useMessageInspector({
+  const inspector = useMessageInspector({ sessionId,
     rawGroups,
     matchesQuery: matchesMavlinkMessageQuery,
   });
@@ -95,7 +96,7 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
-      <PanelToolbar>
+      <PanelToolbar className="overflow-x-auto whitespace-nowrap">
         <span className="font-semibold text-slate-300">MAVLink Inspector</span>
         <span className="text-slate-500 tabular-nums">
           {inspector.sortedGroups.length} messages / {inspector.totalCount.toLocaleString()} packets
@@ -109,6 +110,8 @@ export default function MavlinkDecodedPanel({ sessionId }: Props) {
           className="w-64 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
         />
         <PanelToolbarSpacer />
+        <MessageExportControl sessionId={sessionId} groups={inspector.filteredGroups} selected={inspector.selectedGroup}
+          pausedHistory={inspector.pausedHistory}  />
         <button
           type="button"
           onClick={togglePause}

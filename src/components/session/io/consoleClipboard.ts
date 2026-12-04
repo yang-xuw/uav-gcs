@@ -4,8 +4,8 @@ export function rawFrameKey(frame: RawFrameEvent): string {
   return JSON.stringify([frame.frameId, frame.timestampMs]);
 }
 
-export function rawFramesText(frames: readonly RawFrameEvent[], mode: 'text' | 'hex'): string {
-  return frames.map(frame => mode === 'hex' ? frame.hexPreview : frame.textPreview ?? '')
+export function rawFramesText(frames: Iterable<RawFrameEvent>, mode: 'text' | 'hex'): string {
+  return Array.from(frames, frame => mode === 'hex' ? frame.hexPreview : frame.textPreview ?? '')
     .join(mode === 'hex' ? '\n' : '');
 }
 
