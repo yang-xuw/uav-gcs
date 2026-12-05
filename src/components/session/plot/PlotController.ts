@@ -4,13 +4,13 @@ import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, PlotChartConfig } from '../../../models/plot';
 import { MIN_VALUE_X_SPAN } from './constants';
 import { readCursor } from './cursor';
-import { buildAlignedData, emptyPlotData, getPrimaryXs, remapPlotData } from './data';
+import { emptyPlotData, getPrimaryXs, PlotSeriesCache, remapPlotData } from './data';
 import { computeTooltipWidths } from './format';
 import { installPlotInteractions, type PlotInteractions } from './interactions';
 import { createPlotOptions } from './options';
 import { PlotViewport } from './PlotViewport';
 import { dataRefreshInterval } from './refreshPolicy';
-import { fieldKeys, isFaceted, type PlotInput, type PlotRuntime } from './runtime';
+import { fieldKeys, hasOrderedX, type PlotInput, type PlotRuntime } from './runtime';
 import { sampleTimeRange } from './sampleWindow';
 import { createPlotSeriesOptions, readPlotTheme } from './theme';
 import type { CursorInfo, TooltipWidths } from './types';
@@ -28,6 +28,7 @@ export class PlotController {
   private callbacks: Callbacks;
   private viewport: PlotViewport;
   private capturedSamples: ChannelSampleMap;
+  private series = new PlotSeriesCache();
   private widths: TooltipWidths = { time: 3, valuesByKey: new Map() };
   private pointerInside = false;
   private frame: number | null = null;
@@ -53,9 +54,9 @@ export class PlotController {
 
   private retainedData(range?: PlotAxisRange): uPlot.AlignedData {
     const { input } = this.runtime;
-    return buildAlignedData(this.capturedSamples, fieldKeys(input), input.config.xAxisChannelKey,
+    return this.series.build(this.capturedSamples, fieldKeys(input), input.config.xAxisChannelKey,
       input.sessionStartedAtMs, input.timelineMode, range)
-      ?? emptyPlotData(input.fields.length, isFaceted(input));
+      ?? emptyPlotData(input.fields.length);
   }
 
   private selectedSamples(input: PlotInput): ChannelSampleMap {
@@ -64,15 +65,8 @@ export class PlotController {
   }
 
   private ensureTimeData(range: PlotAxisRange): void {
-    const xs = this.runtime.data?.[0] as number[] | undefined;
-    const bounds = this.timeBounds();
-    if (xs?.length && bounds.length) {
-      const min = Math.max(range.min, bounds[0]);
-      const max = Math.min(range.max, bounds[1]);
-      // A loaded log often already covers the new viewport. Reusing its arrays
-      // avoids merging the same source samples on every wheel/mouse event.
-      if (xs[0] <= min && xs[xs.length - 1] >= max) return;
-    }
+    // A loaded log usually already covers the new viewport; the cache then returns
+    // the same arrays and setData leaves uPlot and the GPU buffers untouched.
     this.setData(this.retainedData(range));
   }
 
@@ -85,11 +79,13 @@ export class PlotController {
 
   private sourceXs(): number[] {
     // Custom-X plots already contain the full snapshot; time plots only render a window.
-    if (this.runtime.input.config.xAxisChannelKey) return this.runtime.data ? getPrimaryXs(this.runtime.data, true) : [];
+    if (this.runtime.input.config.xAxisChannelKey) return this.runtime.data ? getPrimaryXs(this.runtime.data) : [];
     return this.timeBounds();
   }
 
   private setData(data: uPlot.AlignedData): void {
+    const current = this.runtime.data;
+    if (current?.length === data.length && data.every((series, index) => series === current[index])) return;
     this.runtime.data = data;
     this.runtime.plot?.setData(data, false);
     this.measureTooltip();
@@ -97,13 +93,13 @@ export class PlotController {
 
   private measureTooltip(): void {
     const { input, data } = this.runtime;
-    if (data) this.widths = computeTooltipWidths(data, input.fields, input.config.decimalPlaces, isFaceted(input));
+    if (data) this.widths = computeTooltipWidths(data, input.fields, input.config.decimalPlaces);
   }
 
   private create(): void {
     const { input, host, wrapper } = this.runtime;
     if (!input.fields.length) return;
-    const data = emptyPlotData(input.fields.length, isFaceted(input));
+    const data = emptyPlotData(input.fields.length);
     const plot = new uPlot(createPlotOptions(this.runtime, this.viewport, this.refreshCursor, () => this.analysisOverlay?.refresh()), data, host);
     this.runtime.plot = plot;
     this.runtime.data = data;
@@ -144,7 +140,7 @@ export class PlotController {
     if (capture) this.capturedSamples = this.selectedSamples(input);
     const customX = Boolean(input.config.xAxisChannelKey);
     const xyData = customX ? this.retainedData() : null;
-    const xs = xyData ? getPrimaryXs(xyData, true) : this.timeBounds();
+    const xs = xyData ? getPrimaryXs(xyData) : this.timeBounds();
     const x = this.viewport.windowFor(xs, preserveView);
     this.setData(xyData ?? this.retainedData(x));
     const y = input.config.yMode === 'auto' ? this.viewport.autoY(x) : this.viewport.y ?? input.config.fixedYRange ?? { min: -1, max: 1 };
@@ -197,7 +193,7 @@ export class PlotController {
     if (added) this.capturedSamples = this.selectedSamples(input);
     const nextData = added
       ? this.retainedData(this.viewport.x ?? undefined)
-      : remapPlotData(data, oldKeys, keys, isFaceted(input));
+      : remapPlotData(data, oldKeys, keys);
     const working = [...oldKeys];
     plot.batch(() => {
       for (let index = working.length - 1; index >= 0; index--) {
@@ -213,9 +209,11 @@ export class PlotController {
           plot.delSeries(current + 1);
           working.splice(current, 1);
         }
-        plot.addSeries(createPlotSeriesOptions(input.fields[index], index, theme, isFaceted(input)), index + 1);
+        plot.addSeries(createPlotSeriesOptions(input.fields[index], index, theme, hasOrderedX(input)), index + 1);
         working.splice(index, 0, key);
       });
+      // Series changed, so uPlot needs data even when every array was reused.
+      this.runtime.data = null;
       this.setData(nextData);
     });
     this.applyVisibility();
@@ -302,7 +300,7 @@ export class PlotController {
     this.viewport.reset();
     this.capturedSamples = this.selectedSamples(this.runtime.input);
     const customX = this.runtime.input.config.xAxisChannelKey;
-    const xs = customX ? getPrimaryXs(this.retainedData(), true) : this.timeBounds();
+    const xs = customX ? getPrimaryXs(this.retainedData()) : this.timeBounds();
     this.viewport.x = computeFullWindow(xs, customX ? MIN_VALUE_X_SPAN : undefined);
     this.refresh(true);
     const y = this.viewport.autoY();
@@ -352,5 +350,6 @@ export class PlotController {
     if (!viewStatesEqual(config.viewState, viewState)) this.callbacks.config({ ...config, viewState });
     this.observer.disconnect();
     this.destroyPlot();
+    this.series.clear();
   }
 }

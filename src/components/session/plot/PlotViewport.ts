@@ -8,7 +8,7 @@ import {
   MIN_Y_SPAN,
 } from './constants';
 import { computeYRange } from './data';
-import { fieldKeys, isFaceted, type PlotRuntime } from './runtime';
+import { fieldKeys, hasOrderedX, type PlotRuntime } from './runtime';
 import { cloneRange, computeFollowWindow, computeFullWindow } from './view';
 
 /** Axis state and gesture rules. Data loading is supplied by the controller. */
@@ -45,7 +45,7 @@ export class PlotViewport {
     const { data, input } = this.runtime;
     if (!data || !range) return { min: -1, max: 1 };
     return computeYRange(data, fieldKeys(input), new Set(input.config.hiddenChannelKeys), range.min, range.max,
-      isFaceted(input), !input.config.xAxisChannelKey);
+      hasOrderedX(input));
   }
 
   commit(x: PlotAxisRange | null, y: PlotAxisRange | null): void {

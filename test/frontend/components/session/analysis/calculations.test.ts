@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { compileExpression } from '@src/components/session/analysis/expression';
 import { DerivedEngine } from '@src/components/session/analysis/derivedEngine';
 import { calculateStatistics } from '@src/components/session/analysis/statistics';
-import { alignTimeSeries } from '@src/components/session/plot/sampleWindow';
+import { PlotSeriesCache } from '@src/components/session/plot/data';
 import { packLine } from '@src/components/session/plot/gpu/lineGeometry';
 import { ChannelSampleBuffer } from '@src/data/ChannelSampleBuffer';
 import type { DerivedChannel } from '@src/models/plot';
@@ -56,12 +56,13 @@ describe('calculated channels', () => {
     expect([...engine.run([definition], [{ key: 'a', start: 0, numbers: pairs(0, 10) }])[0].numbers]).toEqual([0, 9]);
     expect(engine.run([definition], [{ key: 'b', start: 0, numbers: pairs() }])[0]).toMatchObject({ start: 0, error: expect.stringContaining('no samples') });
   });
-  it('keeps actual gaps distinct from other-channel timestamps through alignment and GPU packing', () => {
+  it('keeps actual gaps through plot data and GPU packing, unaffected by other channels', () => {
     const derived = ChannelSampleBuffer.empty.appendNumeric({ sessionId: 's', channelKey: '$derived/e' }, pairs(0, 1, 100, 2, 200, NaN, 300, 3, 400, 4));
     const other = ChannelSampleBuffer.empty.appendNumeric({ sessionId: 's', channelKey: 'other' }, pairs(50, 0, 150, 0, 250, 0));
-    const data = alignTimeSeries([derived, other], 0);
-    expect(data[1]).toEqual([1, null, 2, null, NaN, null, 3, 4]);
-    expect(packLine(data[0] as number[], data[1], true).runs).toEqual([{ first: 0, count: 2 }, { first: 2, count: 2 }]);
+    const data = new PlotSeriesCache().build({ derived, other }, ['derived', 'other'], '', 0, 'source-relative')!;
+    const [xs, ys] = data[1] as unknown as number[][];
+    expect(ys).toEqual([1, 2, NaN, 3, 4]);
+    expect(packLine(xs, ys, true).runs).toEqual([{ first: 0, count: 2 }, { first: 2, count: 2 }]);
   });
 });
 

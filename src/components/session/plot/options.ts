@@ -3,17 +3,18 @@ import { NUMERIC_AXIS_INCREMENTS, TIME_AXIS_INCREMENTS_S, Y_AXIS_SIZE } from './
 import { formatAxisTick } from './format';
 import { webglPlugin } from './gpu/webglPlugin';
 import type { PlotViewport } from './PlotViewport';
-import { isFaceted, type PlotRuntime } from './runtime';
+import { hasOrderedX, type PlotRuntime } from './runtime';
 import { createPlotSeriesOptions } from './theme';
 
 export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, onCursor: (plot: uPlot) => void, onView = () => {}): uPlot.Options {
   const { input, theme: plotTheme } = runtime;
   const fields = input.fields;
-  const faceted = isFaceted(input);
+  const orderedX = hasOrderedX(input);
   const width = Math.max(360, Math.floor(runtime.wrapper.getBoundingClientRect().width - 2));
   return {
-    mode: faceted ? 2 : 1,
-    plugins: [webglPlugin(faceted, !input.config.xAxisChannelKey)],
+    // Each series keeps its own X values, so charts never merge channels into shared rows.
+    mode: 2,
+    plugins: [webglPlugin(orderedX)],
     width,
     height: input.config.height,
     legend: { show: false },
@@ -37,7 +38,8 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
         fill: 'transparent',
       },
       drag: { x: false, y: false, dist: 5, setScale: false },
-      ...(faceted ? { dataIdx: () => null } : {}),
+      // readCursor finds each series' nearest point itself.
+      dataIdx: () => null,
     },
     select: { show: true, left: 0, top: 0, width: 0, height: 0 },
     hooks: {
@@ -96,7 +98,7 @@ export function createPlotOptions(runtime: PlotRuntime, viewport: PlotViewport, 
     series: [
       {},
       ...fields.map((field, index) =>
-        createPlotSeriesOptions(field, index, plotTheme, faceted),
+        createPlotSeriesOptions(field, index, plotTheme, orderedX),
       ),
     ],
   };

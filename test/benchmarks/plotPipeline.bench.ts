@@ -1,4 +1,4 @@
-import { buildAlignedData } from '@src/components/session/plot/data';
+import { computeYRange, PlotSeriesCache } from '@src/components/session/plot/data';
 import { ChannelSampleBuffer } from '@src/data/ChannelSampleBuffer';
 import { bench, describe } from 'vitest';
 
@@ -21,11 +21,13 @@ function previousFullAlignment() {
   })];
 }
 
+const build = (range?: { min: number; max: number }) => new PlotSeriesCache().build(samples, keys, '', 0, 'source-relative', range);
+
 describe('1,000,000 retained samples across four channels', () => {
   const options = { time: 1000, iterations: 3, warmupTime: 100, warmupIterations: 1 };
+  const full = build()!;
   bench('previous full timestamp sort and maps', () => { previousFullAlignment(); }, options);
-  bench('current full time merge', () => { buildAlignedData(samples, keys, '', 0, 'source-relative'); }, options);
-  bench('current five-second live window', () => {
-    buildAlignedData(samples, keys, '', 0, 'source-relative', { min: 995, max: 1000 });
-  }, options);
+  bench('current full per-series build', () => { build(); }, options);
+  bench('current five-second live window', () => { build({ min: 995, max: 1000 }); }, options);
+  bench('auto Y range over the full view', () => { computeYRange(full, keys, new Set(), 0, 1000, true); }, options);
 });

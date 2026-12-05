@@ -49,8 +49,8 @@ async function run() {
     result.device = gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
     result.sourceSamples = Object.fromEntries(fields.map(field => [field.channelKey, map[field.channelKey].length]));
     for (let index = 0; index < fields.length; index++) {
-      const values = data[index + 1] as (number | null)[];
-      assert(values.filter(value => value !== null).length === map[fields[index].channelKey].length, 'The full view dropped source samples');
+      const [xs] = data[index + 1] as unknown as number[][];
+      assert(xs.length === map[fields[index].channelKey].length, 'The full view dropped source samples');
     }
     let uploads = 0;
     const upload = gl.bufferSubData.bind(gl);

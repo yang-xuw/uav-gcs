@@ -12,7 +12,7 @@ interface CachedLine {
 }
 
 /** uPlot keeps axes, cursor and gestures; only the series paths use WebGL. */
-export function webglPlugin(faceted: boolean, orderedX: boolean): uPlot.Plugin {
+export function webglPlugin(orderedX: boolean): uPlot.Plugin {
   let lease: RendererLease | null = null;
   let chart: uPlot | null = null;
   const cache = new Map<uPlot.Series, CachedLine>();
@@ -69,7 +69,7 @@ export function webglPlugin(faceted: boolean, orderedX: boolean): uPlot.Plugin {
         // Upload changed buffers together before issuing any curve draw calls.
         const lines = plot.series.flatMap((series, index) => {
           if (!index || !series.show) return [];
-          const [xs, ys] = getSeriesArrays(plot.data, index, faceted);
+          const [xs, ys] = getSeriesArrays(plot.data, index);
           const spanGaps = Boolean(series.spanGaps);
           let cached = cache.get(series);
           if (!cached || cached.xs !== xs || cached.ys !== ys || cached.spanGaps !== spanGaps) {

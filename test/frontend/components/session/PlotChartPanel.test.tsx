@@ -124,6 +124,9 @@ vi.mock('uplot', () => {
   return { default: MockUPlot };
 });
 
+/** The first series' X values: each series carries its own `[xs, ys]`. */
+const xsOf = (plot: PlotMockInstance) => (plot.data as unknown as number[][][])[1][0];
+
 interface PlotMockInstance {
   data: number[][];
   over: HTMLDivElement;
@@ -343,13 +346,13 @@ describe('PlotChartPanel lifetime and data windows', () => {
     const { rerender } = render(<MemoryChart sampleMap={before} />);
     const plot = plotMocks.instances[0] as PlotMockInstance;
     expect(plot.scales.x).toEqual({ min: 94, max: 99 });
-    expect(plot.data[0].length).toBeLessThan(10);
+    expect(xsOf(plot).length).toBeLessThan(10);
     rerender(<MemoryChart sampleMap={before} paused />);
     const frozen = plot.data;
     rerender(<MemoryChart sampleMap={memorySamples(110)} paused />);
     expect(plot.data).toBe(frozen);
     fireEvent.click(screen.getByTitle('Reset view'));
-    expect(plot.data[0]).toHaveLength(110);
+    expect(xsOf(plot)).toHaveLength(110);
     expect(plot.scales.x).toEqual({ min: 0, max: 109 });
   });
 
@@ -374,8 +377,8 @@ describe('PlotChartPanel lifetime and data windows', () => {
     for (let i = 0; i < 30; i++) fireEvent.wheel(wrapper, { deltaY: 100, clientX: 50, clientY: 50 });
     flushFrames();
     expect(plot.scales.x.min).toBe(0);
-    expect(plot.data[0]).toHaveLength(100);
-    expect(plot.data[0][0]).toBe(0);
+    expect(xsOf(plot)).toHaveLength(100);
+    expect(xsOf(plot)[0]).toBe(0);
   });
 
   it('resets a running plot to all retained data and keeps that span when following new samples', () => {
@@ -383,7 +386,7 @@ describe('PlotChartPanel lifetime and data windows', () => {
     const plot = plotMocks.instances[0] as PlotMockInstance;
     fireEvent.click(screen.getByTitle('Reset view'));
     expect(plot.scales.x).toEqual({ min: 0, max: 99 });
-    expect(plot.data[0]).toHaveLength(100);
+    expect(xsOf(plot)).toHaveLength(100);
     rerender(<MemoryChart sampleMap={memorySamples(110)} />);
     flushFrames();
     expect(plot.scales.x).toEqual({ min: 10, max: 109 });
@@ -407,13 +410,13 @@ describe('PlotChartPanel lifetime and data windows', () => {
     expect(plot.data).toBe(frozen);
     await select(5, 10);
     expect(plot.scales.x).toEqual({ min: 5, max: 15 });
-    expect(plot.data[0][0]).toBe(4);
-    expect(plot.data[0].at(-1)).toBe(16);
+    expect(xsOf(plot)[0]).toBe(4);
+    expect(xsOf(plot).at(-1)).toBe(16);
 
     rerender(<MemoryChart sampleMap={after} dragMode="zoom" />);
     flushFrames();
     expect(plot.scales.x).toEqual({ min: 109, max: 119 });
-    expect(plot.data[0].at(-1)).toBe(119);
+    expect(xsOf(plot).at(-1)).toBe(119);
   });
 
   it('shows all retained file samples as parsing completes even when the chart starts paused', () => {
@@ -421,7 +424,7 @@ describe('PlotChartPanel lifetime and data windows', () => {
     const plot = plotMocks.instances[0] as PlotMockInstance;
     rerender(<MemoryChart sampleMap={memorySamples(1000)} paused source />);
     flushFrames();
-    expect(plot.data[0]).toHaveLength(1000);
+    expect(xsOf(plot)).toHaveLength(1000);
     expect(plot.scales.x).toEqual({ min: 0, max: 999 });
   });
 
@@ -464,7 +467,7 @@ describe('PlotChartPanel lifetime and data windows', () => {
     rerender(<MemoryChart sampleMap={memorySamples(110)} paused />);
     act(() => window.dispatchEvent(new Event(THEME_CHANGE_EVENT)));
     const plot = plotMocks.instances.at(-1) as PlotMockInstance;
-    expect(plot.data[0].at(-1)).toBe(99);
+    expect(xsOf(plot).at(-1)).toBe(99);
     rerender(<MemoryChart sampleMap={memorySamples(120)} />);
     expect(callbacks.size).toBe(1);
     unmount();
@@ -475,7 +478,7 @@ describe('PlotChartPanel lifetime and data windows', () => {
   it('keeps full-resolution data through the former 50,000-sample zoom threshold', () => {
     render(<MemoryChart sampleMap={memorySamples(60_003)} source />);
     const plot = plotMocks.instances[0] as PlotMockInstance;
-    expect(plot.data[0]).toHaveLength(60_003);
+    expect(xsOf(plot)).toHaveLength(60_003);
     expect(plot.scales.x).toEqual({ min: 0, max: 60_002 });
     expect(screen.queryByRole('button', { name: 'Resume live plotting' })).toBeNull();
     plot.over.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 } as DOMRect);
@@ -490,7 +493,7 @@ describe('PlotChartPanel lifetime and data windows', () => {
       fireEvent.wheel(wrapper, { deltaY: 100, clientX: 50, clientY: 50 }); flushFrames();
     }
     expect(plot.data).toBe(original);
-    expect(plot.data[1]).toHaveLength(60_003);
+    expect(xsOf(plot)).toHaveLength(60_003);
     expect(plot.setData).toHaveBeenCalledTimes(calls);
   });
 });

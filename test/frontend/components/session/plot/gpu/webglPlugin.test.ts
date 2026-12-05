@@ -18,15 +18,15 @@ beforeEach(() => {
   });
 });
 
-function fixture(faceted = true) {
+function fixture() {
   const nativePath = vi.fn(() => null);
   const plot = { series: [{}, { show: true, spanGaps: true, paths: nativePath, stroke: '#22d3ee', width: 1.6 }],
-    data: faceted ? [null, [[0, 1, 2, 3], [2, 4, 1, 5]]] : [[0, 1, 2, 3], [2, 4, 1, 5]],
+    data: [null, [[0, 1, 2, 3], [2, 4, 1, 5]]],
     scales: { x: { min: 0, max: 3 }, y: { min: 0, max: 6 } },
     bbox: { left: 50, top: 10, width: 400, height: 200 },
     ctx: { canvas: { width: 500 } }, width: 500, redraw: vi.fn(),
   } as unknown as uPlot;
-  const plugin = webglPlugin(faceted, true);
+  const plugin = webglPlugin(true);
   const hooks = plugin.hooks as uPlot.Hooks.Defs;
   hooks.init!(plot, {} as uPlot.Options, plot.data);
   return { plot, hooks, nativePath };
@@ -57,15 +57,17 @@ it('reuses GPU buffers through zoom, pan, visibility and resize; new samples upl
   expect(mocks.release).toHaveBeenCalledOnce();
 });
 
-it('uses aligned live data and frees removed series immediately', () => {
-  const { plot, hooks } = fixture(false);
+it('uploads only an added series and frees removed series immediately', () => {
+  const { plot, hooks } = fixture();
   hooks.draw!(plot);
-  expect(mocks.renderer.upload).toHaveBeenCalledWith(plot.data[0], plot.data[1], true, undefined);
+  const [xs, ys] = plot.data[1] as unknown as number[][];
+  expect(mocks.renderer.upload).toHaveBeenCalledWith(xs, ys, true, undefined);
   plot.series.push({ show: true, paths: vi.fn(() => null), stroke: '#34d399' });
-  (plot.data as number[][]).push([1, 2, 3, 4]);
+  (plot.data as unknown as number[][][]).push([[0.5, 1.5], [1, 2]]);
   hooks.addSeries!(plot, 2);
   hooks.draw!(plot);
   expect(mocks.renderer.upload).toHaveBeenCalledTimes(2);
+  expect(mocks.renderer.upload).toHaveBeenLastCalledWith([0.5, 1.5], [1, 2], false, undefined);
   plot.series.splice(1, 1);
   plot.data.splice(1, 1);
   hooks.delSeries!(plot, 1);

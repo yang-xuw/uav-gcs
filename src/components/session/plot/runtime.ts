@@ -25,5 +25,6 @@ export interface PlotRuntime {
   host: HTMLDivElement;
 }
 
-export const isFaceted = (input: PlotInput) => Boolean(input.config.xAxisChannelKey);
+/** Time charts keep each series ordered by X; a custom X channel need not be monotonic. */
+export const hasOrderedX = (input: PlotInput) => !input.config.xAxisChannelKey;
 export const fieldKeys = (input: PlotInput) => input.fields.map(field => field.channelKey);

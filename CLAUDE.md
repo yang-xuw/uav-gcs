@@ -161,7 +161,10 @@ See [README.md](README.md) for development commands and code entry points,
 - `PlotChartPanel` renders controls; `plot/PlotController` owns uPlot, frame scheduling and teardown.
   `PlotViewport` owns axis state; `sampleWindow` locates retained time windows
   without a full history scan and preserves duplicate timestamps. Windows of buffers are
-  shared-chunk views, and `alignTimeSeries` merges numeric columns into pre-sized arrays.
+  shared-chunk views. Charts use uPlot mode 2: each series keeps its own `[xs, ys]`, never
+  merged rows. `PlotSeriesCache` reuses a series' arrays while its history is unchanged and
+  its window covers the view, so adding a field builds only that field and zooming inside a
+  loaded window rebuilds nothing. Auto Y and tooltip widths read cached per-block extents.
   `refreshPolicy` limits data-driven refreshes to a quarter of the main thread while data
   changes (measured including uPlot's deferred draw), then catches up once it settles.
 - `analysis/SessionAnalysis` shares one playback clock and interval per session;
@@ -173,8 +176,8 @@ See [README.md](README.md) for development commands and code entry points,
   derived channels. Worker inputs are copied in bounded batches; derived inputs and
   outputs update affected suffixes. Formula changes invalidate old results. Terminate
   workers when their views close. Store only definitions in UGS; never add computed
-  samples to telemetry buffers. Keep explicit NaN result gaps distinct from null
-  alignment holes in curve geometry and Canvas fallback.
+  samples to telemetry buffers. Keep explicit NaN result gaps as line breaks in curve
+  geometry and Canvas fallback.
   `plot/gpu/webglPlugin` replaces curve paths; `WebglLineRenderer` shares one WebGL 2
   context across charts, composites into uPlot's canvas, and releases buffers on teardown.
 - `plot3d/` loads only when a chart switches to 3D. Every source uses the same

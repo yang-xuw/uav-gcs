@@ -1,7 +1,7 @@
 import type uPlot from 'uplot';
 import type { PlotFieldOption } from '../../../models/plot';
 import { DEFAULT_DECIMAL_PLACES, MAX_DECIMAL_PLACES } from './constants';
-import { getSeriesArrays } from './data';
+import { arrayExtent, getSeriesArrays } from './data';
 import type { TooltipWidths } from './types';
 import { clamp } from './view';
 
@@ -85,24 +85,19 @@ export function computeTooltipWidths(
   data: uPlot.AlignedData,
   fields: PlotFieldOption[],
   decimalPlaces: number,
-  faceted: boolean,
 ): TooltipWidths {
   let time = 3;
   const valuesByKey = new Map<string, number>();
+  // Extents come from cached block indices, not a scan of every sample.
+  const maxAbs = (values: readonly (number | null)[]) => {
+    const extent = arrayExtent(values);
+    return extent ? Math.max(Math.abs(extent.min), Math.abs(extent.max)) : 0;
+  };
 
   fields.forEach((field, fieldIndex) => {
-    const [xs, values] = getSeriesArrays(data, fieldIndex + 1, faceted);
-    let maxAbsX = 0;
-    let maxAbsValue = 0;
-
-    for (const x of xs) {
-      if (Number.isFinite(x)) maxAbsX = Math.max(maxAbsX, Math.abs(x));
-    }
-    for (const value of values) {
-      if (value != null && Number.isFinite(value)) {
-        maxAbsValue = Math.max(maxAbsValue, Math.abs(value));
-      }
-    }
+    const [xs, values] = getSeriesArrays(data, fieldIndex + 1);
+    const maxAbsX = maxAbs(xs);
+    const maxAbsValue = maxAbs(values);
 
     time = Math.max(time, reservedNumberWidth(maxAbsX, decimalPlaces) + 3);
     const width = Math.max(

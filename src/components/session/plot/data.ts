@@ -1,29 +1,17 @@
 import type uPlot from 'uplot';
-import type { ChannelSampleMap, SampleSeries } from '../../../data/ChannelSampleBuffer';
+import { ChannelSampleBuffer, type ChannelSampleMap, type SampleSeries } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, TimelineMode } from '../../../models/plot';
-import { alignTimeSeries, sampleWindow } from './sampleWindow';
+import { boundedSampleWindow, sampleWindow } from './sampleWindow';
 import type { FacetedSeriesData } from './types';
 
-export function getSeriesArrays(
-  data: uPlot.AlignedData,
-  seriesIndex: number,
-  faceted: boolean,
-): FacetedSeriesData {
-  if (faceted) {
-    return data[seriesIndex] as unknown as FacetedSeriesData;
-  }
-
-  return [
-    data[0] as number[],
-    data[seriesIndex] as (number | null)[],
-  ];
+/** One `[xs, ys]` pair per series (uPlot mode 2). */
+export function getSeriesArrays(data: uPlot.AlignedData, seriesIndex: number): FacetedSeriesData {
+  return data[seriesIndex] as unknown as FacetedSeriesData;
 }
 
-export function getPrimaryXs(data: uPlot.AlignedData, faceted: boolean): number[] {
-  if (!faceted) return data[0] as number[];
-
+export function getPrimaryXs(data: uPlot.AlignedData): number[] {
   for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
-    const xs = (data[seriesIndex] as unknown as FacetedSeriesData | undefined)?.[0];
+    const xs = getSeriesArrays(data, seriesIndex)?.[0];
     if (xs && xs.length > 0) return xs;
   }
   return [];
@@ -122,168 +110,272 @@ export function findNearestUnsortedSeriesPoint(
   return nearestIndex < 0 ? null : { x: xs[nearestIndex], value: ys[nearestIndex]! };
 }
 
+const BLOCK_SIZE = 1024;
+interface ValueBlocks { min: Float64Array; max: Float64Array; }
+const valueBlocksCache = new WeakMap<readonly (number | null)[], ValueBlocks>();
+
+/** Minimum and maximum of each block of a plotted array, built once per array. */
+function valueBlocks(values: readonly (number | null)[]): ValueBlocks {
+  const cached = valueBlocksCache.get(values);
+  if (cached) return cached;
+  const count = Math.ceil(values.length / BLOCK_SIZE);
+  const blocks = { min: new Float64Array(count), max: new Float64Array(count) };
+  for (let block = 0; block < count; block += 1) {
+    let min = Infinity;
+    let max = -Infinity;
+    const end = Math.min(values.length, (block + 1) * BLOCK_SIZE);
+    for (let index = block * BLOCK_SIZE; index < end; index += 1) {
+      const value = values[index];
+      if (value == null || Number.isNaN(value)) continue;
+      if (value < min) min = value;
+      if (value > max) max = value;
+    }
+    blocks.min[block] = min;
+    blocks.max[block] = max;
+  }
+  valueBlocksCache.set(values, blocks);
+  return blocks;
+}
+
+/**
+ * Widens `extent` by the values at indices `first` to `last` (exclusive), ignoring null
+ * and NaN. Long ranges read whole blocks from a cached index, so zooming and panning a
+ * large retained history stay proportional to its block count, not its sample count.
+ */
+function widenExtent(values: readonly (number | null)[], first: number, last: number, extent: { min: number; max: number; }) {
+  const blocks = last - first > 2 * BLOCK_SIZE ? valueBlocks(values) : null;
+  let index = first;
+  while (index < last) {
+    if (blocks && index % BLOCK_SIZE === 0 && index + BLOCK_SIZE <= last) {
+      const block = index / BLOCK_SIZE;
+      if (blocks.min[block] < extent.min) extent.min = blocks.min[block];
+      if (blocks.max[block] > extent.max) extent.max = blocks.max[block];
+      index += BLOCK_SIZE;
+      continue;
+    }
+    const value = values[index++];
+    if (value == null || Number.isNaN(value)) continue;
+    if (value < extent.min) extent.min = value;
+    if (value > extent.max) extent.max = value;
+  }
+}
+
+/** The finite minimum and maximum of a whole plotted array, or null if it has none. */
+export function arrayExtent(values: readonly (number | null)[]): { min: number; max: number; } | null {
+  const extent = { min: Infinity, max: -Infinity };
+  widenExtent(values, 0, values.length, extent);
+  return extent.min <= extent.max ? extent : null;
+}
+
+function lowerBound(xs: readonly number[], value: number, upper = false): number {
+  let low = 0;
+  let high = xs.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (xs[mid] < value || (upper && xs[mid] === value)) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 export function computeYRange(
   data: uPlot.AlignedData,
   selectedKeys: string[],
   hiddenKeys: Set<string>,
   xMin: number,
   xMax: number,
-  faceted: boolean,
-  orderedX = !faceted,
+  orderedX: boolean,
 ): { min: number; max: number; } {
-  let min = Infinity;
-  let max = -Infinity;
+  const extent = { min: Infinity, max: -Infinity };
 
   for (let seriesIndex = 1; seriesIndex < data.length; seriesIndex += 1) {
     if (hiddenKeys.has(selectedKeys[seriesIndex - 1])) continue;
 
-    const [xs, ys] = getSeriesArrays(data, seriesIndex, faceted);
+    const [xs, ys] = getSeriesArrays(data, seriesIndex);
     if (orderedX) {
-      const edgeValues = [
-        interpolateSeriesValue(xs, ys, xMin),
-        interpolateSeriesValue(xs, ys, xMax),
-      ];
-      for (const value of edgeValues) {
+      for (const value of [interpolateSeriesValue(xs, ys, xMin), interpolateSeriesValue(xs, ys, xMax)]) {
         if (value == null || !Number.isFinite(value)) continue;
-        min = Math.min(min, value);
-        max = Math.max(max, value);
+        extent.min = Math.min(extent.min, value);
+        extent.max = Math.max(extent.max, value);
       }
+      widenExtent(ys, lowerBound(xs, xMin), lowerBound(xs, xMax, true), extent);
+      continue;
     }
-
-    let first = 0;
-    if (orderedX) {
-      let end = xs.length;
-      while (first < end) {
-        const mid = (first + end) >>> 1;
-        if (xs[mid] < xMin) first = mid + 1;
-        else end = mid;
-      }
-    }
-    for (let pointIndex = first; pointIndex < xs.length; pointIndex += 1) {
-      if (orderedX && xs[pointIndex] > xMax) break;
+    for (let pointIndex = 0; pointIndex < xs.length; pointIndex += 1) {
       if (xs[pointIndex] < xMin || xs[pointIndex] > xMax) continue;
       const value = ys[pointIndex];
       if (value == null || Number.isNaN(value)) continue;
-      min = Math.min(min, value);
-      max = Math.max(max, value);
+      extent.min = Math.min(extent.min, value);
+      extent.max = Math.max(extent.max, value);
     }
   }
 
+  const { min, max } = extent;
   if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: -1, max: 1 };
   const pad = (max - min) * 0.1 || 1;
   return { min: min - pad, max: max + pad };
 }
 
-export function emptyPlotData(seriesCount: number, faceted: boolean): uPlot.AlignedData {
-  if (faceted) {
-    return [
-      null,
-      ...Array.from({ length: seriesCount }, () => [[], []]),
-    ] as unknown as uPlot.AlignedData;
-  }
-
+export function emptyPlotData(seriesCount: number): uPlot.AlignedData {
   return [
-    [0, 1],
-    ...Array.from({ length: seriesCount }, () => [null, null]),
-  ] as uPlot.AlignedData;
+    null,
+    ...Array.from({ length: seriesCount }, () => [[], []]),
+  ] as unknown as uPlot.AlignedData;
 }
 
 export function remapPlotData(
   data: uPlot.AlignedData,
   previousKeys: string[],
   nextKeys: string[],
-  faceted: boolean,
 ): uPlot.AlignedData {
   const nextSeries = nextKeys.map((key) => {
     const previousIndex = previousKeys.indexOf(key);
-    if (previousIndex >= 0) return data[previousIndex + 1];
-    return faceted ? [[], []] : [];
+    return previousIndex >= 0 ? data[previousIndex + 1] : [[], []];
   });
-
-  return (faceted
-    ? [null, ...nextSeries]
-    : [data[0] ?? [], ...nextSeries]) as uPlot.AlignedData;
+  return [null, ...nextSeries] as unknown as uPlot.AlignedData;
 }
 
+type Reader = (index: number) => number;
+
+function sampleReaders(samples: SampleSeries): [time: Reader, value: Reader] {
+  if (samples instanceof ChannelSampleBuffer) return [index => samples.timeAt(index), index => samples.valueAt(index)];
+  return [index => samples[index].timestampMs, index => samples[index].value];
+}
+
+/** Y interpolated at each X sample's time, inside the Y source range only. */
 export function buildFacetedSeries(
   xSamples: SampleSeries,
   ySamples: SampleSeries,
 ): FacetedSeriesData {
   const xs: number[] = [];
   const ys: number[] = [];
+  const [xTime, xValue] = sampleReaders(xSamples);
+  const [yTime, yValueAt] = sampleReaders(ySamples);
+  const yCount = ySamples.length;
   let yIndex = 0;
   const derivedX = xSamples.at(0)?.channelKey.startsWith('$derived/');
   const derivedY = ySamples.at(0)?.channelKey.startsWith('$derived/');
 
-  for (const xSample of xSamples) {
-    if (!Number.isFinite(xSample.value)) {
+  for (let xIndex = 0; xIndex < xSamples.length; xIndex += 1) {
+    const x = xValue(xIndex);
+    const time = xTime(xIndex);
+    if (!Number.isFinite(x)) {
       if (derivedX) { xs.push(NaN); ys.push(NaN); }
       continue;
     }
 
-    while (
-      yIndex < ySamples.length &&
-      ySamples.at(yIndex)!.timestampMs < xSample.timestampMs
-    ) {
-      yIndex += 1;
-    }
+    while (yIndex < yCount && yTime(yIndex) < time) yIndex += 1;
 
     let yValue: number | null = null;
-    const exact = ySamples.at(yIndex);
-    if (exact?.timestampMs === xSample.timestampMs) {
-      yValue = exact.value;
+    if (yIndex < yCount && yTime(yIndex) === time) {
+      yValue = yValueAt(yIndex);
       yIndex += 1;
-    } else {
-      const left = yIndex > 0 ? ySamples.at(yIndex - 1) : undefined;
-      const right = ySamples.at(yIndex);
-      if (left && right) {
-        const span = right.timestampMs - left.timestampMs;
-        if (span > 0) {
-          const ratio = (xSample.timestampMs - left.timestampMs) / span;
-          yValue = left.value + (right.value - left.value) * ratio;
-        }
+    } else if (yIndex > 0 && yIndex < yCount) {
+      const leftTime = yTime(yIndex - 1);
+      const span = yTime(yIndex) - leftTime;
+      if (span > 0) {
+        const left = yValueAt(yIndex - 1);
+        yValue = left + (yValueAt(yIndex) - left) * ((time - leftTime) / span);
       }
     }
 
     if (yValue == null || !Number.isFinite(yValue)) {
-      if (derivedY) { xs.push(xSample.value); ys.push(NaN); }
+      if (derivedY) { xs.push(x); ys.push(NaN); }
       continue;
     }
-    xs.push(xSample.value);
+    xs.push(x);
     ys.push(yValue);
   }
 
   return [xs, ys];
 }
 
-export function buildAlignedData(
-  sampleMap: ChannelSampleMap,
-  selectedKeys: string[],
-  xAxisChannelKey: string,
-  startedAtMs: number,
-  mode: TimelineMode,
-  range?: PlotAxisRange,
-): uPlot.AlignedData | null {
-  if (selectedKeys.length === 0) return null;
+/** One time series, in seconds from `offset`. Non-finite values become NaN gaps. */
+function timeSeries(window: SampleSeries, offset: number): FacetedSeriesData {
+  const count = window.length;
+  // Pre-sized all-number arrays store unboxed doubles.
+  const xs = new Array<number>(count).fill(0);
+  const ys = new Array<number>(count).fill(0);
+  const buffer = window instanceof ChannelSampleBuffer ? window : null;
+  const samples = buffer ? null : window as Exclude<SampleSeries, ChannelSampleBuffer>;
+  for (let index = 0; index < count; index += 1) {
+    const time = buffer ? buffer.timeAt(index) : samples![index].timestampMs;
+    const value = buffer ? buffer.valueAt(index) : samples![index].value;
+    xs[index] = (time - offset) / 1000;
+    ys[index] = Number.isFinite(value) ? value : NaN;
+  }
+  return [xs, ys];
+}
 
-  const offset = mode === 'source-relative' ? 0 : startedAtMs;
-  const timeRange = range && !xAxisChannelKey
-    ? { min: range.min * 1000 + offset, max: range.max * 1000 + offset }
-    : undefined;
-  const visibleSamples = (channelKey: string) => sampleWindow(sampleMap[channelKey] ?? [], timeRange);
+interface CachedSeries {
+  source: SampleSeries;
+  xSource: SampleSeries | null;
+  offset: number;
+  /** Source-time window the arrays cover; infinite where they reach the end of the history. */
+  min: number;
+  max: number;
+  data: FacetedSeriesData;
+}
 
-  if (xAxisChannelKey) {
-    const xSamples = visibleSamples(xAxisChannelKey);
-    if (xSamples.length === 0) return null;
+/**
+ * One chart's series arrays. Each keeps its own X values, so channels sampled at
+ * different times need no merged rows or null alignment holes, and every source
+ * sample is kept, including repeated timestamps. Arrays are reused while their source
+ * history is unchanged and their window covers the requested one: adding a field,
+ * zooming inside a loaded window or refreshing without new samples rebuilds nothing
+ * else, and the WebGL renderer keeps the unchanged arrays' buffers.
+ */
+export class PlotSeriesCache {
+  private entries = new Map<string, CachedSeries>();
 
-    const series = selectedKeys.map((key) =>
-      buildFacetedSeries(xSamples, visibleSamples(key)),
-    );
+  build(
+    sampleMap: ChannelSampleMap,
+    selectedKeys: string[],
+    xAxisChannelKey: string,
+    startedAtMs: number,
+    mode: TimelineMode,
+    range?: PlotAxisRange,
+  ): uPlot.AlignedData | null {
+    for (const key of this.entries.keys()) if (!selectedKeys.includes(key)) this.entries.delete(key);
+    if (selectedKeys.length === 0) return null;
+
+    let series: FacetedSeriesData[];
+    if (xAxisChannelKey) {
+      const xSource = sampleMap[xAxisChannelKey] ?? [];
+      if (xSource.length === 0) return null;
+      series = selectedKeys.map(key => {
+        const source = sampleMap[key] ?? [];
+        const cached = this.entries.get(key);
+        if (cached?.source === source && cached.xSource === xSource) return cached.data;
+        const data = buildFacetedSeries(sampleWindow(xSource), sampleWindow(source));
+        this.entries.set(key, { source, xSource, offset: 0, min: -Infinity, max: Infinity, data });
+        return data;
+      });
+    } else {
+      const offset = mode === 'source-relative' ? 0 : startedAtMs;
+      const timeRange = range ? { min: range.min * 1000 + offset, max: range.max * 1000 + offset } : undefined;
+      const min = timeRange?.min ?? -Infinity;
+      const max = timeRange?.max ?? Infinity;
+      series = selectedKeys.map(key => {
+        const source = sampleMap[key] ?? [];
+        const cached = this.entries.get(key);
+        if (cached?.source === source && cached.xSource === null && cached.offset === offset
+          && cached.min <= min && cached.max >= max) return cached.data;
+        const window = boundedSampleWindow(source, timeRange);
+        const data = timeSeries(window.samples, offset);
+        this.entries.set(key, {
+          source, xSource: null, offset, data,
+          min: window.atStart ? -Infinity : min,
+          max: window.atEnd ? Infinity : max,
+        });
+        return data;
+      });
+    }
     if (!series.some(([xs]) => xs.length > 0)) return null;
-
     return [null, ...series] as unknown as uPlot.AlignedData;
   }
 
-  const aligned = alignTimeSeries(selectedKeys.map(visibleSamples), offset);
-  return aligned[0].length ? aligned as uPlot.AlignedData : null;
+  clear(): void {
+    this.entries.clear();
+  }
 }
