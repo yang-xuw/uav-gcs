@@ -3,10 +3,11 @@ import type { PlotFieldOption } from '../../../models/plot';
 import { readMonoFontFamily } from '../../../services/theme';
 import { FALLBACK_SERIES_COLORS, PLOT_SERIES_COLOR_VARIABLES } from './constants';
 import { visiblePoints } from './lineDetail';
+import { visibleXyPoints } from './xyDetail';
 
 /**
- * Canvas fallback for per-series data. NaN breaks a line; null spans it. Ordered X
- * draws the points `visiblePoints` selects for the view, as the WebGL renderer does.
+ * Canvas fallback for per-series data. NaN breaks a line; null spans it. It draws the
+ * points selected for the view, as the WebGL renderer does.
  */
 export function xyPathBuilder(orderedX: boolean): uPlot.Series.PathBuilder {
   return (plot, seriesIndex, firstIndex, lastIndex) =>
@@ -48,12 +49,16 @@ export function xyPathBuilder(orderedX: boolean): uPlot.Series.PathBuilder {
           }
         };
 
+        const spanGaps = Boolean(series.spanGaps);
+        let points: number[] | null = null;
         if (orderedX && xScale.min != null && xScale.max != null) {
-          const points = visiblePoints(xValues, yValues, xScale.min, xScale.max, xDimension, Boolean(series.spanGaps));
-          points.forEach(visit);
-        } else {
-          for (let index = firstIndex; index <= lastIndex; index += 1) visit(index);
+          points = visiblePoints(xValues, yValues, xScale.min, xScale.max, xDimension, spanGaps);
+        } else if (!orderedX && xScale.min != null && xScale.max != null && yScale.min != null && yScale.max != null) {
+          const view = { xMin: xScale.min, xMax: xScale.max, yMin: yScale.min, yMax: yScale.max, width: xDimension, height: yDimension };
+          points = visibleXyPoints(xValues, yValues, view, spanGaps);
         }
+        if (points) points.forEach(visit);
+        else for (let index = firstIndex; index <= lastIndex; index += 1) visit(index);
 
         return {
           stroke,

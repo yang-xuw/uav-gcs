@@ -66,7 +66,7 @@ it('uploads the points of each view and reuses them for Y-only changes and hidde
   expect(mocks.release).toHaveBeenCalledOnce();
 });
 
-it('bounds a dense ordered view by the chart width and packs unordered data once', () => {
+it('bounds a dense ordered view by the chart width and repacks custom X for each view', () => {
   const dense = fixture();
   const xs = Array.from({ length: 200_000 }, (_, index) => index / 1000);
   const ys = xs.map(x => Math.sin(x * 37) + (x === 123 ? 9 : 0));
@@ -78,13 +78,27 @@ it('bounds a dense ordered view by the chart width and packs unordered data once
   expect(order).toContain(123_000);
   dense.hooks.destroy!(dense.plot);
 
+  // A sparse custom-X series packs every sample once, for every view.
   mocks.renderer.upload.mockClear();
   const unordered = fixture(false);
   unordered.hooks.draw!(unordered.plot);
-  unordered.plot.scales.x = { min: 1.2, max: 1.8 };
+  unordered.plot.scales.y = { min: 1, max: 4 };
+  unordered.plot.scales.x = { min: 1, max: 2 };
   unordered.hooks.draw!(unordered.plot);
   expect(mocks.renderer.upload).toHaveBeenCalledOnce();
   expect(mocks.renderer.upload.mock.lastCall?.[4]).toBeUndefined();
+
+  // A dense path selects points for both axes, so a Y-only change packs again.
+  const path = Array.from({ length: 50_000 }, (_, index) => index / 50_000);
+  unordered.plot.data[1] = [path.map(t => Math.cos(t * 9)), path.map(t => Math.sin(t * 7))] as unknown as number[];
+  unordered.plot.scales.x = { min: -1, max: 1 };
+  unordered.plot.scales.y = { min: -1, max: 1 };
+  unordered.hooks.draw!(unordered.plot);
+  const selected = mocks.renderer.upload.mock.lastCall?.[4] as number[];
+  expect(selected.length).toBeLessThan(5000);
+  unordered.plot.scales.y = { min: -0.5, max: 1 };
+  unordered.hooks.draw!(unordered.plot);
+  expect(mocks.renderer.upload).toHaveBeenCalledTimes(3);
   unordered.hooks.destroy!(unordered.plot);
 });
 

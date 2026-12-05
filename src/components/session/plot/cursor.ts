@@ -1,6 +1,7 @@
 import type uPlot from 'uplot';
-import { findNearestSortedSeriesPoint, findNearestUnsortedSeriesPoint, getSeriesArrays } from './data';
+import { findNearestSortedSeriesPoint, getSeriesArrays } from './data';
 import { hasOrderedX, type PlotRuntime } from './runtime';
+import { nearestXyPoint } from './xyDetail';
 import type { CursorInfo, CursorSeriesValue, TooltipWidths } from './types';
 
 export function readCursor(plot: uPlot, runtime: PlotRuntime, widths: TooltipWidths): CursorInfo | null {
@@ -34,7 +35,7 @@ export function readCursor(plot: uPlot, runtime: PlotRuntime, widths: TooltipWid
     const [xs, ys] = getSeriesArrays(data, seriesIndex + 1);
     const point = orderedX
       ? findNearestSortedSeriesPoint(xs, ys, x)
-      : findNearestUnsortedSeriesPoint(xs, ys, x);
+      : nearestXyPoint(xs, ys, x);
     if (!point) return;
 
     const markerLeft = plot.valToPos(point.x, 'x');

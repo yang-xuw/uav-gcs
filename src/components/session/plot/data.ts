@@ -2,6 +2,7 @@ import type uPlot from 'uplot';
 import { ChannelSampleBuffer, type ChannelSampleMap, type SampleSeries } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, TimelineMode } from '../../../models/plot';
 import { lowerBound, rangeExtent } from './lineDetail';
+import { xyRangeExtent } from './xyDetail';
 import { boundedSampleWindow, sampleWindow } from './sampleWindow';
 import type { FacetedSeriesData } from './types';
 
@@ -89,28 +90,6 @@ export function findNearestSortedSeriesPoint(
   return { x: xs[pointIndex], value };
 }
 
-export function findNearestUnsortedSeriesPoint(
-  xs: number[],
-  ys: (number | null)[],
-  x: number,
-): { x: number; value: number; } | null {
-  let nearestIndex = -1;
-  let nearestDistance = Infinity;
-
-  for (let index = 0; index < xs.length; index += 1) {
-    const value = ys[index];
-    if (value == null || !Number.isFinite(value)) continue;
-
-    const distance = Math.abs(xs[index] - x);
-    if (distance < nearestDistance) {
-      nearestIndex = index;
-      nearestDistance = distance;
-    }
-  }
-
-  return nearestIndex < 0 ? null : { x: xs[nearestIndex], value: ys[nearestIndex]! };
-}
-
 export function computeYRange(
   data: uPlot.AlignedData,
   selectedKeys: string[],
@@ -131,21 +110,15 @@ export function computeYRange(
         extent.min = Math.min(extent.min, value);
         extent.max = Math.max(extent.max, value);
       }
-      // Long ranges read the cached block extremes, so zooming and panning a large
-      // retained history do not scan every sample.
-      const visible = rangeExtent(ys, lowerBound(xs, xMin), lowerBound(xs, xMax, true));
-      if (visible) {
-        extent.min = Math.min(extent.min, visible.min);
-        extent.max = Math.max(extent.max, visible.max);
-      }
-      continue;
     }
-    for (let pointIndex = 0; pointIndex < xs.length; pointIndex += 1) {
-      if (xs[pointIndex] < xMin || xs[pointIndex] > xMax) continue;
-      const value = ys[pointIndex];
-      if (value == null || Number.isNaN(value)) continue;
-      extent.min = Math.min(extent.min, value);
-      extent.max = Math.max(extent.max, value);
+    // Cached indices find the visible extent without scanning every retained sample:
+    // block extremes for ordered X, X buckets for custom X.
+    const visible = orderedX
+      ? rangeExtent(ys, lowerBound(xs, xMin), lowerBound(xs, xMax, true))
+      : xyRangeExtent(xs, ys, xMin, xMax);
+    if (visible) {
+      extent.min = Math.min(extent.min, visible.min);
+      extent.max = Math.max(extent.max, visible.max);
     }
   }
 

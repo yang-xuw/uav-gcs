@@ -2,27 +2,28 @@ import type uPlot from 'uplot';
 import { appendAppLog } from '../../../../store/useAppLogStore';
 import { getSeriesArrays } from '../data';
 import { visiblePoints } from '../lineDetail';
+import { visibleXyPoints } from '../xyDetail';
 import { acquireWebglRenderer, type GpuLine, type RendererLease } from './WebglLineRenderer';
-
-interface LineView { min: number; max: number; columns: number; }
 
 interface CachedLine {
   xs: number[];
   ys: (number | null)[];
   spanGaps: boolean;
-  /** The view an ordered series was packed for; unordered series pack every point once. */
-  view: LineView | null;
+  /** The view the selected points depend on. */
+  view: number[];
+  /** Every sample is packed, which is valid for any view that also selects every sample. */
+  all: boolean;
   line: GpuLine;
 }
 
-const sameView = (a: LineView | null, b: LineView | null) =>
-  a === b || (a !== null && b !== null && a.min === b.min && a.max === b.max && a.columns === b.columns);
+const sameView = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
 /**
- * uPlot keeps axes, cursor and gestures; only the series paths use WebGL. Ordered series
- * upload the points `visiblePoints` selects for the current view and width, so a frame
- * costs about four points per pixel column however many samples the view holds. A Y-only
- * change, such as Fixed Y panning, redraws the same buffer.
+ * uPlot keeps axes, cursor and gestures; only the series paths use WebGL. Each series
+ * uploads the points selected for the current view: `visiblePoints` for time-ordered X,
+ * which depends only on the X range and width, so Y-only changes such as Fixed Y panning
+ * redraw the same buffer; `visibleXyPoints` for custom X, which also depends on Y. When
+ * a custom-X view selects every sample, a buffer already holding every sample is kept.
  */
 export function webglPlugin(orderedX: boolean): uPlot.Plugin {
   let lease: RendererLease | null = null;
@@ -83,14 +84,18 @@ export function webglPlugin(orderedX: boolean): uPlot.Plugin {
           if (!index || !series.show) return [];
           const [xs, ys] = getSeriesArrays(plot.data, index);
           const spanGaps = Boolean(series.spanGaps);
-          const view = orderedX ? { min: xMin, max: xMax, columns: width } : null;
-          let cached = cache.get(series);
-          if (!cached || cached.xs !== xs || cached.ys !== ys || cached.spanGaps !== spanGaps || !sameView(cached.view, view)) {
-            const order = view ? visiblePoints(xs, ys, view.min, view.max, view.columns, spanGaps) : undefined;
-            const line = renderer.upload(xs, ys, spanGaps, cached?.line, order);
-            cached = { xs, ys, spanGaps, view, line };
-            cache.set(series, cached);
-          }
+          const view = orderedX ? [xMin, xMax, width] : [xMin, xMax, yMin, yMax, width, height];
+          const previous = cache.get(series);
+          const sameSource = previous !== undefined && previous.xs === xs && previous.ys === ys && previous.spanGaps === spanGaps;
+          if (sameSource && sameView(previous.view, view)) return [{ series, index, cached: previous }];
+          const order = orderedX
+            ? visiblePoints(xs, ys, xMin, xMax, width, spanGaps)
+            : visibleXyPoints(xs, ys, { xMin, xMax, yMin, yMax, width, height }, spanGaps);
+          const line = sameSource && previous.all && !order
+            ? previous.line
+            : renderer.upload(xs, ys, spanGaps, previous?.line, order ?? undefined);
+          const cached: CachedLine = { xs, ys, spanGaps, view, all: !order, line };
+          cache.set(series, cached);
           return [{ series, index, cached }];
         });
         lines.forEach(({ series, index, cached }) => {

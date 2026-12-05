@@ -166,6 +166,8 @@ See [README.md](README.md) for development commands and code entry points,
   its window covers the view, so adding a field builds only that field and zooming inside a
   loaded window rebuilds nothing. `lineDetail` caches per-array min/max block indices: Auto Y
   and tooltip widths read extents from them, and time-ordered curves draw from them.
+  `xyDetail` does the same for custom X: block bounding boxes for drawing, and X buckets for
+  Auto Y and the nearest sample under the cursor, without scanning every sample.
   `refreshPolicy` limits data-driven refreshes to a quarter of the main thread while data
   changes (measured including uPlot's deferred draw), then catches up once it settles.
 - `analysis/SessionAnalysis` shares one playback clock and interval per session;
@@ -679,10 +681,19 @@ Important behavior:
   segment, keeps spikes, and bounds a frame by chart width. Gaps inside a column are returned
   as their own indices so lines break exactly where the full series breaks. Plotted arrays,
   cursor values, statistics and archives always keep every sample. WebGL and the Canvas
-  fallback share this selection; unordered custom-X curves still draw every segment.
+  fallback share this selection.
+- Custom-X curves draw `xyDetail.visibleXyPoints`, walking bounding boxes of consecutive
+  samples in source order. A block without line breaks that lies beyond the view (plus a
+  4-pixel margin) or within one device pixel draws from its first to its last sample;
+  consecutive drawn samples in one pixel, or all beyond the same view edge, keep only the
+  first and last of the run. Entry/exit segments stay the actual neighbours, so pixels match
+  every segment. It returns null (draw every sample) for sparse series, invalid views, and
+  views where more than half the samples would remain, such as a zoomed noise cloud whose
+  segments all cross the view; drawing more cannot be wrong, dropping a visible segment is.
 - GPU curves upload the points selected for the current view and device-pixel width, reusing
   the buffer while X range, width and source arrays are unchanged (Y-only changes redraw it).
-  Unordered curves upload every point once. Pack coordinates relative to the first packed
+  Custom-X selections also depend on the Y range and height; a buffer holding every sample
+  is kept for any later view that selects every sample. Pack coordinates relative to the first packed
   point as high/low Float32 pairs; keep original Float64 samples for cursor values and persistence.
   Preserve gaps and unordered XY segments. Use triangle strokes for consistent width
   and antialiasing. Context loss, allocation failure or unsupported ranges restore
