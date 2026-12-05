@@ -154,10 +154,16 @@ See [README.md](README.md) for development commands and code entry points,
   never persisted in session definitions or archives.
 - `src/data/ChannelSampleBuffer.ts` stores timestamp/value pairs in immutable Float64
   chunks, shares source identity within each chunk, and materializes objects only
-  when read. Appends share completed chunks with paused/archive snapshots.
+  when read. Appends share completed chunks with paused/archive snapshots. Numeric
+  appends write a tail chunk's spare capacity in place only while the buffer ends at
+  that chunk's `filled` frontier; otherwise they copy it, so no snapshot sees later data.
+  Reads stay within each buffer's own length; `timeAt`/`valueAt`/`range` avoid objects.
 - `PlotChartPanel` renders controls; `plot/PlotController` owns uPlot, frame scheduling and teardown.
   `PlotViewport` owns axis state; `sampleWindow` locates retained time windows
-  without a full history scan and preserves duplicate timestamps.
+  without a full history scan and preserves duplicate timestamps. Windows of buffers are
+  shared-chunk views, and `alignTimeSeries` merges numeric columns into pre-sized arrays.
+  `refreshPolicy` limits data-driven refreshes to a quarter of the main thread while data
+  changes (measured including uPlot's deferred draw), then catches up once it settles.
 - `analysis/SessionAnalysis` shares one playback clock and interval per session;
   view subscriptions update markers/scenes without rewriting chart state each frame.
   Source generation, peer and clear changes reset the shared cursor. `AnalysisOverlay`
@@ -305,7 +311,8 @@ The payload names are:
 - `session-remote-log-download-progress`
 
 `useSessionEvents.ts` batches high-volume frontend updates and flushes pending
-data before applying lifecycle events. Reducers ignore events for removed sessions. Rust also batches raw
+data before applying lifecycle events. Sample batches also flush once they hold half
+of the native per-worker delivery window, so file loads never idle on the batch timer. Reducers ignore events for removed sessions. Rust also batches raw
 frames and numeric samples before emitting them.
 
 Non-status events carry delivery credits; acknowledge them after store application,

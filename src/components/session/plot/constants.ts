@@ -21,6 +21,10 @@ export const PLOT_SERIES_COLOR_VARIABLES = [
 export const PLOT_TARGET_FPS = 60;
 
 export const PLOT_FRAME_INTERVAL_MS = 1000 / PLOT_TARGET_FPS;
+/** Share of the main thread data-driven refreshes may use while data keeps changing. */
+export const PLOT_REFRESH_MAX_BUSY_SHARE = 0.25;
+/** Data unchanged this long is complete for now and refreshes without that limit. */
+export const PLOT_DATA_SETTLE_MS = 100;
 
 export const LIVE_WINDOW_S = 5;
 

@@ -4,7 +4,6 @@ import {
   type SampleSeries,
 } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, TimelineMode } from '../../../models/plot';
-import type { ChannelSample } from '../../../models/session';
 
 const orderedCache = new WeakMap<SampleSeries, SampleSeries>();
 
@@ -29,10 +28,14 @@ export function orderedSamples(samples: SampleSeries): SampleSeries {
   return result;
 }
 
+function timeAt(samples: SampleSeries, index: number): number {
+  return samples instanceof ChannelSampleBuffer ? samples.timeAt(index) : samples[index].timestampMs;
+}
+
 function bound(samples: SampleSeries, time: number, start: number, end: number, upper: boolean): number {
   while (start < end) {
     const middle = Math.floor((start + end) / 2);
-    const timestamp = samples.at(middle)!.timestampMs;
+    const timestamp = timeAt(samples, middle);
     if (timestamp < time || (upper && timestamp === time)) start = middle + 1;
     else end = middle;
   }
@@ -45,9 +48,10 @@ export function sampleWindow(samples: SampleSeries, range?: PlotAxisRange): Samp
   const first = Math.max(0, bound(ordered, range.min, 0, ordered.length, false) - 1);
   const after = bound(ordered, range.max, first, ordered.length, true);
   const last = after < ordered.length
-    ? bound(ordered, ordered.at(after)!.timestampMs, after, ordered.length, true) : ordered.length;
+    ? bound(ordered, timeAt(ordered, after), after, ordered.length, true) : ordered.length;
   // Keep the neighbours: clipping must preserve interpolation at either edge.
-  return ordered.slice(first, last);
+  // A buffer window shares its chunks rather than creating one object per sample.
+  return ordered instanceof ChannelSampleBuffer ? ordered.range(first, last) : ordered.slice(first, last);
 }
 
 export function sampleTimeRange(
@@ -66,62 +70,73 @@ export function sampleTimeRange(
   return { min: (min - offset) / 1000, max: (max - offset) / 1000 };
 }
 
-/** Merge sorted streams without building a timestamp Set and per-series Maps. */
+/** Interleaved timestamp/value pairs of an ordered series. */
+function numericPairs(samples: SampleSeries): Float64Array {
+  if (samples instanceof ChannelSampleBuffer) return samples.copyNumericRange();
+  const pairs = new Float64Array(samples.length * 2);
+  samples.forEach((sample, index) => {
+    pairs[index * 2] = sample.timestampMs;
+    pairs[index * 2 + 1] = sample.value;
+  });
+  return pairs;
+}
+
+/**
+ * Merge sorted streams into one shared X array. Each row takes at most one sample from
+ * every series, so equal timestamps within a series form further rows and every source
+ * value is kept. `null` marks a row another series owns; NaN marks an actual missing value.
+ */
 export function alignTimeSeries(series: SampleSeries[], offset: number): (number | null)[][] {
-  const xs: number[] = [];
-  const ys: (number | null)[][] = series.map(() => []);
-  const positions = series.map(() => 0);
-  const heap: { key: number; sample: ChannelSample; }[] = [];
-  const push = (key: number) => {
-    const sample = series[key].at(positions[key]);
-    if (!sample) return;
-    let index = heap.length;
-    heap.push({ key, sample });
-    while (index > 0) {
-      const parent = (index - 1) >>> 1;
-      if (heap[parent].sample.timestampMs <= sample.timestampMs) break;
-      heap[index] = heap[parent];
-      index = parent;
+  const columns = series.map(numericPairs);
+  const positions = columns.map(() => 0);
+  let remaining = columns.reduce((sum, column) => sum + column.length, 0);
+  // One merge pass records row times and each sample's row in typed arrays.
+  const rowTimes = new Float64Array(remaining / 2);
+  const sampleRows = columns.map(column => new Uint32Array(column.length / 2));
+  let rows = 0;
+  while (remaining > 0) {
+    let timestamp = Infinity;
+    for (let key = 0; key < columns.length; key++) {
+      const position = positions[key];
+      if (position < columns[key].length && columns[key][position] < timestamp) timestamp = columns[key][position];
     }
-    heap[index] = { key, sample };
-  };
-  const pop = () => {
-    const root = heap[0];
-    const tail = heap.pop()!;
-    if (heap.length) {
-      let index = 0;
-      while (index * 2 + 1 < heap.length) {
-        let child = index * 2 + 1;
-        if (child + 1 < heap.length && heap[child + 1].sample.timestampMs < heap[child].sample.timestampMs) child++;
-        if (heap[child].sample.timestampMs >= tail.sample.timestampMs) break;
-        heap[index] = heap[child];
-        index = child;
+    rowTimes[rows] = timestamp;
+    const before = remaining;
+    for (let key = 0; key < columns.length; key++) {
+      const position = positions[key];
+      if (position < columns[key].length && columns[key][position] === timestamp) {
+        sampleRows[key][position / 2] = rows;
+        positions[key] = position + 2;
+        remaining -= 2;
       }
-      heap[index] = tail;
     }
-    return root;
-  };
-  series.forEach((_, key) => push(key));
-  const consumed: number[] = [];
-  while (heap.length) {
-    const timestamp = heap[0].sample.timestampMs;
-    xs.push((timestamp - offset) / 1000);
-    for (const values of ys) values.push(null);
-    do {
-      const { key, sample } = pop();
-      // null means another channel owns this timestamp; NaN marks an actual missing result.
-      ys[key][xs.length - 1] = Number.isFinite(sample.value) ? sample.value : NaN;
-      positions[key]++;
-      consumed.push(key);
-    } while (heap.length && heap[0].sample.timestampMs === timestamp);
-    // Consume one sample per channel in this row. Equal timestamps in the
-    // same channel form another row, preserving every source value.
-    for (const key of consumed) push(key);
-    consumed.length = 0;
+    // sampleWindow orders its windows and drops NaN timestamps; stop rather than spin if not.
+    if (remaining === before) break;
+    rows++;
   }
-  if (xs.length === 1) {
-    xs.push(xs[0] + 0.001);
-    ys.forEach(values => values.push(null));
-  }
+  // Pre-sized all-number arrays store unboxed doubles and fill faster than push.
+  const xs = new Array<number>(rows === 1 ? 2 : rows).fill(0);
+  for (let row = 0; row < rows; row++) xs[row] = (rowTimes[row] - offset) / 1000;
+  if (rows === 1) xs[1] = xs[0] + 0.001;
+  const ys = columns.map((column, key) => {
+    const count = column.length / 2;
+    if (count === xs.length) {
+      // This series owns every row, so it needs no null alignment holes.
+      const values = new Array<number>(count).fill(0);
+      for (let index = 0; index < count; index++) {
+        const value = column[index * 2 + 1];
+        values[index] = Number.isFinite(value) ? value : NaN;
+      }
+      return values;
+    }
+    // Writing into a pre-sized array is several times faster than pushing
+    // a mixture of null and numbers one row at a time.
+    const values = new Array<number | null>(xs.length).fill(null);
+    for (let index = 0; index < count; index++) {
+      const value = column[index * 2 + 1];
+      values[sampleRows[key][index]] = Number.isFinite(value) ? value : NaN;
+    }
+    return values;
+  });
   return [xs, ...ys];
 }

@@ -2,13 +2,14 @@ import uPlot from 'uplot';
 import { AnalysisOverlay } from '../analysis/AnalysisOverlay';
 import type { ChannelSampleMap } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, PlotChartConfig } from '../../../models/plot';
-import { MIN_VALUE_X_SPAN, PLOT_FRAME_INTERVAL_MS } from './constants';
+import { MIN_VALUE_X_SPAN } from './constants';
 import { readCursor } from './cursor';
 import { buildAlignedData, emptyPlotData, getPrimaryXs, remapPlotData } from './data';
 import { computeTooltipWidths } from './format';
 import { installPlotInteractions, type PlotInteractions } from './interactions';
 import { createPlotOptions } from './options';
 import { PlotViewport } from './PlotViewport';
+import { dataRefreshInterval } from './refreshPolicy';
 import { fieldKeys, isFaceted, type PlotInput, type PlotRuntime } from './runtime';
 import { sampleTimeRange } from './sampleWindow';
 import { createPlotSeriesOptions, readPlotTheme } from './theme';
@@ -31,6 +32,9 @@ export class PlotController {
   private pointerInside = false;
   private frame: number | null = null;
   private lastFrame = 0;
+  /** Duration of the last data refresh, including uPlot's deferred draw. */
+  private refreshCost = 0;
+  private lastDataChange = 0;
   private interactions: PlotInteractions | undefined;
   private observer: ResizeObserver;
   private analysisOverlay: AnalysisOverlay | null = null;
@@ -151,13 +155,16 @@ export class PlotController {
   private scheduleRefresh(): void {
     if (this.frame !== null) return;
     const render = (time: number) => {
-      if (time - this.lastFrame < PLOT_FRAME_INTERVAL_MS - 0.5) {
+      if (time - this.lastFrame < dataRefreshInterval(this.refreshCost, time - this.lastDataChange) - 0.5) {
         this.frame = requestAnimationFrame(render);
         return;
       }
       this.frame = null;
       this.lastFrame = time;
+      const started = performance.now();
       this.refresh();
+      // uPlot draws in a microtask queued during refresh; this one runs after it.
+      queueMicrotask(() => { this.refreshCost = performance.now() - started; });
     };
     this.frame = requestAnimationFrame(render);
   }
@@ -274,6 +281,7 @@ export class PlotController {
     else if (input.analysis?.getSnapshot().linked || keys.some(key => key.startsWith('$derived/')) || !config.paused || (!this.viewport.manuallyAdjusted
       && (config.xAxisChannelKey || input.timelineMode === 'source-relative'))) {
       const samplesChanged = [...keys, config.xAxisChannelKey].some(key => input.sampleMap[key] !== previous.sampleMap[key]);
+      if (samplesChanged) this.lastDataChange = performance.now();
       if (samplesChanged || keysChanged || previous.config.paused !== config.paused) {
         if (config.paused && input.timelineMode === 'source-relative' && !this.viewport.manuallyAdjusted) this.viewport.x = null;
         this.scheduleRefresh();

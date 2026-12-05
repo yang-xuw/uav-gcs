@@ -66,4 +66,42 @@ describe('channel sample history', () => {
     expect(buffer.at(1000)).toBeUndefined();
     expect(buffer.retainLast(0)).toBe(ChannelSampleBuffer.empty);
   });
+  it('fills spare tail capacity in place without changing earlier or sibling snapshots', () => {
+    const identity = { sessionId: 's', channelKey: 'v' };
+    const pairs = (start: number, count: number, scale = 1) =>
+      new Float64Array(samples(start, count).flatMap(sample => [sample.timestampMs, sample.value * scale]));
+    const base = ChannelSampleBuffer.empty.appendNumeric(identity, pairs(0, 10));
+    const longer = base.appendNumeric(identity, pairs(10, 20));
+    // `base` no longer ends at the written frontier, so its own append copies the tail.
+    const sibling = base.appendNumeric(identity, pairs(10, 5, -1));
+    const grown = longer.appendNumeric(identity, pairs(30, 2000));
+
+    expect(base.toArray()).toEqual(samples(0, 10));
+    expect(longer.toArray()).toEqual(samples(0, 30));
+    expect(sibling.toArray()).toEqual([...samples(0, 10), ...samples(10, 5).map(sample => ({ ...sample, value: -sample.value }))]);
+    expect(grown.toArray()).toEqual(samples(0, 2030));
+    expect([...grown]).toEqual(grown.toArray());
+    expect([...grown.copyNumericRange(1020, 1030)]).toEqual(samples(1020, 10).flatMap(sample => [sample.timestampMs, sample.value]));
+    expect(grown.timeAt(2029)).toBe(2029);
+    expect(grown.valueAt(1024)).toBe(1024);
+    // Spare capacity is part of the retained-memory estimate.
+    expect(base.estimatedBytes).toBeGreaterThan(10 * 16);
+    expect(grown.estimatedBytes).toBeGreaterThanOrEqual(longer.estimatedBytes);
+  });
+  it('shares chunks for numeric range views and copies a view tail before appending', () => {
+    const identity = { sessionId: 's', channelKey: 'v' };
+    const buffer = ChannelSampleBuffer.from(samples(0, 3000)).retainLast(2900);
+    const view = buffer.range(1000, 1500);
+    expect(view.toArray()).toEqual(samples(1100, 500));
+    expect([...view]).toEqual(samples(1100, 500));
+    expect(view.timeAt(0)).toBe(1100);
+    expect(view.at(-1)?.timestampMs).toBe(1599);
+    expect(buffer.range(0, buffer.length)).toBe(buffer);
+    expect(buffer.range(5, 5)).toBe(ChannelSampleBuffer.empty);
+
+    const appended = view.appendNumeric(identity, new Float64Array([1600, -1]));
+    expect(appended.at(-1)).toEqual({ ...identity, timestampMs: 1600, value: -1 });
+    expect(buffer.at(500)).toEqual(samples(600, 1)[0]);
+    expect(buffer.toArray()).toEqual(samples(100, 2900));
+  });
 });

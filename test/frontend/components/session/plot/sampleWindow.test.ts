@@ -14,6 +14,20 @@ describe('time-window plotting', () => {
     expect(values.at(0)?.value).toBe(3);
   });
 
+  it('merges channels into shared rows, keeping alignment holes distinct from missing values', () => {
+    const a = ChannelSampleBuffer.from([sample(10, 1), sample(20, NaN), sample(20, 3), sample(40, 4)]);
+    const b = [{ ...sample(20, 5), channelKey: 'b' }, { ...sample(30, 6), channelKey: 'b' }];
+    expect(buildAlignedData({ a, b }, ['a', 'b'], '', 0, 'source-relative')).toEqual([
+      [0.01, 0.02, 0.02, 0.03, 0.04],
+      [1, NaN, 3, null, 4],
+      [null, 5, null, 6, null],
+    ]);
+    // A window of a buffer is a view of its chunks, still bounded to the window.
+    const window = sampleWindow(a, { min: 25, max: 35 });
+    expect(window).toBeInstanceOf(ChannelSampleBuffer);
+    expect([...window].map(item => item.timestampMs)).toEqual([20, 40]);
+  });
+
   it('orders all retained samples without truncating history', () => {
     const values = ChannelSampleBuffer.from([sample(30), sample(10), sample(20)]);
     expect([...sampleWindow(values)]).toEqual([sample(10), sample(20), sample(30)]);

@@ -210,6 +210,29 @@ it('acknowledges telemetry only after the store has applied its batch', async ()
   });
 });
 
+it('applies and acknowledges large sample deliveries without waiting for the batch timer', async () => {
+  const { invoke } = await import('@tauri-apps/api/core');
+  renderHook(() => useSessionEvents());
+  await act(async () => { });
+  vi.mocked(invoke).mockClear();
+  // A file load fills half of the native per-worker window (8 MiB) with four frames.
+  const frame = (deliveryId: number, start: number) => ({
+    sessionId: 's', generation: 1, deliveryId, name: 'session-channel-samples',
+    payload: [{ sessionId: 's', channelKey: 'v', numbers: Float64Array.from({ length: 131_072 }, (_, index) => start + index) }],
+  });
+  await act(async () => {
+    for (let index = 0; index < 3; index++) deliver(frame(index + 1, index * 131_072));
+  });
+  expect(useSessionStore.getState().channelSamplesBySession.s).toBeUndefined();
+  await act(async () => { deliver(frame(4, 3 * 131_072)); });
+  expect(useSessionStore.getState().channelSamplesBySession.s.v.length).toBe(262_144);
+  expect(useSessionStore.getState().channelSamplesBySession.s.v.timeOrdered).toBe(true);
+  expect(invoke).toHaveBeenCalledWith('acknowledge_session_events', {
+    acknowledgements: [1, 2, 3, 4].map(deliveryId => ({ deliveryId, error: undefined })),
+    frontendCacheBytes: useSessionStore.getState().cacheEstimatedBytes,
+  });
+});
+
 it('rejects a file over budget through its acknowledgement and discards later batches', async () => {
   const { invoke } = await import('@tauri-apps/api/core');
   useSessionStore.setState({ cacheBudgetBytes: 128 * 1024 });

@@ -16,6 +16,13 @@ import { acknowledgeSessionEvents, listParsers, onSessionEvent } from './Session
 
 const STORE_EVENT_BATCH_DELAY_MS = 16;
 const STORE_EVENT_MAX_BATCH_SIZE = 20000;
+/**
+ * Samples that flush without waiting for the batch timer: half of the native
+ * per-worker delivery window (8 MiB of 16-byte samples). A file load then applies
+ * and acknowledges frames while the producer fills the other half, instead of
+ * idling for the timer once per window. Live streams rarely reach it.
+ */
+const STORE_SAMPLE_FLUSH_COUNT = 262_144;
 
 interface EventBatcher<T> {
   push: (events: T[], applied?: () => void) => void;
@@ -23,8 +30,14 @@ interface EventBatcher<T> {
   cancel: () => void;
 }
 
-function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
+/** `weight` sizes each event against `maxWeight`; by default every event counts once. */
+function createEventBatcher<T>(
+  apply: (events: T[]) => void,
+  weight: (event: T) => number = () => 1,
+  maxWeight = STORE_EVENT_MAX_BATCH_SIZE,
+): EventBatcher<T> {
   let buffer: T[] = [];
+  let pending = 0;
   let completions: (() => void)[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -36,6 +49,7 @@ function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
     const events = buffer;
     const done = completions;
     buffer = [];
+    pending = 0;
     completions = [];
     if (events.length) apply(events);
     done.forEach(callback => callback());
@@ -44,11 +58,12 @@ function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
   return {
     push(events, applied) {
       for (const event of events) {
-        if (buffer.length >= STORE_EVENT_MAX_BATCH_SIZE) flush();
+        if (pending >= maxWeight) flush();
         buffer.push(event);
+        pending += weight(event);
       }
       if (applied) completions.push(applied);
-      if (buffer.length >= STORE_EVENT_MAX_BATCH_SIZE || events.length === 0) flush();
+      if (pending >= maxWeight || events.length === 0) flush();
       else if (!timer) timer = setTimeout(flush, STORE_EVENT_BATCH_DELAY_MS);
     },
     flush,
@@ -58,6 +73,7 @@ function createEventBatcher<T>(apply: (events: T[]) => void): EventBatcher<T> {
         timer = null;
       }
       buffer = [];
+      pending = 0;
       completions.splice(0).forEach(callback => callback());
     },
   };
@@ -102,6 +118,8 @@ export function useSessionEvents() {
     );
     const channelSampleBatcher = createEventBatcher<ChannelSampleBatch>(
       (batches) => useSessionStore.getState().applyChannelSamples(batches),
+      batch => batch.numbers.length / 2,
+      STORE_SAMPLE_FLUSH_COUNT,
     );
     const logBatcher = createEventBatcher<SessionLogEntry>(
       (events) => useSessionStore.getState().applyLogs(events),
