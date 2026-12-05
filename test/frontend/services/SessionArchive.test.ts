@@ -16,6 +16,7 @@ import {
 import { useSessionStore } from '@src/store/useSessionStore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { logParameterSnapshots } from '../fixtures/logParameters.generated';
+import { sampleBatches } from '../fixtures/channelSamples';
 
 const bridge = vi.hoisted(() => ({
   loadSessionArchive: vi.fn(),
@@ -65,7 +66,7 @@ describe('session archive round trip', () => {
     expect(useSessionStore.getState()).toBe(previous);
   });
   it('captures the current linked cursor without a store write for every playback frame', () => {
-    useSessionStore.getState().applyChannelSamples([0, 10000].map(timestampMs => ({ sessionId: 's', channelKey: 'x', timestampMs, value: 1 })));
+    useSessionStore.getState().applyChannelSamples(sampleBatches([0, 10000].map(timestampMs => ({ sessionId: 's', channelKey: 'x', timestampMs, value: 1 }))));
     const analysis = getSessionAnalysis('s'); analysis.setLinked(true);
     const before = useSessionStore.getState();
     analysis.seek(5.125, false);
@@ -137,7 +138,7 @@ describe('session archive round trip', () => {
   });
   it('saves exact arrays and restores immutable buffers with new session identity', async () => {
     const samples = Array.from({ length: 2500 }, (_, i) => ({ sessionId: 's', channelKey: 'altitude', timestampMs: i / 10, value: i }));
-    useSessionStore.getState().applyChannelSamples(samples);
+    useSessionStore.getState().applyChannelSamples(sampleBatches(samples));
     const archive = captureSessionArchive('s');
     expect(archive.data.channelSamples.altitude.toArray()).toEqual(samples);
     bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
@@ -165,7 +166,7 @@ describe('session archive round trip', () => {
         rawFrames: 300, logs: 25, decodedMessages: 40,
       }
     });
-    store.applyChannelSamples(Array.from({ length: 10000 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i })));
+    store.applyChannelSamples(sampleBatches(Array.from({ length: 10000 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i }))));
     const archive = captureSessionArchive('s');
     bridge.loadSessionArchive.mockResolvedValue(await serialize(archive));
     const opened = await openSessionArchivePath('/limits.ugs');
@@ -181,7 +182,7 @@ describe('session archive round trip', () => {
 
 it('opens older archives without applying their obsolete sample count setting', async () => {
   const store = useSessionStore.getState();
-  store.applyChannelSamples(Array.from({ length: 2500 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i })));
+  store.applyChannelSamples(sampleBatches(Array.from({ length: 2500 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i }))));
   const archive = captureSessionArchive('s');
   const legacy = {
     ...archive,
@@ -242,7 +243,7 @@ it('queues archive work before capturing snapshots and proceeds after a failed j
   const second = writeSessionArchive('s', { path: '/second.ugs' });
   await firstStarted;
   expect(bridge.beginSessionArchiveWrite).toHaveBeenCalledTimes(1);
-  useSessionStore.getState().applyChannelSamples([{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 7 }]);
+  useSessionStore.getState().applyChannelSamples(sampleBatches([{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 7 }]));
   failFirst(new Error('cannot start'));
   await firstResult;
   await second;

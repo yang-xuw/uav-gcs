@@ -8,7 +8,6 @@ import {
 } from '../../models/bufferLimits';
 import type {
   ChannelDescriptor,
-  ChannelSample,
   DecodedMessage,
   RawFrameEvent,
   SessionLogEntry,
@@ -162,24 +161,29 @@ export const createTelemetrySlice: StateCreator<SessionState, [], [], Actions> =
       }
       return { channelDescriptorsBySession: next };
     }),
-  applyChannelSamples: (events) =>
+  applyChannelSamples: (batches) =>
     set((s) => {
-      const bySession: Record<string, Record<string, ChannelSample[]>> = {};
-      for (const e of events) {
-        if (!s.sessionsById[e.sessionId]) continue;
-        if (!Number.isFinite(e.timestampMs) || !Number.isFinite(e.value)) continue;
-        const chMap = (bySession[e.sessionId] ??= {});
-        (chMap[e.channelKey] ??= []).push(e);
-      }
-      const next = { ...s.channelSamplesBySession };
-      for (const [sid, chMap] of Object.entries(bySession)) {
-        const cur = { ...(next[sid] ?? {}) };
-        for (const [chKey, samples] of Object.entries(chMap)) {
-          cur[chKey] = (cur[chKey] ?? ChannelSampleBuffer.empty).append(samples);
+      // Rust drops non-finite samples before encoding a frame.
+      let next: SessionState['channelSamplesBySession'] | null = null;
+      const copiedSessions = new Set<string>();
+      for (const batch of batches) {
+        if (!s.sessionsById[batch.sessionId] || batch.numbers.length === 0) continue;
+        next ??= { ...s.channelSamplesBySession };
+        if (!copiedSessions.has(batch.sessionId)) {
+          next[batch.sessionId] = { ...(next[batch.sessionId] ?? {}) };
+          copiedSessions.add(batch.sessionId);
         }
-        next[sid] = cur;
+        const channels = next[batch.sessionId];
+        const identity = {
+          sessionId: batch.sessionId,
+          channelKey: batch.channelKey,
+          ...(batch.peerId === undefined ? {} : { peerId: batch.peerId }),
+          ...(batch.peerAddr === undefined ? {} : { peerAddr: batch.peerAddr }),
+        };
+        channels[batch.channelKey] = (channels[batch.channelKey] ?? ChannelSampleBuffer.empty)
+          .appendNumeric(identity, batch.numbers);
       }
-      return { channelSamplesBySession: next };
+      return next ? { channelSamplesBySession: next } : {};
     }),
   applyLogs: (events) =>
     set((s) => {

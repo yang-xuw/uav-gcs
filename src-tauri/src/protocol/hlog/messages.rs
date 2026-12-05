@@ -12,15 +12,8 @@ impl HlogAdapter {
                 .map(|(_, schema)| {
                     schema
                         .records
-                        .values()
-                        .map(|record| {
-                            256 + record.name.capacity()
-                                + record
-                                    .fields
-                                    .iter()
-                                    .map(|field| 128 + field.name.capacity())
-                                    .sum::<usize>()
-                        })
+                        .iter()
+                        .map(HlogRecordDefinition::memory_bytes)
                         .sum::<usize>()
                 })
                 .sum::<usize>()
@@ -62,23 +55,13 @@ impl HlogAdapter {
                 .checked_sub(1)
                 .and_then(|index| self.history_schemas.get(index))
                 .ok_or("HLOG schema is unavailable")?;
-            let definition = schema
-                .1
-                .records
-                .get(&id)
-                .ok_or("Unknown indexed HLOG record")?;
-            let decoded = decode_record(definition, payload)?;
-            let key = format!("hlog.{}", decoded.name);
-            let fields = decoded
-                .values
-                .into_iter()
-                .map(|(name, value)| DecodedField::Number {
-                    key: format!("{key}.{name}"),
-                    value,
-                    unit: None,
-                })
-                .collect();
-            (key, fields)
+            let definition = schema.1.record(id).ok_or("Unknown indexed HLOG record")?;
+            let mut values = Vec::new();
+            decode_values(definition, payload, &mut values)?;
+            (
+                definition.message_key.clone(),
+                number_fields(definition, &values),
+            )
         };
         selection.response(
             request,

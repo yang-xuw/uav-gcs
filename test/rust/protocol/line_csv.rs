@@ -9,14 +9,17 @@ fn parses_time_and_variable_numeric_fields() {
     assert_eq!(output.decoded_messages.len(), 1);
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key == "pos.time" && sample.value == 0.01));
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.012));
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key == "pos.2" && sample.value == -1.013));
 }
@@ -31,6 +34,7 @@ fn keeps_partial_frame_until_newline() {
     assert!(output1.decoded_messages.is_empty());
     assert!(output2
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
 }
@@ -50,6 +54,7 @@ fn keeps_frame_across_many_incomplete_chunks() {
     assert_eq!(output4.decoded_messages.len(), 1);
     assert!(output4
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
 }
@@ -67,6 +72,7 @@ fn continues_after_malformed_complete_line() {
         .any(|log| log.message.contains("missing ':'")));
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.5));
 }
@@ -90,6 +96,7 @@ fn retains_recent_bytes_after_unbounded_partial_frame() {
         .any(|log| log.message.contains("missing ':'")));
     assert!(output2
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key == "pos.1" && sample.value == 1.0));
 }
@@ -133,7 +140,8 @@ fn non_finite_values_do_not_poison_numeric_history_or_archives() {
     assert_eq!(output.logs.len(), 2);
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .all(|sample| sample.value.is_finite()));
-    assert_eq!(output.channel_samples.last().unwrap().value, 1.25);
+    assert_eq!(output.channel_samples.pairs("pos.1"), vec![(100.0, 1.25)]);
 }

@@ -143,6 +143,16 @@ export interface ChannelSample {
   value: number;
 }
 
+/** One channel's samples from a native frame, without an object per sample. */
+export interface ChannelSampleBatch {
+  sessionId: string;
+  peerId?: string;
+  peerAddr?: string;
+  channelKey: string;
+  /** Interleaved timestampMs/value pairs, in arrival order. */
+  numbers: Float64Array;
+}
+
 export interface SessionMessageQueryRequest {
   sessionId: string;
   generation: number;

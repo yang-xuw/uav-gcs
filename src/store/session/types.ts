@@ -14,7 +14,7 @@ import type { SessionDeliveryStats } from '../../models/resources';
 import type { LogParameterSnapshot, LogParameterSnapshotChunk } from '../../models/logParameters';
 import type {
   ChannelDescriptor,
-  ChannelSample,
+  ChannelSampleBatch,
   DecodedMessage,
   MavlinkAutopilotVersion,
   MavlinkParameterValue,
@@ -192,7 +192,7 @@ export interface SessionState {
   resolveTuningConflict: (sessionId: string, target: string, id: number, deviceValue: ParameterValue, keepEdit: boolean) => void;
   applyMavlinkShellOutput: (events: MavlinkShellOutput[]) => void;
   applyChannelDescriptors: (events: ChannelDescriptor[]) => void;
-  applyChannelSamples: (events: ChannelSample[]) => void;
+  applyChannelSamples: (batches: ChannelSampleBatch[]) => void;
   applyLogs: (events: SessionLogEntry[]) => void;
   applySessionPeers: (sessionId: string, peers: SessionPeerInfo[]) => void;
 

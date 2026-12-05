@@ -2,6 +2,7 @@ import { MIB } from '@src/models/bufferLimits';
 import type { SessionConfig } from '@src/models/session';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { sampleBatches } from '../../fixtures/channelSamples';
 
 const config = (id: string): SessionConfig => ({
   id,
@@ -23,7 +24,7 @@ describe('telemetry cache budgets', () => {
     });
     for (let channel = 0; channel < 120; channel++) {
       const channelKey = `hlog.control_target.desired_angular_vel.${channel}`;
-      store.applyChannelSamples(Array.from({ length: 4000 }, (_, i) => ({ sessionId, channelKey, timestampMs: i * 10, value: i / 3 })));
+      store.applyChannelSamples(sampleBatches(Array.from({ length: 4000 }, (_, i) => ({ sessionId, channelKey, timestampMs: i * 10, value: i / 3 }))));
     }
     store.applySessionStatus({ sessionId, status: 'ready' });
     const state = useSessionStore.getState();
@@ -39,7 +40,7 @@ describe('telemetry cache budgets', () => {
       ...config('s'),
       limits: { rawFrames: 100, logs: 2, decodedMessages: 2 },
     });
-    store.applyChannelSamples(samples('s', 300));
+    store.applyChannelSamples(sampleBatches(samples('s', 300)));
     store.applyLogs(Array.from({ length: 10 }, (_, i) => ({ sessionId: 's', timestampMs: i, level: 'info', message: String(i) })));
     store.applyDecodedMessages(Array.from({ length: 10 }, (_, i) => ({ sessionId: 's', messageKey: String(i), messageName: String(i), timestampMs: i, fields: [] })));
     let state = useSessionStore.getState();
@@ -55,8 +56,8 @@ describe('telemetry cache budgets', () => {
     useSessionStore.setState({ cacheBudgetBytes: 384 * 1024 });
     const store = useSessionStore.getState();
     store.addSession(config('a')); store.addSession(config('b'));
-    store.applyChannelSamples(samples('a', 10000));
-    store.applyChannelSamples(samples('b', 20000));
+    store.applyChannelSamples(sampleBatches(samples('a', 10000)));
+    store.applyChannelSamples(sampleBatches(samples('b', 20000)));
     const state = useSessionStore.getState();
     expect(state.cacheEstimatedBytes).toBeLessThanOrEqual(384 * 1024);
     expect(state.channelSamplesBySession.b.v.at(-1)?.value).toBe(19999);
@@ -68,7 +69,7 @@ describe('telemetry cache budgets', () => {
     const store = useSessionStore.getState();
     store.addSession(config('s'));
     for (let start = 0; start < 1200000; start += 20000) {
-      store.applyChannelSamples(samples('s', 20000).map(sample => ({ ...sample, timestampMs: sample.timestampMs + start, value: sample.value + start })));
+      store.applyChannelSamples(sampleBatches(samples('s', 20000).map(sample => ({ ...sample, timestampMs: sample.timestampMs + start, value: sample.value + start }))));
     }
     let state = useSessionStore.getState();
     expect(state.channelSamplesBySession.s.v.length).toBe(1200000);
@@ -89,14 +90,14 @@ describe('telemetry cache budgets', () => {
       parser: { id: 'ulg' },
     });
     store.addSession(file('opened'));
-    store.applyChannelSamples(samples('opened', 10000));
+    store.applyChannelSamples(sampleBatches(samples('opened', 10000)));
     store.applySessionStatus({ sessionId: 'opened', status: 'ready' });
     const original = useSessionStore.getState().channelSamplesBySession.opened;
     useSessionStore.setState({ cacheBudgetBytes: 128 * 1024 });
     expect(useSessionStore.getState().channelSamplesBySession.opened).toBe(original);
     expect(useSessionStore.getState().sessionStatusById.opened).toBe('ready');
     store.addSession(file('new'));
-    store.applyChannelSamples(samples('new', 1000));
+    store.applyChannelSamples(sampleBatches(samples('new', 1000)));
     expect(useSessionStore.getState().sessionStatusById.new).toBe('error');
     expect(useSessionStore.getState().channelSamplesBySession.opened).toBe(original);
   });
@@ -109,7 +110,7 @@ describe('telemetry cache budgets', () => {
       transport: { kind: 'file', path: '/flight.ulg', readOnly: true },
       parser: { id: 'ulg' },
     });
-    store.applyChannelSamples(samples('f', 10000));
+    store.applyChannelSamples(sampleBatches(samples('f', 10000)));
     store.applySessionStatus({ sessionId: 'f', status: 'ready' });
     let state = useSessionStore.getState();
     expect(state.sessionStatusById.f).toBe('error');

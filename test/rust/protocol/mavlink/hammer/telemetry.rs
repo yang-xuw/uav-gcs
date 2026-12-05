@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::samples::tests::FrontendSample;
 
 fn telemetry() -> Vec<dialect::MavMessage> {
     let mut motors = [0.0; 16];
@@ -58,12 +59,14 @@ fn publishes_product_telemetry_in_wire_units_and_checks_the_typescript_fixture()
             channel.channel_key = format!("peer:device:{}", channel.channel_key);
             channels.push(channel);
         }
-        for mut sample in output.channel_samples {
-            sample.session_id = "telemetry".into();
-            sample.peer_id = Some("device".into());
-            sample.channel_key = format!("peer:device:{}", sample.channel_key);
-            sample.timestamp_ms = 100000.0 + index as f64;
-            samples.push(sample);
+        for sample in output.channel_samples.samples() {
+            samples.push(FrontendSample {
+                session_id: "telemetry".into(),
+                peer_id: Some("device".into()),
+                timestamp_ms: 100000.0 + index as f64,
+                channel_key: format!("peer:device:{}", sample.channel_key),
+                value: sample.value,
+            });
         }
         let mut decoded = output.decoded_messages.into_iter().next().unwrap();
         decoded.session_id = "telemetry".into();
@@ -129,8 +132,9 @@ fn control_channels_do_not_mix_systems_or_components_on_the_same_link() {
         );
         let second = adapter.on_rx(raw.as_slice(), 0);
         assert!(!second.new_channels.is_empty());
-        assert!(second.channel_samples.iter().all(|next| first
+        assert!(second.channel_samples.samples().iter().all(|next| first
             .channel_samples
+            .samples()
             .iter()
             .all(|old| next.channel_key != old.channel_key)));
     }
@@ -152,10 +156,12 @@ fn nonfinite_targets_remain_visible_without_invalid_numeric_ipc_values() {
         DecodedField::String { key, value } if key == "thrust_0" && value == "NaN")));
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .all(|sample| sample.value.is_finite()));
     assert!(!output
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key.ends_with("thrust_0")));
     let json = serde_json::to_value(fields).unwrap();
@@ -184,10 +190,12 @@ fn rejects_corrupt_private_frames_and_retains_rpm_and_boot_time_without_conversi
     let output = adapter.on_rx(&good, 0);
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key.ends_with("value_0") && sample.value == 1234.0));
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key.ends_with("time_boot_ms")
             && sample.value == u32::MAX as f64));

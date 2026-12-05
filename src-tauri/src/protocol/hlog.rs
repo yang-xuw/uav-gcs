@@ -2,15 +2,16 @@
 mod messages;
 mod schema;
 use super::message_history::MessageHistoryIndex;
-use schema::{decode_record, parse_schema_text, DecodedHlogRecord, HlogSchema};
+use schema::{decode_values, parse_schema_text, HlogRecordDefinition, HlogSchema};
 
 use crate::protocol::{
     InputCloseOutput, InputCompleteness, ProtocolAdapter, ProtocolOutput, ProtocolTxRequest,
 };
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
+    ChannelDescriptor, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
 };
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -27,17 +28,49 @@ enum HlogState {
     Failed(String),
 }
 
+/// Load state of one record definition in the active schema. A large log has
+/// millions of records, so each one only decodes its scalars and appends them.
+#[derive(Default)]
+struct RecordState {
+    /// Whether its channels have been announced.
+    announced: bool,
+    /// The parser batch whose sample series `slots` index.
+    slots_batch: u64,
+    slots: Vec<usize>,
+    /// Source time of the latest record, whose scalars are in `values`.
+    latest_time_us: Option<u64>,
+    values: Vec<f64>,
+}
+
+impl RecordState {
+    fn memory_bytes(&self) -> usize {
+        64 + (self.slots.capacity() + self.values.capacity()) * 8
+    }
+}
+
+/// The latest record of a message decoded with an earlier schema.
+struct LatestRecord {
+    schema: Arc<HlogSchema>,
+    index: usize,
+    time_us: u64,
+    values: Vec<f64>,
+}
+
 pub struct HlogAdapter {
     state: HlogState,
     buf: Vec<u8>,
     buf_file_offset: u64,
     schema: Option<Arc<HlogSchema>>,
+    /// One entry per definition of `schema`, in schema order.
+    records: Vec<RecordState>,
+    earlier_latest: HashMap<String, LatestRecord>,
+    /// Counts `on_rx` calls; each returns a new set of sample series.
+    batch: u64,
     history: MessageHistoryIndex,
     history_schemas: Vec<(u64, Arc<HlogSchema>)>,
     schema_record_seen: bool,
     warned_records_without_schema: HashSet<u16>,
     known_channels: HashSet<String>,
-    latest_messages: HashMap<String, DecodedMessage>,
     completeness: InputCompleteness,
 }
 
@@ -48,12 +81,14 @@ impl HlogAdapter {
             buf: Vec::with_capacity(65536),
             buf_file_offset: 0,
             schema: None,
+            records: Vec::new(),
+            earlier_latest: HashMap::new(),
+            batch: 0,
             history: MessageHistoryIndex::default(),
             history_schemas: Vec::new(),
             schema_record_seen: false,
             warned_records_without_schema: HashSet::new(),
             known_channels: HashSet::new(),
-            latest_messages: HashMap::new(),
             completeness: InputCompleteness::Complete,
         }
     }
@@ -80,9 +115,9 @@ impl HlogAdapter {
         Ok(())
     }
 
-    fn parse_schema_record(&mut self, payload: &[u8], time_us: u64) -> ProtocolOutput {
+    fn parse_schema_record(&mut self, payload: &[u8], time_us: u64, output: &mut ProtocolOutput) {
         self.schema_record_seen = true;
-        self.schema = None;
+        self.retire_schema();
         let schema_end = payload
             .iter()
             .rposition(|byte| *byte != 0)
@@ -93,52 +128,67 @@ impl HlogAdapter {
             Ok(text) => text,
             Err(error) => {
                 self.completeness = InputCompleteness::Partial;
-                return ProtocolOutput {
-                    logs: vec![self.log_entry(
-                        time_us / 1000,
-                        LogLevel::Warn,
-                        format!("HLOG schema is not valid UTF-8: {error}"),
-                    )],
-                    ..ProtocolOutput::new()
-                };
+                output.logs.push(self.log_entry(
+                    time_us / 1000,
+                    LogLevel::Warn,
+                    format!("HLOG schema is not valid UTF-8: {error}"),
+                ));
+                return;
             }
         };
 
         match parse_schema_text(schema_text) {
             Ok(schema) => {
+                self.records
+                    .resize_with(schema.records.len(), RecordState::default);
                 self.schema = Some(Arc::new(schema));
-                ProtocolOutput {
-                    decoded_messages: vec![DecodedMessage {
-                        session_id: String::new(),
-                        peer_id: None,
-                        peer_addr: None,
-                        message_key: "hlog.schema".into(),
-                        message_name: "hlog.schema".into(),
-                        timestamp_ms: time_us / 1000,
-                        fields: vec![DecodedField::String {
-                            key: "schema".into(),
-                            value: schema_text.to_string(),
-                        }],
-                        meta: None,
+                output.decoded_messages.push(DecodedMessage {
+                    session_id: String::new(),
+                    peer_id: None,
+                    peer_addr: None,
+                    message_key: "hlog.schema".into(),
+                    message_name: "hlog.schema".into(),
+                    timestamp_ms: time_us / 1000,
+                    fields: vec![DecodedField::String {
+                        key: "schema".into(),
+                        value: schema_text.to_string(),
                     }],
-                    ..ProtocolOutput::new()
-                }
+                    meta: None,
+                });
             }
             Err(error) => {
                 self.completeness = InputCompleteness::Partial;
-                ProtocolOutput {
-                    logs: vec![self.log_entry(
-                        time_us / 1000,
-                        LogLevel::Warn,
-                        format!("Failed to parse HLOG schema: {error}"),
-                    )],
-                    ..ProtocolOutput::new()
-                }
+                output.logs.push(self.log_entry(
+                    time_us / 1000,
+                    LogLevel::Warn,
+                    format!("Failed to parse HLOG schema: {error}"),
+                ));
             }
         }
     }
 
-    fn try_parse_record(&mut self, offset: usize) -> Option<(ProtocolOutput, usize)> {
+    /// Keeps the latest records of a replaced schema for the end-of-file summary.
+    fn retire_schema(&mut self) {
+        let Some(schema) = self.schema.take() else {
+            return;
+        };
+        for (index, state) in self.records.drain(..).enumerate() {
+            if let Some(time_us) = state.latest_time_us {
+                self.earlier_latest.insert(
+                    schema.records[index].message_key.clone(),
+                    LatestRecord {
+                        schema: schema.clone(),
+                        index,
+                        time_us,
+                        values: state.values,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Parses the record at `offset` into `output` and returns the offset after it.
+    fn try_parse_record(&mut self, offset: usize, output: &mut ProtocolOutput) -> Option<usize> {
         if self.buf.len().saturating_sub(offset) < RECORD_HEADER_SIZE {
             return None;
         }
@@ -146,16 +196,7 @@ impl HlogAdapter {
         let record_id = u16::from_le_bytes([self.buf[offset], self.buf[offset + 1]]);
         let payload_length =
             u16::from_le_bytes([self.buf[offset + 2], self.buf[offset + 3]]) as usize;
-        let time_us = u64::from_le_bytes([
-            self.buf[offset + 8],
-            self.buf[offset + 9],
-            self.buf[offset + 10],
-            self.buf[offset + 11],
-            self.buf[offset + 12],
-            self.buf[offset + 13],
-            self.buf[offset + 14],
-            self.buf[offset + 15],
-        ]);
+        let time_us = u64::from_le_bytes(self.buf[offset + 8..offset + 16].try_into().unwrap());
         let payload_start = offset + RECORD_HEADER_SIZE;
         let payload_end = payload_start.checked_add(payload_length)?;
         if payload_end > self.buf.len() {
@@ -163,143 +204,136 @@ impl HlogAdapter {
         }
         let record_file_offset = self.buf_file_offset.saturating_add(offset as u64);
 
-        let output = if record_id == SCHEMA_RECORD_ID {
+        if record_id == SCHEMA_RECORD_ID {
             let payload = self.buf[payload_start..payload_end].to_vec();
-            let output = self.parse_schema_record(&payload, time_us);
+            self.parse_schema_record(&payload, time_us, output);
             if let Some(schema) = &self.schema {
                 self.history_schemas
                     .push((record_file_offset, schema.clone()));
                 self.history
                     .push("hlog.schema", time_us, record_file_offset);
             }
-            output
-        } else if let Some(decoded_result) = self
+        } else if let Some(index) = self
             .schema
             .as_ref()
-            .and_then(|schema| schema.records.get(&record_id))
-            .map(|definition| decode_record(definition, &self.buf[payload_start..payload_end]))
+            .and_then(|schema| schema.index(record_id))
         {
-            match decoded_result {
-                Ok(decoded) => self.record_data(record_id, time_us, record_file_offset, decoded),
-                Err(error) => {
-                    self.completeness = InputCompleteness::Partial;
-                    ProtocolOutput {
-                        logs: vec![self.log_entry(
-                            time_us / 1000,
-                            LogLevel::Warn,
-                            format!("Failed to parse HLOG record {record_id}: {error}"),
-                        )],
-                        ..ProtocolOutput::new()
-                    }
-                }
-            }
-        } else {
-            let mut output = ProtocolOutput::new();
-            if self.schema.is_none() && self.warned_records_without_schema.insert(record_id) {
+            let payload = payload_start..payload_end;
+            if let Err(error) =
+                self.record_data(index, time_us, record_file_offset, payload, output)
+            {
+                self.completeness = InputCompleteness::Partial;
                 output.logs.push(self.log_entry(
                     time_us / 1000,
                     LogLevel::Warn,
-                    format!(
-                        "Skipping HLOG record {record_id} because no valid schema has been read"
-                    ),
+                    format!("Failed to parse HLOG record {record_id}: {error}"),
                 ));
             }
-            output
-        };
+        } else if self.schema.is_none() && self.warned_records_without_schema.insert(record_id) {
+            output.logs.push(self.log_entry(
+                time_us / 1000,
+                LogLevel::Warn,
+                format!("Skipping HLOG record {record_id} because no valid schema has been read"),
+            ));
+        }
 
-        Some((output, payload_end))
+        Some(payload_end)
     }
 
     fn record_data(
         &mut self,
-        record_id: u16,
+        index: usize,
         time_us: u64,
         file_offset: u64,
-        decoded: DecodedHlogRecord,
-    ) -> ProtocolOutput {
-        let timestamp_ms = time_us / 1000;
-        let message_key = format!("hlog.{}", decoded.name);
-        self.history.push(&message_key, time_us, file_offset);
-        let mut fields = Vec::with_capacity(decoded.values.len());
-        let mut new_channels = Vec::new();
-        let mut channel_samples = Vec::with_capacity(decoded.values.len());
-        for (local_key, value) in decoded.values {
-            let channel_key = format!("{message_key}.{local_key}");
-            fields.push(DecodedField::Number {
-                key: channel_key.clone(),
-                value,
-                unit: None,
-            });
+        payload: Range<usize>,
+        output: &mut ProtocolOutput,
+    ) -> Result<(), String> {
+        let schema = self
+            .schema
+            .as_deref()
+            .expect("records decode with the active schema");
+        let definition = &schema.records[index];
+        let state = &mut self.records[index];
+        decode_values(definition, &self.buf[payload], &mut state.values)?;
+        state.latest_time_us = Some(time_us);
+        self.history
+            .push(&definition.message_key, time_us, file_offset);
 
-            if self.known_channels.insert(channel_key.clone()) {
-                new_channels.push(ChannelDescriptor {
-                    session_id: String::new(),
-                    peer_id: None,
-                    peer_addr: None,
-                    channel_key: channel_key.clone(),
-                    display_name: local_key.clone(),
-                    unit: None,
-                    source_message_name: Some(message_key.clone()),
-                    source_field_key: Some(local_key),
-                    tags: Some(vec!["hlog".into()]),
-                });
+        if !state.announced {
+            state.announced = true;
+            for value in &definition.values {
+                if self.known_channels.insert(value.channel_key.clone()) {
+                    output.new_channels.push(ChannelDescriptor {
+                        session_id: String::new(),
+                        peer_id: None,
+                        peer_addr: None,
+                        channel_key: value.channel_key.clone(),
+                        display_name: value.local_key.clone(),
+                        unit: None,
+                        source_message_name: Some(definition.message_key.clone()),
+                        source_field_key: Some(value.local_key.clone()),
+                        tags: Some(vec!["hlog".into()]),
+                    });
+                }
             }
-
-            channel_samples.push(ChannelSample {
-                session_id: String::new(),
-                peer_id: None,
-                peer_addr: None,
-                timestamp_ms: time_us as f64 / 1000.0,
-                channel_key,
-                value,
-            });
         }
 
-        self.latest_messages.insert(
-            message_key.clone(),
-            DecodedMessage {
-                session_id: String::new(),
-                peer_id: None,
-                peer_addr: None,
-                message_key: message_key.clone(),
-                message_name: message_key,
-                timestamp_ms,
-                fields,
-                meta: Some(serde_json::json!({ "recordId": record_id, "timestampUs": time_us.to_string() })),
-            },
-        );
-
-        ProtocolOutput {
-            new_channels,
-            channel_samples,
-            ..ProtocolOutput::new()
+        if state.slots_batch != self.batch {
+            state.slots_batch = self.batch;
+            state.slots.clear();
+            state.slots.extend(
+                definition
+                    .values
+                    .iter()
+                    .map(|value| output.channel_samples.slot(&value.channel_key)),
+            );
         }
+        let timestamp_ms = time_us as f64 / 1000.0;
+        for (&slot, &value) in state.slots.iter().zip(&state.values) {
+            output.channel_samples.push_to(slot, timestamp_ms, value);
+        }
+        Ok(())
     }
 
-    fn build_latest_message_output(&self) -> Vec<DecodedMessage> {
-        let mut messages = self
-            .latest_messages
+    /// One summary message per record type: its latest values and record count.
+    fn latest_message_output(&self) -> Vec<DecodedMessage> {
+        let mut latest: HashMap<&str, (&HlogRecordDefinition, u64, &[f64])> = self
+            .earlier_latest
             .values()
-            .map(|message| {
-                let record_id = message
-                    .meta
-                    .as_ref()
-                    .and_then(|meta| meta["recordId"].as_u64())
-                    .unwrap_or(0) as u16;
-                let mut message = message.clone();
-                let record_count = self.history.count(&message.message_key);
-                let rate_hz = self
-                    .schema
-                    .as_ref()
-                    .and_then(|schema| schema.records.get(&record_id))
-                    .and_then(|definition| definition.rate_hz);
-                message.meta = Some(serde_json::json!({
-                    "hlogRecordCount": record_count,
-                    "recordId": record_id,
-                    "rateHz": rate_hz,
-                    "timestampUs": message.meta.as_ref().and_then(|meta| meta.get("timestampUs")).cloned(),
-                }));
-                message
+            .map(|record| {
+                let definition = &record.schema.records[record.index];
+                (
+                    definition.message_key.as_str(),
+                    (definition, record.time_us, &record.values[..]),
+                )
+            })
+            .collect();
+        if let Some(schema) = &self.schema {
+            for (definition, state) in schema.records.iter().zip(&self.records) {
+                if let Some(time_us) = state.latest_time_us {
+                    latest.insert(
+                        &definition.message_key,
+                        (definition, time_us, &state.values),
+                    );
+                }
+            }
+        }
+        let mut messages = latest
+            .into_values()
+            .map(|(definition, time_us, values)| DecodedMessage {
+                session_id: String::new(),
+                peer_id: None,
+                peer_addr: None,
+                message_key: definition.message_key.clone(),
+                message_name: definition.message_key.clone(),
+                timestamp_ms: time_us / 1000,
+                fields: number_fields(definition, values),
+                meta: Some(serde_json::json!({
+                    "hlogRecordCount": self.history.count(&definition.message_key),
+                    "recordId": definition.id,
+                    "rateHz": definition.rate_hz,
+                    "timestampUs": time_us.to_string(),
+                })),
             })
             .collect::<Vec<_>>();
         messages.sort_by(|left, right| left.message_key.cmp(&right.message_key));
@@ -337,9 +371,14 @@ impl ProtocolAdapter for HlogAdapter {
                 .map(|key| 128 + key.capacity())
                 .sum::<usize>()
             + self
-                .latest_messages
-                .values()
-                .map(super::memory::message_bytes)
+                .records
+                .iter()
+                .map(RecordState::memory_bytes)
+                .sum::<usize>()
+            + self
+                .earlier_latest
+                .iter()
+                .map(|(key, record)| 128 + key.capacity() + record.values.capacity() * 8)
                 .sum::<usize>()
     }
     fn on_rx(&mut self, bytes: &[u8], _timestamp_ms: u64) -> ProtocolOutput {
@@ -373,14 +412,14 @@ impl ProtocolAdapter for HlogAdapter {
             }
         }
 
+        self.batch += 1;
         let mut output = ProtocolOutput::new();
         let mut offset = 0usize;
         let mut batch_records = 0usize;
         while batch_records < MAX_RECORDS_PER_ON_RX {
-            let Some((record_output, new_offset)) = self.try_parse_record(offset) else {
+            let Some(new_offset) = self.try_parse_record(offset, &mut output) else {
                 break;
             };
-            merge_hlog_output(&mut output, record_output);
             offset = new_offset;
             batch_records += 1;
         }
@@ -415,7 +454,7 @@ impl ProtocolAdapter for HlogAdapter {
         let mut final_output = ProtocolOutput::new();
         while self.has_pending_input() {
             let output = self.on_rx(&[], 0);
-            merge_hlog_output(&mut final_output, output);
+            final_output.append(output);
         }
 
         match &self.state {
@@ -435,7 +474,7 @@ impl ProtocolAdapter for HlogAdapter {
                 self.history.finalize();
                 final_output
                     .decoded_messages
-                    .extend(self.build_latest_message_output());
+                    .extend(self.latest_message_output());
 
                 if !self.buf.is_empty() {
                     self.completeness = InputCompleteness::Partial;
@@ -501,11 +540,17 @@ impl ProtocolAdapter for HlogAdapter {
     }
 }
 
-fn merge_hlog_output(target: &mut ProtocolOutput, source: ProtocolOutput) {
-    target.decoded_messages.extend(source.decoded_messages);
-    target.new_channels.extend(source.new_channels);
-    target.channel_samples.extend(source.channel_samples);
-    target.logs.extend(source.logs);
+fn number_fields(definition: &HlogRecordDefinition, values: &[f64]) -> Vec<DecodedField> {
+    definition
+        .values
+        .iter()
+        .zip(values)
+        .map(|(definition, &value)| DecodedField::Number {
+            key: definition.channel_key.clone(),
+            value,
+            unit: None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

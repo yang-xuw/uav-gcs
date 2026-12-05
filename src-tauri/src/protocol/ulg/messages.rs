@@ -6,8 +6,8 @@ use crate::session::types::{SessionMessageQueryRequest, SessionMessageQueryRespo
 
 pub(super) struct UlgDecodeContext {
     file_offset: u64,
-    formats: Arc<HashMap<String, UlgFormatDef>>,
-    subscriptions: Arc<HashMap<u16, UlgSubscription>>,
+    pub(super) formats: Arc<HashMap<String, UlgFormatDef>>,
+    pub(super) subscriptions: Arc<HashMap<u16, UlgSubscription>>,
 }
 
 pub(super) struct UlgDecodedRecord {
@@ -69,22 +69,30 @@ pub(super) fn decode_data_message(
     })
 }
 
-impl UlgAdapter {
-    pub(super) fn note_message_history(&mut self, key: &str, timestamp_us: u64, file_offset: u64) {
-        let same_context = self.history_contexts.last().is_some_and(|context| {
-            Arc::ptr_eq(&context.formats, &self.formats)
-                && Arc::ptr_eq(&context.subscriptions, &self.subscriptions)
+/// Indexes a record, keeping the formats and subscriptions that decode it.
+pub(super) fn note_message_history(
+    history: &mut MessageHistoryIndex,
+    contexts: &mut Vec<UlgDecodeContext>,
+    formats: &Arc<HashMap<String, UlgFormatDef>>,
+    subscriptions: &Arc<HashMap<u16, UlgSubscription>>,
+    key: &str,
+    timestamp_us: u64,
+    file_offset: u64,
+) {
+    let same_context = contexts.last().is_some_and(|context| {
+        Arc::ptr_eq(&context.formats, formats) && Arc::ptr_eq(&context.subscriptions, subscriptions)
+    });
+    if !same_context {
+        contexts.push(UlgDecodeContext {
+            file_offset,
+            formats: formats.clone(),
+            subscriptions: subscriptions.clone(),
         });
-        if !same_context {
-            self.history_contexts.push(UlgDecodeContext {
-                file_offset,
-                formats: self.formats.clone(),
-                subscriptions: self.subscriptions.clone(),
-            });
-        }
-        self.history.push(key, timestamp_us, file_offset);
     }
+    history.push(key, timestamp_us, file_offset);
+}
 
+impl UlgAdapter {
     pub(super) fn history_context_memory_bytes(&self) -> usize {
         let mut seen_formats = HashSet::new();
         let mut seen_subscriptions = HashSet::new();

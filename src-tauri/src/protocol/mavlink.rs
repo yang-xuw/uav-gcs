@@ -36,7 +36,7 @@ use mavlink::{MAVLinkV2MessageRaw, MavFrame, MavHeader, MavlinkVersion};
 
 use crate::protocol::{ProtocolAdapter, ProtocolOutput, ProtocolTxRequest};
 use crate::session::types::{
-    ByteRange, ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel,
+    ByteRange, ChannelDescriptor, DecodedField, DecodedMessage, LogLevel,
     MavlinkAutopilotVersionEvent, MavlinkParameterValueEvent, RemoteLogDeleteFailure,
     RemoteLogDeleteProgress, RemoteLogDeleteState, RemoteLogDownloadProgress,
     RemoteLogDownloadState, RemoteLogEntry, SessionLogEntry,

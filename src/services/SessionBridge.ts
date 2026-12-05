@@ -1,7 +1,7 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import type { SessionDeliveryStats } from '../models/resources';
 import type { SessionEvent } from '../models/sessionEvents';
+import { decodeChannelSampleFrame } from './channelSampleFrame';
 import { hammerParameterWireValue } from './mavlink/parameters/valueDraft';
 
 import type {
@@ -151,8 +151,49 @@ export function getAppRuntimeInfo(): Promise<AppRuntimeInfo> {
   return invoke('get_app_runtime_info');
 }
 
-export function onSessionEvent(callback: (event: SessionEvent) => void): Promise<() => void> {
-  return listen<SessionEvent>('session-event', event => callback(event.payload));
+interface SessionEventListener {
+  onEvent: (event: SessionEvent) => void;
+  onInvalidFrame?: (error: unknown) => void;
+}
+
+const sessionEventListeners = new Set<SessionEventListener>();
+let sessionEventSubscription: Promise<void> | null = null;
+
+function dispatchSessionEvent(message: SessionEvent | ArrayBuffer) {
+  let event: SessionEvent;
+  try {
+    event = message instanceof ArrayBuffer ? decodeChannelSampleFrame(message) : message;
+  } catch (error) {
+    sessionEventListeners.forEach(listener => listener.onInvalidFrame?.(error));
+    return;
+  }
+  sessionEventListeners.forEach(listener => listener.onEvent(event));
+}
+
+/**
+ * Listens to the ordered native session event stream: JSON events plus binary
+ * numeric sample frames. The page subscribes once; Rust releases credits held by
+ * a replaced page when a reloaded page subscribes again.
+ */
+export async function onSessionEvent(
+  onEvent: (event: SessionEvent) => void,
+  onInvalidFrame?: (error: unknown) => void,
+): Promise<() => void> {
+  const listener = { onEvent, onInvalidFrame };
+  sessionEventListeners.add(listener);
+  sessionEventSubscription ??= invoke<void>('subscribe_session_events', {
+    channel: new Channel<SessionEvent | ArrayBuffer>(dispatchSessionEvent),
+  }).catch((error: unknown) => {
+    sessionEventSubscription = null;
+    throw error;
+  });
+  try {
+    await sessionEventSubscription;
+  } catch (error) {
+    sessionEventListeners.delete(listener);
+    throw error;
+  }
+  return () => { sessionEventListeners.delete(listener); };
 }
 
 export function acknowledgeSessionEvents(acknowledgements: { deliveryId: number; error?: string; }[], frontendCacheBytes?: number): Promise<void> {

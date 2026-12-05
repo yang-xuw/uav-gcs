@@ -1,6 +1,6 @@
 import type {
   ChannelDescriptor,
-  ChannelSample,
+  ChannelSampleBatch,
   DecodedMessage,
   MavlinkAutopilotVersion,
   MavlinkParameterValue,
@@ -25,7 +25,7 @@ interface SessionEventPayloads {
   'session-raw-frames': RawFrameEvent[];
   'session-decoded-messages': DecodedMessage[];
   'session-channel-descriptors': ChannelDescriptor[];
-  'session-channel-samples': ChannelSample[];
+  'session-channel-samples': ChannelSampleBatch[];
   'session-logs': SessionLogEntry | SessionLogEntry[];
   'session-mavlink-params': MavlinkParameterValue[];
   'session-mavlink-param-activity': ParameterActivity[];

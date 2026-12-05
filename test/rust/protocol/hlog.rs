@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::samples::tests::FrontendSample;
 
 #[test]
 fn streams_all_hlog_samples_with_microsecond_timestamps() {
@@ -11,17 +12,18 @@ fn streams_all_hlog_samples_with_microsecond_timestamps() {
         "samples must stream before EOF"
     );
     while parser.has_pending_input() {
-        merge_hlog_output(&mut output, parser.on_rx(&[], 0));
+        output.append(parser.on_rx(&[], 0));
     }
     let close = parser.on_input_closed().unwrap();
     assert!(
         close.output.channel_samples.is_empty(),
         "EOF must not resend samples"
     );
-    merge_hlog_output(&mut output, close.output);
+    output.append(close.output);
     let samples = output
         .channel_samples
-        .iter()
+        .samples()
+        .into_iter()
         .filter(|sample| sample.channel_key == "hlog.imu.acc.1")
         .collect::<Vec<_>>();
     assert_eq!(samples.len(), count);
@@ -49,14 +51,14 @@ fn inspect_local_hlog() {
         if length == 0 {
             break;
         }
-        merge_hlog_output(&mut output, parser.on_rx(&buffer[..length], 0));
+        output.append(parser.on_rx(&buffer[..length], 0));
         while parser.has_pending_input() {
-            merge_hlog_output(&mut output, parser.on_rx(&[], 0));
+            output.append(parser.on_rx(&[], 0));
         }
     }
     let closed = parser.on_input_closed().unwrap();
     assert_eq!(closed.completeness, InputCompleteness::Complete);
-    merge_hlog_output(&mut output, closed.output);
+    output.append(closed.output);
     println!(
         "file_bytes={} channels={} samples={} parser_bytes={}",
         file.metadata().unwrap().len(),
@@ -102,16 +104,26 @@ fn inspect_local_hlog() {
         #[serde(rename_all = "camelCase")]
         struct Events<'a> {
             descriptors: &'a [ChannelDescriptor],
-            samples: &'a [ChannelSample],
+            samples: Vec<FrontendSample>,
             messages: &'a [DecodedMessage],
             logs: &'a [SessionLogEntry],
         }
+        let samples = output.channel_samples.samples();
         let writer = BufWriter::new(std::fs::File::create(path).unwrap());
         serde_json::to_writer(
             writer,
             &Events {
                 descriptors: &output.new_channels,
-                samples: &output.channel_samples,
+                samples: samples
+                    .iter()
+                    .map(|sample| FrontendSample {
+                        session_id: String::new(),
+                        peer_id: None,
+                        timestamp_ms: sample.timestamp_ms,
+                        channel_key: sample.channel_key.into(),
+                        value: sample.value,
+                    })
+                    .collect(),
                 messages: &output.decoded_messages,
                 logs: &output.logs,
             },
@@ -280,7 +292,7 @@ fn parses_v2_schema_driven_record_with_microsecond_timestamp() {
     assert_eq!(imu.timestamp_ms, 1_234);
     assert_eq!(number_field(imu, "hlog.imu.acc.1"), Some(1.25));
     assert_eq!(number_field(imu, "hlog.imu.gyro.3"), Some(-2.5));
-    assert!(second.channel_samples.iter().any(|sample| {
+    assert!(second.channel_samples.samples().iter().any(|sample| {
         sample.channel_key == "hlog.imu.acc.1"
             && sample.timestamp_ms == 1_234.567
             && (sample.value - 1.25).abs() < f64::EPSILON
@@ -350,8 +362,9 @@ fn parses_every_supported_scalar_type_from_schema() {
         if let DecodedField::Number { key, value, .. } = field {
             let sample = output
                 .channel_samples
-                .iter()
-                .find(|sample| &sample.channel_key == key)
+                .samples()
+                .into_iter()
+                .find(|sample| sample.channel_key == key)
                 .unwrap();
             assert_eq!(sample.value, *value);
             assert_eq!(sample.timestamp_ms, 8.0);
@@ -370,7 +383,7 @@ fn latest_schema_defines_all_current_record_layouts() {
         (14, "rc", 71),
     ];
     for (id, name, payload_size) in expected {
-        let definition = schema.records.get(&id).unwrap();
+        let definition = schema.record(id).unwrap();
         assert_eq!(definition.name, name);
         assert_eq!(definition.payload_size, payload_size);
     }
@@ -473,15 +486,16 @@ fn retains_low_rate_samples_alongside_every_high_rate_sample() {
     let mut adapter = HlogAdapter::new();
     let mut output = ProtocolOutput::new();
     for chunk in data.chunks(65536) {
-        merge_hlog_output(&mut output, adapter.on_rx(chunk, 0));
+        output.append(adapter.on_rx(chunk, 0));
         while adapter.has_pending_input() {
-            merge_hlog_output(&mut output, adapter.on_rx(&[], 0));
+            output.append(adapter.on_rx(&[], 0));
         }
     }
-    merge_hlog_output(&mut output, adapter.on_input_closed().unwrap().output);
+    output.append(adapter.on_input_closed().unwrap().output);
     assert_eq!(
         output
             .channel_samples
+            .samples()
             .iter()
             .filter(|sample| sample.channel_key == "hlog.imu.acc.1")
             .count(),
@@ -490,6 +504,7 @@ fn retains_low_rate_samples_alongside_every_high_rate_sample() {
     assert_eq!(
         output
             .channel_samples
+            .samples()
             .iter()
             .filter(|sample| sample.channel_key == "hlog.rc.input.1")
             .count(),
@@ -606,6 +621,7 @@ fn message_history_uses_the_schema_that_was_active_for_each_record() {
     let output = streaming.on_rx(&data, 0);
     let values = output
         .channel_samples
+        .samples()
         .iter()
         .filter(|sample| sample.channel_key == "hlog.sensor.value")
         .map(|sample| (sample.timestamp_ms, sample.value))

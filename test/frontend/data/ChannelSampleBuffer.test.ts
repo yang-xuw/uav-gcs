@@ -15,6 +15,15 @@ describe('channel sample history', () => {
     expect(original.toArray()).toEqual(samples(1000, 2500));
     expect(updated.timeOrdered).toBe(true);
   });
+  it('continues a partial chunk from another identity when numeric appends change peers', () => {
+    const peer = { sessionId: 's', channelKey: 'v', peerId: 'a', peerAddr: '10.0.0.2:1' };
+    const pairs = (start: number, count: number) => new Float64Array(samples(start, count).flatMap(sample => [sample.timestampMs, sample.value]));
+    const first = ChannelSampleBuffer.empty.appendNumeric(peer, pairs(0, 1000));
+    const mixed = first.appendNumeric({ sessionId: 's', channelKey: 'v' }, pairs(1000, 1100));
+    expect(mixed.toArray()).toEqual([...samples(0, 1000).map(sample => ({ ...sample, ...peer })), ...samples(1000, 1100)]);
+    expect(first.length).toBe(1000);
+    expect(mixed.appendNumeric({ sessionId: 's', channelKey: 'v' }, pairs(2100, 10)).at(-1)).toEqual(samples(2109, 1)[0]);
+  });
   it('stores double precision samples compactly while preserving source and peer identities', () => {
     const input = Array.from({ length: 2500 }, (_, i) => ({
       sessionId: 's', channelKey: 'hlog.imu.acceleration.x', timestampMs: 1_700_000_000_000 + i / 8,

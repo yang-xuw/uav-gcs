@@ -101,3 +101,19 @@ fn an_invalid_memory_reading_stops_the_worker_with_a_visible_failure() {
     assert!(flow.stopped());
     assert!(flow.failure().unwrap().contains("system memory"));
 }
+
+#[test]
+fn a_new_subscriber_releases_credits_and_wakes_blocked_producers() {
+    let pool = Arc::new(EventDelivery::default());
+    let flow = pool.open(1);
+    flow.reserve(flow.next_id(), MAX_WORKER_FLIGHT_BYTES)
+        .unwrap();
+    let waiter = flow.clone();
+    let worker = std::thread::spawn(move || waiter.reserve(waiter.next_id(), 1024));
+    wait_for_blocked_producer(&pool);
+    // The replaced page will never acknowledge what it was sent.
+    pool.forget_in_flight();
+    assert!(worker.join().unwrap().is_ok());
+    let stats = pool.stats(None).unwrap();
+    assert_eq!((stats.in_flight_events, stats.in_flight_bytes), (1, 1024));
+}

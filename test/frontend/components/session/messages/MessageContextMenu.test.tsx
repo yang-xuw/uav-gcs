@@ -6,6 +6,7 @@ import type { DecodedMessage } from '@src/models/session';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sampleBatches } from '../../../fixtures/channelSamples';
 
 const copy = vi.fn().mockResolvedValue(undefined);
 const message = (value = 12.5, timestampMs = 5000): DecodedMessage => ({
@@ -39,7 +40,7 @@ beforeEach(() => {
     capabilities: { decodedView: true, numericChannels: true, txTemplates: false, protocolPanel: null, messageHistory: false }
   }]);
   state.applyChannelDescriptors([{ sessionId: 's', channelKey: 'hlog.imu.acc.1', displayName: 'acc.1', sourceMessageName: 'hlog.imu', sourceFieldKey: 'acc.1' }]);
-  state.applyChannelSamples([1000, 20000].map(timestampMs => ({ sessionId: 's', channelKey: 'hlog.imu.acc.1', timestampMs, value: 1 })));
+  state.applyChannelSamples(sampleBatches([1000, 20000].map(timestampMs => ({ sessionId: 's', channelKey: 'hlog.imu.acc.1', timestampMs, value: 1 }))));
 });
 
 describe('Messages context menus', () => {

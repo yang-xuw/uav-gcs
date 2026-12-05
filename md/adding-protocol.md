@@ -7,7 +7,8 @@
 在 `src-tauri/src/protocol/` 添加模块并实现 `ProtocolAdapter`，在 `protocol/mod.rs` 声明模块。
 
 - `on_rx` 接受任意分块。半包留在解析器内部；一次输入可能产生零个或多个消息。
-- 输出 `DecodedMessage`、`ChannelDescriptor`、`ChannelSample`。来源字段由会话事件边界补齐，不在解析器里绑定 session/peer。
+- 输出 `DecodedMessage`、`ChannelDescriptor` 和数值采样。来源字段由会话事件边界补齐，不在解析器里绑定 session/peer。
+- 数值采样写入 `ProtocolOutput.channel_samples`（`protocol/samples.rs` 的 `ChannelSamples`），按通道追加时间戳/值对，不能绘制的非有限值直接丢弃。日志文件动辄上千万个采样，记录类型固定的格式应在解析 schema 或格式时一次生成通道键，每批只用 `slot` 解析一次通道位置，再用 `push_to` 追加；不要为每条记录拼接键字符串或构造完整消息。最终消息摘要可保留每种消息的最新记录，在文件结束时再解码。
 - 不支持发送时，`build_tx` 返回明确错误。
 - 文件解析器实现 `on_input_closed`，区分完整文件与可用的截断尾部。
 - 单次解析工作要有界。有完整记录留在内部时，`has_pending_input` 返回 true；这保证 worker 能继续排空，也能及时取消。
@@ -41,7 +42,7 @@
 1. 在 `protocol/events.rs` 定义业务事件。
 2. 在 `session/events.rs` 处理事件、附加来源并发送 IPC。
 3. 同步 Rust 的 `session/types.rs` 和前端 `models/session.ts`。
-4. 在 `models/sessionEvents.ts` 声明事件名与载荷关系，接入 `useSessionEvents.ts` 与对应 reducer。所有事件继续使用 `SessionEmitter` 的 `session-event` 信封，保留连接代次。
+4. 在 `models/sessionEvents.ts` 声明事件名与载荷关系，接入 `useSessionEvents.ts` 与对应 reducer。所有事件继续经 `SessionEmitter` 的有序事件流发送，使用 JSON 信封并保留连接代次；数值采样已使用二进制帧，不要再为逐点数据新增 JSON 事件。
 5. 在 `test/rust/session/events.rs` 扩充序列化契约样本，更新样本后运行前端类型检查和事件桥测试。
 
 快照必须在最外层携带来源，即使内容为空也能正确更新。不要用“非空列表中的第一项”推断 session/peer。

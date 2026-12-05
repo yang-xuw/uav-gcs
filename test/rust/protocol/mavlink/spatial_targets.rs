@@ -34,7 +34,8 @@ fn target_validity_is_numeric_in_cache_without_replacing_message_enum_labels() {
         ] {
             let samples: Vec<_> = output
                 .channel_samples
-                .iter()
+                .samples()
+                .into_iter()
                 .filter(|sample| {
                     sample.channel_key == format!("mavlink.POSITION_TARGET_LOCAL_NED.{name}")
                 })
@@ -44,6 +45,7 @@ fn target_validity_is_numeric_in_cache_without_replacing_message_enum_labels() {
         }
         assert!(output
             .channel_samples
+            .samples()
             .iter()
             .all(|sample| sample.value.is_finite()));
         assert!(output.decoded_messages[0].fields.iter().any(

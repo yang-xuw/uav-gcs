@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import type {
   ChannelDescriptor,
-  ChannelSample,
+  ChannelSampleBatch,
   DecodedMessage,
   MavlinkParameterValue,
   RawFrameEvent,
@@ -100,8 +100,8 @@ export function useSessionEvents() {
     const channelDescriptorBatcher = createEventBatcher<ChannelDescriptor>(
       (events) => useSessionStore.getState().applyChannelDescriptors(events),
     );
-    const channelSampleBatcher = createEventBatcher<ChannelSample>(
-      (events) => useSessionStore.getState().applyChannelSamples(events),
+    const channelSampleBatcher = createEventBatcher<ChannelSampleBatch>(
+      (batches) => useSessionStore.getState().applyChannelSamples(batches),
     );
     const logBatcher = createEventBatcher<SessionLogEntry>(
       (events) => useSessionStore.getState().applyLogs(events),
@@ -198,7 +198,9 @@ export function useSessionEvents() {
         case 'session-remote-log-download-progress': remoteLogProgressBatcher.push(event.payload, () => acknowledge(event)); break;
         case 'session-remote-log-delete-progress': remoteLogDeleteBatcher.push(event.payload, () => acknowledge(event)); break;
       }
-    }));
+    }, (error) => appendAppLog({
+      level: 'error', scope: 'session-events', message: `Could not decode numeric samples: ${String(error)}`,
+    })));
 
     return () => {
       disposed = true;

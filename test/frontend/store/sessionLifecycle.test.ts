@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { RemoteLogEntry, SessionConfig } from '@src/models/session';
 import { filterRemoteLogDownloadByPeer } from '@src/store/session/peerFilters';
 import { useSessionStore } from '@src/store/useSessionStore';
+import { sampleBatches } from '../fixtures/channelSamples';
 
 const session: SessionConfig = {
   id: 'session', name: 'Test', parser: { id: 'mavlink' },
@@ -85,7 +86,7 @@ describe('closed session events', () => {
   it('does not recreate buffers or runtime state when queued events arrive after removal', () => {
     const store = useSessionStore.getState();
     store.removeSessionDef('session');
-    store.applyChannelSamples([{ sessionId: 'session', channelKey: 'value', timestampMs: 1, value: 2 }]);
+    store.applyChannelSamples(sampleBatches([{ sessionId: 'session', channelKey: 'value', timestampMs: 1, value: 2 }]));
     store.applyRawFrames([{
       sessionId: 'session',
       frameId: '1',

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::protocol::{ProtocolAdapter, ProtocolOutput, ProtocolTxRequest};
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
+    ChannelDescriptor, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
 };
 
 const MAX_BUFFERED_BYTES: usize = 65536;
@@ -46,14 +46,9 @@ impl LineCsvAdapter {
         value: f64,
         unit: Option<&str>,
     ) {
-        output.channel_samples.push(ChannelSample {
-            session_id: String::new(),
-            peer_id: None,
-            peer_addr: None,
-            timestamp_ms: timestamp_ms as f64,
-            channel_key: channel_key.clone(),
-            value,
-        });
+        output
+            .channel_samples
+            .push(&channel_key, timestamp_ms as f64, value);
 
         if self.known_channels.insert(channel_key.clone()) {
             output.new_channels.push(ChannelDescriptor {

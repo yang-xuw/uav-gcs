@@ -15,7 +15,7 @@ pub(super) struct UlgFormatDef {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum UlgPrimitive {
+pub(super) enum UlgPrimitive {
     Bool,
     I8,
     U8,
@@ -31,7 +31,7 @@ enum UlgPrimitive {
 }
 
 impl UlgPrimitive {
-    fn from_type_name(type_name: &str) -> Option<Self> {
+    pub(super) fn from_type_name(type_name: &str) -> Option<Self> {
         match type_name {
             "bool" => Some(Self::Bool),
             "int8_t" => Some(Self::I8),
@@ -49,7 +49,15 @@ impl UlgPrimitive {
         }
     }
 
-    fn size(self) -> usize {
+    /// Whether `read_primitive` also reports the raw unsigned value.
+    pub(super) fn is_unsigned(self) -> bool {
+        matches!(
+            self,
+            Self::Bool | Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::Char
+        )
+    }
+
+    pub(super) fn size(self) -> usize {
         match self {
             Self::Bool | Self::I8 | Self::U8 | Self::Char => 1,
             Self::I16 | Self::U16 => 2,
@@ -60,9 +68,9 @@ impl UlgPrimitive {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct PrimitiveRead {
-    value: f64,
-    unsigned: Option<u64>,
+pub(super) struct PrimitiveRead {
+    pub(super) value: f64,
+    pub(super) unsigned: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -114,7 +122,7 @@ fn split_array_suffix(value: &str) -> Option<(String, Option<usize>)> {
     Some((value[..open].to_string(), Some(len)))
 }
 
-fn read_primitive(
+pub(super) fn read_primitive(
     buf: &[u8],
     offset: usize,
     primitive: UlgPrimitive,
@@ -244,7 +252,7 @@ fn read_primitive(
     Ok(read)
 }
 
-fn join_key(prefix: &str, name: &str) -> String {
+pub(super) fn join_key(prefix: &str, name: &str) -> String {
     if prefix.is_empty() {
         name.to_string()
     } else {
@@ -252,7 +260,7 @@ fn join_key(prefix: &str, name: &str) -> String {
     }
 }
 
-fn is_timestamp_field(name: &str) -> bool {
+pub(super) fn is_timestamp_field(name: &str) -> bool {
     matches!(name, "timestamp" | "timestamp_sample" | "time_utc_usec")
 }
 
@@ -349,7 +357,7 @@ impl UlgValueDecoder<'_> {
         Ok(offset)
     }
 
-    fn field_size(
+    pub(super) fn field_size(
         &self,
         field: &UlgFieldDef,
         visiting: &mut HashSet<String>,

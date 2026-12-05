@@ -121,7 +121,8 @@ See [README.md](README.md) for development commands and code entry points,
 - `session/manager.rs` registers definitions and workers. `session/worker/`
   owns live I/O, peer routing, repeat TX, and file lifecycles.
 - `session/file_source.rs` drains bounded parser batches and checks cancellation.
-- `session/events.rs` is the single protocol-output-to-IPC boundary.
+- `session/events.rs` is the single protocol-output-to-IPC boundary; `sample_frame.rs`
+  encodes numeric samples for it.
   `session/delivery.rs` bounds pending events and parser allocations; telemetry
   credits return only after frontend application. Disconnect wakes blocked producers.
 - `protocol/registry.rs` declares construction, source kind, extensions, and capabilities.
@@ -193,8 +194,17 @@ See [README.md](README.md) for development commands and code entry points,
   missing validity fields in older archives do not imply valid targets. `PositionTrail`
   shares incremental GPU path buffers and dash distances; seeking only changes instance
   counts. Desired references and their validity bindings round-trip through UGS.
+- `protocol/samples.rs` groups parser samples by channel. Resolve channel keys once
+  per schema/format and slots once per batch; never build key strings or full
+  messages per log record. File parsers keep each message's latest values or bytes
+  and build summary messages at EOF.
+- `protocol/hlg/layout.rs` flattens each topic once after schema validation; loading,
+  history queries and the EOF summaries (with `recordCount`) share it. Only `hlg.loss`
+  records are still published one message per record.
 - `protocol/hlog/` separates schema decoding and original-message queries;
-  `protocol/ulg/` separates field decoding and flight-derived channels.
+  `protocol/ulg/` separates field decoding, per-subscription layouts and
+  flight-derived channels. Records a layout cannot read use the exact decoder in
+  `ulg/messages.rs`, which reports why; both paths share `flight.rs` derivations.
 - `protocol/message_history.rs` indexes message timestamps and source offsets for
   all native logs; each parser's `messages.rs` decodes the selected original record.
   Keep the schema/subscription version active at that record's offset. Index and
@@ -267,7 +277,17 @@ repeat TX, parser listing, protocol commands, session archive save/load, and
 `query_session_message` for one native log record by index or microsecond timestamp.
 Message queries require the current worker generation and a loaded source file.
 
-All session events use the `session-event` envelope `{ sessionId, generation, name, payload, deliveryId? }`.
+All session events travel on one ordered Tauri Channel. `SessionBridge` subscribes once
+per page with `subscribe_session_events`; a new subscription replaces the old one and
+releases credits the previous page can no longer acknowledge. Never send session data
+through Tauri events: they are evaluated as JavaScript on the WebView thread. JSON events
+use the envelope `{ sessionId, generation, name, payload, deliveryId? }`.
+`session-channel-samples` is a binary frame (`session/sample_frame.rs`): the header carries
+the session, generation, delivery ID and peer, followed by per-channel little-endian Float64
+timestamp/value pairs. `services/channelSampleFrame.ts` decodes it into `ChannelSampleBatch`
+views that `ChannelSampleBuffer.appendNumeric` copies without per-sample objects. Rust drops
+non-finite samples before encoding. File loads coalesce parser batches to about 64K samples
+per frame. The channel's message index keeps JSON and binary messages in emission order.
 The frontend rejects stale generations; raw frame IDs also include the generation.
 The payload names are:
 

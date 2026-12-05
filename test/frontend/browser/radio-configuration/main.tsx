@@ -1,5 +1,5 @@
 import { mockIPC } from '@tauri-apps/api/mocks';
-import { emit } from '@tauri-apps/api/event';
+import { deliverSessionEvent, subscribeSessionEvents } from '../sessionEventStream';
 import { createRoot } from 'react-dom/client';
 import '../../../../src/index.css';
 import WorkspaceSidebar from '../../../../src/components/WorkspaceSidebar';
@@ -19,12 +19,13 @@ import { radioChannels, radioDefinitions, radioHeartbeat, radioParameters } from
 const sid = 'radio', target = 'local:2/1', base = { sessionId: sid, generation: 0 };
 const records = radioParameters();
 let reads = 0, lastWrites: Array<{ parameterId: number; value: ParameterValue }> = [], transmitChannels = true;
-const deliver = (event: SessionEvent) => emit('session-event', event);
+const deliver = (event: SessionEvent) => deliverSessionEvent(event);
 async function progress(patch: Partial<ParameterBatchProgress>) {
   const current = useSessionStore.getState().parameterBatchesBySession[sid][target];
   await deliver({ ...base, name: 'session-mavlink-param-batch', payload: [{ ...current, ...patch, timestampMs: Date.now() }] });
 }
 mockIPC(async (command, args) => {
+  if (subscribeSessionEvents(command, args)) return;
   if (command === 'list_parsers') return [];
   if (command === 'acknowledge_session_events') return;
   if (command !== 'send_session_protocol_command') throw new Error(`Unexpected preview command ${command}`);

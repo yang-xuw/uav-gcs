@@ -294,20 +294,6 @@ pub struct ChannelDescriptor {
     pub tags: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelSample {
-    pub session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub peer_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub peer_addr: Option<String>,
-    /// Fractional milliseconds preserve microsecond source timestamps.
-    pub timestamp_ms: f64,
-    pub channel_key: String,
-    pub value: f64,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMessageQueryRequest {

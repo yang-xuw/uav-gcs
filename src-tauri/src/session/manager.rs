@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
 
 use super::delivery::{ConnectionFlow, EventDelivery};
-use super::events::{emit_session_status, SessionEmitter};
+use super::events::{emit_session_status, SessionEmitter, SessionEventStream};
 use super::worker::{SessionWorker, WorkerCommand};
 use crate::protocol::registry;
 use crate::session::types::{
@@ -30,6 +31,7 @@ pub struct SessionManager {
     active_tx: Arc<Mutex<HashMap<String, ActiveWorkerHandle>>>,
     next_worker_id: AtomicU64,
     pub(crate) delivery: Arc<EventDelivery>,
+    event_stream: Arc<SessionEventStream>,
 }
 
 struct SessionDef {
@@ -52,7 +54,14 @@ impl SessionManager {
             active_tx: Arc::new(Mutex::new(HashMap::new())),
             next_worker_id: AtomicU64::new(1),
             delivery: Arc::new(EventDelivery::default()),
+            event_stream: Arc::new(SessionEventStream::default()),
         }
+    }
+
+    /// Routes every worker's events to the frontend's current channel.
+    pub fn subscribe_events(&self, channel: Channel<InvokeResponseBody>) {
+        self.event_stream.subscribe(channel);
+        self.delivery.forget_in_flight();
     }
 
     // -- Parser listing -----------------------------------------------------
@@ -144,7 +153,12 @@ impl SessionManager {
             return Err("At most 16 sessions can be connected simultaneously".into());
         }
         let flow = self.delivery.open(worker_id);
-        let events = SessionEmitter::new(app_handle.clone(), sid.clone(), worker_id, flow.clone());
+        let events = SessionEmitter::new(
+            self.event_stream.clone(),
+            sid.clone(),
+            worker_id,
+            flow.clone(),
+        );
         let _ = events.emit(
             "session-status",
             SessionStatusEvent {

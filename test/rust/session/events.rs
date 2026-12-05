@@ -288,17 +288,34 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
             tags: Some(vec!["altitude".into()]),
         }]
     );
-    event!(
-        "session-channel-samples",
-        vec![ChannelSample {
-            session_id: "s".into(),
-            peer_id: Some("p".into()),
-            peer_addr: Some("127.0.0.1:1".into()),
-            timestamp_ms: 1.125,
-            channel_key: "v".into(),
-            value: 1.25
-        }]
-    );
+    // Numeric samples travel as binary frames on the same ordered stream.
+    let sample_peer = TransportPeer {
+        id: "p".into(),
+        addr: "127.0.0.1:1".into(),
+    };
+    let sample_frames = [
+        crate::session::sample_frame::encode_frame(
+            &crate::session::sample_frame::SampleFrameHeader {
+                session_id: "s",
+                generation: 2,
+                delivery_id: events.len() as u64 + 1,
+                peer: Some(&sample_peer),
+            },
+            &[
+                ("v", &[1.125, 1.25]),
+                ("peer:p:温度", &[1000.001, -0.0, 1000.002, 5e-324]),
+            ],
+        ),
+        crate::session::sample_frame::encode_frame(
+            &crate::session::sample_frame::SampleFrameHeader {
+                session_id: "s",
+                generation: 2,
+                delivery_id: u64::from(u32::MAX) + 1,
+                peer: None,
+            },
+            &[("v", &[2.0, 3.5])],
+        ),
+    ];
     for level in [LogLevel::Info, LogLevel::Warn, LogLevel::Error] {
         event!(
             "session-logs",
@@ -620,6 +637,12 @@ fn typescript_session_contract_snapshot_matches_rust_serialization() {
         serde_json::to_string_pretty(&px4_heartbeat).unwrap()
     )
     .unwrap();
+    writeln!(
+        source,
+        "export const channelSampleFrames: number[][] = {};",
+        serde_json::to_string(&sample_frames).unwrap()
+    )
+    .unwrap();
     if std::env::var_os("UPDATE_SESSION_CONTRACTS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &source).unwrap();
@@ -663,4 +686,60 @@ fn log_snapshot_chunks_preserve_order_and_stay_under_the_delivery_limit() {
         offset += chunk.parameters.len();
     }
     assert_eq!(offset, 599);
+}
+
+fn capture_stream() -> (
+    std::sync::Arc<SessionEventStream>,
+    std::sync::Arc<std::sync::Mutex<Vec<InvokeResponseBody>>>,
+) {
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stream = std::sync::Arc::new(SessionEventStream::default());
+    let captured = sent.clone();
+    stream.subscribe(Channel::new(move |body| {
+        captured.lock().unwrap().push(body);
+        Ok(())
+    }));
+    (stream, sent)
+}
+
+#[test]
+fn samples_reach_the_frontend_as_binary_frames_ordered_with_status() {
+    use crate::session::delivery::EventDelivery;
+    use crate::session::sample_frame::tests::decode_frame;
+    use crate::session::types::SessionStatus;
+
+    let (stream, sent) = capture_stream();
+    let delivery = std::sync::Arc::new(EventDelivery::default());
+    let emitter = SessionEmitter::new(stream, "s".into(), 3, delivery.open(3));
+    let peer = TransportPeer {
+        id: "udp-1".into(),
+        addr: "127.0.0.1:14550".into(),
+    };
+    let mut output = ProtocolOutput::new();
+    output.channel_samples.push("alt", 1.0, 10.0);
+    output.channel_samples.push("speed", 1.0, f64::NAN);
+    output.channel_samples.push("alt", 2.0, 20.0);
+    emit_protocol_output(&emitter, "s", Some(&peer), output);
+    emit_session_status(&emitter, "s", SessionStatus::Ready, None);
+
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 2, "a NaN-only channel must not produce a frame");
+    let InvokeResponseBody::Raw(frame) = &sent[0] else {
+        panic!("samples must be a binary frame");
+    };
+    let frame = decode_frame(frame);
+    assert_eq!((frame.session_id.as_str(), frame.generation), ("s", 3));
+    assert_eq!(frame.peer_id.as_deref(), Some("udp-1"));
+    assert_eq!(frame.peer_addr.as_deref(), Some("127.0.0.1:14550"));
+    assert_eq!(
+        frame.channels,
+        vec![("peer:udp-1:alt".to_string(), vec![1.0, 10.0, 2.0, 20.0])]
+    );
+    let InvokeResponseBody::Json(status) = &sent[1] else {
+        panic!("status must stay JSON");
+    };
+    let status: serde_json::Value = serde_json::from_str(status).unwrap();
+    assert_eq!(status["name"], "session-status");
+    assert_eq!(status["payload"]["status"], "ready");
+    assert!(status.get("deliveryId").is_none());
 }

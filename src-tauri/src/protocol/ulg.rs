@@ -1,9 +1,11 @@
 mod flight;
+mod layout;
 mod messages;
 mod schema;
 use super::message_history::MessageHistoryIndex;
 use flight::append_flight_overview_fields;
-use messages::{decode_data_message, UlgDecodeContext};
+use layout::UlgLayout;
+use messages::{decode_data_message, note_message_history, UlgDecodeContext};
 use schema::{parse_field_def, FormatParseContext, ParsedNumericField, UlgFormatDef};
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +16,7 @@ use crate::protocol::{
     InputCloseOutput, InputCompleteness, ProtocolAdapter, ProtocolOutput, ProtocolTxRequest,
 };
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
+    ChannelDescriptor, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
 };
 
 const ULOG_MAGIC: &[u8; 7] = b"ULog\x01\x12\x35";
@@ -35,19 +37,74 @@ enum UlgState {
     Failed(String),
 }
 
+/// The latest record of a message, decoded again for the end-of-file summary.
+struct LatestRecord {
+    /// Data records seen before it; a larger value is a later record.
+    sequence: u64,
+    /// The `history_contexts` entry that decodes it.
+    context: usize,
+    msg_id: u16,
+    payload: Vec<u8>,
+}
+
+/// Decoding state of one subscription for the active formats. A large log has
+/// millions of records, so each one only reads its values and appends them.
+struct SubscriptionDecoder {
+    /// `None` when the format cannot be resolved; the exact decoder reports why.
+    layout: Option<UlgLayout>,
+    /// Per layout channel: whether it has been announced, and its sample count.
+    announced: Vec<bool>,
+    counts: Vec<usize>,
+    /// The parser batch whose sample series `slots` index.
+    slots_batch: u64,
+    slots: Vec<usize>,
+    values: Vec<f64>,
+    latest: Option<LatestRecord>,
+}
+
+impl SubscriptionDecoder {
+    fn new(formats: &HashMap<String, UlgFormatDef>, subscription: &UlgSubscription) -> Self {
+        let layout = UlgLayout::new(formats, subscription);
+        let channels = layout.as_ref().map_or(0, |layout| layout.channels.len());
+        Self {
+            layout,
+            announced: vec![false; channels],
+            counts: vec![0; channels],
+            slots_batch: 0,
+            slots: Vec::new(),
+            values: Vec::new(),
+            latest: None,
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        128 + self.layout.as_ref().map_or(0, UlgLayout::memory_bytes)
+            + self.announced.capacity()
+            + (self.counts.capacity() + self.slots.capacity() + self.values.capacity()) * 8
+            + self
+                .latest
+                .as_ref()
+                .map_or(0, |latest| 64 + latest.payload.capacity())
+    }
+}
+
 pub struct UlgAdapter {
     state: UlgState,
     buf: Vec<u8>,
     formats: Arc<HashMap<String, UlgFormatDef>>,
     subscriptions: Arc<HashMap<u16, UlgSubscription>>,
+    decoders: HashMap<u16, SubscriptionDecoder>,
+    /// Latest records and sample counts that active decoders do not hold.
+    retired_latest: HashMap<String, LatestRecord>,
+    retired_counts: HashMap<String, usize>,
+    /// Counts `on_rx` calls; each returns a new set of sample series.
+    batch: u64,
     known_channels: HashSet<String>,
     buf_file_offset: u64,
     history: MessageHistoryIndex,
     history_contexts: Vec<UlgDecodeContext>,
-    sample_counts: HashMap<String, usize>,
     data_messages_seen: u64,
     messages_seen: u64,
-    latest_messages: HashMap<String, DecodedMessage>,
     completeness: InputCompleteness,
     start_timestamp_us: u64,
     warned_unknown_msg_ids: HashSet<u16>,
@@ -60,14 +117,16 @@ impl UlgAdapter {
             buf: Vec::with_capacity(65536),
             formats: Arc::new(HashMap::new()),
             subscriptions: Arc::new(HashMap::new()),
+            decoders: HashMap::new(),
+            retired_latest: HashMap::new(),
+            retired_counts: HashMap::new(),
+            batch: 0,
             known_channels: HashSet::new(),
             buf_file_offset: 0,
             history: MessageHistoryIndex::default(),
             history_contexts: Vec::new(),
-            sample_counts: HashMap::new(),
             data_messages_seen: 0,
             messages_seen: 0,
-            latest_messages: HashMap::new(),
             completeness: InputCompleteness::Complete,
             start_timestamp_us: 0,
             warned_unknown_msg_ids: HashSet::new(),
@@ -134,6 +193,10 @@ impl UlgAdapter {
         }
 
         Arc::make_mut(&mut self.formats).insert(message_name.to_string(), UlgFormatDef { fields });
+        let msg_ids = self.decoders.keys().copied().collect::<Vec<_>>();
+        for msg_id in msg_ids {
+            self.retire_decoder(msg_id);
+        }
     }
 
     fn parse_add_logged_message(&mut self, payload: &[u8], output: &mut ProtocolOutput) {
@@ -169,13 +232,58 @@ impl UlgAdapter {
                 message_name,
             },
         );
+        self.retire_decoder(msg_id);
     }
 
     fn parse_remove_logged_message(&mut self, payload: &[u8]) {
         if payload.len() >= 2 {
             let msg_id = u16::from_le_bytes([payload[0], payload[1]]);
             Arc::make_mut(&mut self.subscriptions).remove(&msg_id);
+            self.retire_decoder(msg_id);
         }
+    }
+
+    /// Keeps a replaced decoder's latest record and sample counts for the summary.
+    fn retire_decoder(&mut self, msg_id: u16) {
+        let Some(decoder) = self.decoders.remove(&msg_id) else {
+            return;
+        };
+        if let Some(layout) = &decoder.layout {
+            for (channel, count) in layout.channels.iter().zip(decoder.counts) {
+                if count > 0 {
+                    *self
+                        .retired_counts
+                        .entry(channel.channel_key.clone())
+                        .or_default() += count;
+                }
+            }
+        }
+        if let Some(latest) = decoder.latest {
+            self.retire_latest(latest);
+        }
+    }
+
+    fn retire_latest(&mut self, latest: LatestRecord) {
+        let Some(key) = self.latest_message_key(&latest) else {
+            return;
+        };
+        if self
+            .retired_latest
+            .get(&key)
+            .map_or(true, |retired| retired.sequence < latest.sequence)
+        {
+            self.retired_latest.insert(key, latest);
+        }
+    }
+
+    fn latest_message_key(&self, latest: &LatestRecord) -> Option<String> {
+        let subscription = self.history_contexts[latest.context]
+            .subscriptions
+            .get(&latest.msg_id)?;
+        Some(message_key(
+            &subscription.message_name,
+            subscription.multi_id,
+        ))
     }
 
     fn parse_data_message(
@@ -195,7 +303,7 @@ impl UlgAdapter {
         }
 
         let msg_id = u16::from_le_bytes([payload[0], payload[1]]);
-        let Some(subscription) = self.subscriptions.get(&msg_id).cloned() else {
+        let Some(subscription) = self.subscriptions.get(&msg_id) else {
             if self.warned_unknown_msg_ids.insert(msg_id) {
                 Self::push_log(
                     output,
@@ -205,112 +313,229 @@ impl UlgAdapter {
             }
             return;
         };
-
-        let decoded = match decode_data_message(
-            &self.formats,
-            &subscription,
-            &payload[2..],
-            self.start_timestamp_us,
-        ) {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                Self::push_log(
-                    output,
-                    LogLevel::Warn,
-                    format!(
-                        "Failed to parse ULG data for {}: {error}",
-                        subscription.message_name
-                    ),
-                );
-                self.completeness = InputCompleteness::Partial;
-                return;
-            }
+        let decoder = self
+            .decoders
+            .entry(msg_id)
+            .or_insert_with(|| SubscriptionDecoder::new(&self.formats, subscription));
+        let data = &payload[2..];
+        let Some((layout, time_us)) = decoder.layout.as_ref().and_then(|layout| {
+            let time_us = layout.decode(data, &mut decoder.values)?;
+            Some((layout, time_us))
+        }) else {
+            self.parse_data_message_exactly(msg_id, data, file_offset, output);
+            return;
         };
+
+        let timestamp_us = time_us.unwrap_or(self.start_timestamp_us);
         self.data_messages_seen = self.data_messages_seen.saturating_add(1);
-        self.note_message_history(
-            &decoded.message.message_key,
+        note_message_history(
+            &mut self.history,
+            &mut self.history_contexts,
+            &self.formats,
+            &self.subscriptions,
+            &layout.message_key,
+            timestamp_us,
+            file_offset,
+        );
+        let latest = decoder.latest.get_or_insert_with(|| LatestRecord {
+            sequence: 0,
+            context: 0,
+            msg_id,
+            payload: Vec::new(),
+        });
+        latest.sequence = self.data_messages_seen;
+        latest.context = self.history_contexts.len() - 1;
+        latest.payload.clear();
+        latest.payload.extend_from_slice(data);
+
+        if decoder.slots_batch != self.batch {
+            decoder.slots_batch = self.batch;
+            decoder.slots.clear();
+            decoder.slots.extend(
+                layout
+                    .channels
+                    .iter()
+                    .map(|channel| output.channel_samples.slot(&channel.channel_key)),
+            );
+        }
+        let timestamp_ms = timestamp_us as f64 / 1000.0;
+        let mut publish = |channel: usize, value: f64| {
+            if !decoder.announced[channel] {
+                decoder.announced[channel] = true;
+                let channel = &layout.channels[channel];
+                if self.known_channels.insert(channel.channel_key.clone()) {
+                    output.new_channels.push(ulg_channel_descriptor(
+                        &layout.message_key,
+                        &channel.channel_key,
+                        &channel.local_key,
+                        channel.unit,
+                    ));
+                }
+            }
+            decoder.counts[channel] += 1;
+            output
+                .channel_samples
+                .push_to(decoder.slots[channel], timestamp_ms, value);
+        };
+        for (channel, &value) in decoder.values.iter().enumerate() {
+            publish(channel, value);
+        }
+        layout
+            .derivations
+            .evaluate(&decoder.values, |channel, value| {
+                publish(layout.leaf_count() + channel, value)
+            });
+    }
+
+    /// Decodes a record that its subscription's layout cannot read. The exact
+    /// decoder reports why, such as a truncated record or an unknown nested type.
+    fn parse_data_message_exactly(
+        &mut self,
+        msg_id: u16,
+        data: &[u8],
+        file_offset: u64,
+        output: &mut ProtocolOutput,
+    ) {
+        let subscription = &self.subscriptions[&msg_id];
+        let decoded =
+            match decode_data_message(&self.formats, subscription, data, self.start_timestamp_us) {
+                Ok(decoded) => decoded,
+                Err(error) => {
+                    Self::push_log(
+                        output,
+                        LogLevel::Warn,
+                        format!(
+                            "Failed to parse ULG data for {}: {error}",
+                            subscription.message_name
+                        ),
+                    );
+                    self.completeness = InputCompleteness::Partial;
+                    return;
+                }
+            };
+        self.data_messages_seen = self.data_messages_seen.saturating_add(1);
+        let message_key = &decoded.message.message_key;
+        note_message_history(
+            &mut self.history,
+            &mut self.history_contexts,
+            &self.formats,
+            &self.subscriptions,
+            message_key,
             decoded.timestamp_us,
             file_offset,
         );
+        let timestamp_ms = decoded.timestamp_us as f64 / 1000.0;
         for field in decoded.numbers {
-            let channel_key = format!("{}.{}", decoded.message.message_key, field.local_key);
-            self.record_channel(
-                output,
-                &decoded.message.message_key,
-                channel_key,
-                &field,
-                decoded.timestamp_us as f64 / 1000.0,
-            );
+            let channel_key = format!("{message_key}.{}", field.local_key);
+            if self.known_channels.insert(channel_key.clone()) {
+                output.new_channels.push(ulg_channel_descriptor(
+                    message_key,
+                    &channel_key,
+                    &field.local_key,
+                    field.unit,
+                ));
+            }
+            output
+                .channel_samples
+                .push(&channel_key, timestamp_ms, field.value);
+            *self.retired_counts.entry(channel_key).or_default() += 1;
         }
-        self.latest_messages
-            .insert(decoded.message.message_key.clone(), decoded.message);
+        let latest = LatestRecord {
+            sequence: self.data_messages_seen,
+            context: self.history_contexts.len() - 1,
+            msg_id,
+            payload: data.to_vec(),
+        };
+        if let Some(decoder) = self.decoders.get_mut(&msg_id) {
+            decoder.latest = Some(latest);
+        }
     }
 
-    fn record_channel(
+    /// Per channel key, samples published so far.
+    fn sample_counts(&self) -> HashMap<&str, usize> {
+        let mut counts = self
+            .retired_counts
+            .iter()
+            .map(|(key, count)| (key.as_str(), *count))
+            .collect::<HashMap<_, _>>();
+        for decoder in self.decoders.values() {
+            let Some(layout) = &decoder.layout else {
+                continue;
+            };
+            for (channel, &count) in layout.channels.iter().zip(&decoder.counts) {
+                if count > 0 {
+                    *counts.entry(&channel.channel_key).or_default() += count;
+                }
+            }
+        }
+        counts
+    }
+
+    /// The latest record of each message key, decoded for the end-of-file summary.
+    fn latest_messages(&self) -> Vec<DecodedMessage> {
+        let mut latest = HashMap::<String, &LatestRecord>::new();
+        for record in self.retired_latest.values().chain(
+            self.decoders
+                .values()
+                .filter_map(|decoder| decoder.latest.as_ref()),
+        ) {
+            let Some(key) = self.latest_message_key(record) else {
+                continue;
+            };
+            if latest
+                .get(&key)
+                .map_or(true, |current| current.sequence < record.sequence)
+            {
+                latest.insert(key, record);
+            }
+        }
+        let mut messages = latest
+            .into_values()
+            .filter_map(|record| {
+                let context = &self.history_contexts[record.context];
+                let subscription = context.subscriptions.get(&record.msg_id)?;
+                decode_data_message(
+                    &context.formats,
+                    subscription,
+                    &record.payload,
+                    self.start_timestamp_us,
+                )
+                .ok()
+                .map(|decoded| decoded.message)
+            })
+            .collect::<Vec<_>>();
+        messages.sort_by(|a, b| a.message_key.cmp(&b.message_key));
+        messages
+    }
+
+    /// Parses the message at `offset` of `buf` into `output` and returns the
+    /// offset after it.
+    fn try_parse_message(
         &mut self,
+        buf: &[u8],
+        offset: usize,
         output: &mut ProtocolOutput,
-        message_name: &str,
-        channel_key: String,
-        field: &ParsedNumericField,
-        timestamp_ms: f64,
-    ) {
-        if self.known_channels.insert(channel_key.clone()) {
-            output.new_channels.push(ChannelDescriptor {
-                session_id: String::new(),
-                peer_id: None,
-                peer_addr: None,
-                channel_key: channel_key.clone(),
-                display_name: field.local_key.clone(),
-                unit: field.unit.map(str::to_string),
-                source_message_name: Some(message_name.to_string()),
-                source_field_key: Some(field.local_key.clone()),
-                tags: Some(vec!["ulg".into()]),
-            });
-        }
-
-        *self.sample_counts.entry(channel_key.clone()).or_default() += 1;
-        output.channel_samples.push(ChannelSample {
-            session_id: String::new(),
-            peer_id: None,
-            peer_addr: None,
-            timestamp_ms,
-            channel_key,
-            value: field.value,
-        });
-    }
-
-    fn retained_sample_count(&self) -> usize {
-        self.sample_counts.values().sum()
-    }
-    fn retained_samples_per_channel(&self) -> usize {
-        self.sample_counts.values().copied().max().unwrap_or(0)
-    }
-
-    fn try_parse_message(&mut self, offset: usize) -> Option<(ProtocolOutput, usize)> {
-        if self.buf.len().saturating_sub(offset) < MESSAGE_HEADER_SIZE {
+    ) -> Option<usize> {
+        if buf.len().saturating_sub(offset) < MESSAGE_HEADER_SIZE {
             return None;
         }
 
-        let msg_size = u16::from_le_bytes([self.buf[offset], self.buf[offset + 1]]) as usize;
-        let msg_type = self.buf[offset + 2] as char;
+        let msg_size = u16::from_le_bytes([buf[offset], buf[offset + 1]]) as usize;
+        let msg_type = buf[offset + 2] as char;
         let payload_start = offset + MESSAGE_HEADER_SIZE;
         let payload_end = payload_start + msg_size;
-        if payload_end > self.buf.len() {
+        if payload_end > buf.len() {
             return None;
         }
-
-        let payload = self.buf[payload_start..payload_end].to_vec();
-        let mut output = ProtocolOutput::new();
+        let payload = &buf[payload_start..payload_end];
 
         match msg_type {
-            'F' => self.parse_format_message(&payload, &mut output),
-            'A' => self.parse_add_logged_message(&payload, &mut output),
-            'R' => self.parse_remove_logged_message(&payload),
-            'D' => {
-                self.parse_data_message(&payload, self.buf_file_offset + offset as u64, &mut output)
-            }
+            'F' => self.parse_format_message(payload, output),
+            'A' => self.parse_add_logged_message(payload, output),
+            'R' => self.parse_remove_logged_message(payload),
+            'D' => self.parse_data_message(payload, self.buf_file_offset + offset as u64, output),
             'O' => Self::push_log(
-                &mut output,
+                output,
                 LogLevel::Warn,
                 "ULG dropout message present in log".into(),
             ),
@@ -318,7 +543,7 @@ impl UlgAdapter {
         }
 
         self.messages_seen = self.messages_seen.saturating_add(1);
-        Some((output, payload_end))
+        Some(payload_end)
     }
 
     fn has_complete_buffered_message(&self) -> bool {
@@ -345,9 +570,19 @@ impl ProtocolAdapter for UlgAdapter {
                 .map(|key| 256 + key.capacity() * 2)
                 .sum::<usize>()
             + self
-                .latest_messages
+                .decoders
                 .values()
-                .map(super::memory::message_bytes)
+                .map(SubscriptionDecoder::memory_bytes)
+                .sum::<usize>()
+            + self
+                .retired_latest
+                .iter()
+                .map(|(key, latest)| 128 + key.capacity() + latest.payload.capacity())
+                .sum::<usize>()
+            + self
+                .retired_counts
+                .keys()
+                .map(|key| 128 + key.capacity())
                 .sum::<usize>()
             + self.history.memory_bytes()
             + self.history_context_memory_bytes()
@@ -389,30 +624,20 @@ impl ProtocolAdapter for UlgAdapter {
             }
         }
 
+        self.batch += 1;
         let mut output = ProtocolOutput::new();
         let mut offset = 0usize;
         let mut batch_messages = 0usize;
-
+        // Message handlers read their payload from the buffer while updating parser state.
+        let buf = std::mem::take(&mut self.buf);
         while batch_messages < MAX_MESSAGES_PER_ON_RX {
-            let Some((message_output, next_offset)) = self.try_parse_message(offset) else {
+            let Some(next_offset) = self.try_parse_message(&buf, offset, &mut output) else {
                 break;
             };
-
-            output
-                .decoded_messages
-                .extend(message_output.decoded_messages);
-            output.new_channels.extend(message_output.new_channels);
-            output
-                .channel_samples
-                .extend(message_output.channel_samples);
-            output.logs.extend(message_output.logs);
             offset = next_offset;
             batch_messages += 1;
-
-            if self.completeness == InputCompleteness::Partial {
-                break;
-            }
         }
+        self.buf = buf;
 
         if offset > 0 {
             self.buf.drain(..offset);
@@ -468,15 +693,17 @@ impl ProtocolAdapter for UlgAdapter {
             UlgState::Messages => {
                 let mut output = ProtocolOutput::new();
                 self.history.finalize();
-                let mut latest = self.latest_messages.values().cloned().collect::<Vec<_>>();
-                latest.sort_by(|a, b| a.message_key.cmp(&b.message_key));
+                let counts = self.sample_counts();
+                let retained_samples = counts.values().sum::<usize>();
+                let samples_per_channel = counts.values().copied().max().unwrap_or(0);
+                let mut latest = self.latest_messages();
                 for message in &mut latest {
                     message.meta = Some(serde_json::json!({
                         "recordCount": self.history.count(&message.message_key),
                         "ulgMessages": self.messages_seen,
                         "ulgDataMessages": self.data_messages_seen,
-                        "retainedSamples": self.retained_sample_count(),
-                        "samplesPerChannel": self.retained_samples_per_channel(),
+                        "retainedSamples": retained_samples,
+                        "samplesPerChannel": samples_per_channel,
                     }));
                 }
                 output.decoded_messages = latest;
@@ -506,9 +733,7 @@ impl ProtocolAdapter for UlgAdapter {
                         level: LogLevel::Info,
                         message: format!(
                             "ULG parsed {} messages, {} data records, {} retained samples",
-                            self.messages_seen,
-                            self.data_messages_seen,
-                            self.retained_sample_count()
+                            self.messages_seen, self.data_messages_seen, retained_samples
                         ),
                     });
                     Ok(InputCloseOutput {
@@ -518,6 +743,25 @@ impl ProtocolAdapter for UlgAdapter {
                 }
             }
         }
+    }
+}
+
+fn ulg_channel_descriptor(
+    message_key: &str,
+    channel_key: &str,
+    local_key: &str,
+    unit: Option<&str>,
+) -> ChannelDescriptor {
+    ChannelDescriptor {
+        session_id: String::new(),
+        peer_id: None,
+        peer_addr: None,
+        channel_key: channel_key.to_string(),
+        display_name: local_key.to_string(),
+        unit: unit.map(str::to_string),
+        source_message_name: Some(message_key.to_string()),
+        source_field_key: Some(local_key.to_string()),
+        tags: Some(vec!["ulg".into()]),
     }
 }
 

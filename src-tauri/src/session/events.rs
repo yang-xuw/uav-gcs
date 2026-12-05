@@ -3,15 +3,16 @@
 
 use crate::protocol::events::ProtocolEvent;
 use serde::Serialize;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::ipc::{Channel, InvokeResponseBody};
 
 use super::delivery::ConnectionFlow;
+use super::sample_frame::{encode_frame, split_frames, SampleFrameHeader, SAMPLE_FRAME_LIMIT};
 use super::types::{RemoteLogCatalogSnapshot, RemoteLogEntry, SessionStatus, SessionStatusEvent};
 use crate::protocol::ProtocolOutput;
 use crate::transport::TransportPeer;
 
-const CHANNEL_SAMPLE_BATCH_LIMIT: usize = 5000;
 const PARAMETER_BATCH_BYTES: usize = 512 * 1024;
 
 fn parameter_batches<T: Serialize>(parameters: &[T]) -> Vec<&[T]> {
@@ -80,10 +81,33 @@ struct SessionEvent<T> {
     delivery_id: Option<u64>,
 }
 
+/// The frontend's single ordered stream of session events.
+///
+/// Tauri events reach the WebView as evaluated JavaScript source. One channel keeps
+/// JSON events and binary sample frames in emission order, so a status change still
+/// follows the samples before it, and large payloads move through the IPC protocol.
+#[derive(Default)]
+pub(crate) struct SessionEventStream(Mutex<Option<Channel<InvokeResponseBody>>>);
+
+impl SessionEventStream {
+    /// Replaces the previous subscriber, such as a reloaded page.
+    pub(crate) fn subscribe(&self, channel: Channel<InvokeResponseBody>) {
+        *self.0.lock().unwrap() = Some(channel);
+    }
+
+    fn send(&self, body: InvokeResponseBody) -> Result<(), String> {
+        let channel = self.0.lock().unwrap().clone();
+        channel
+            .ok_or_else(|| "The frontend is not subscribed to session events".to_string())?
+            .send(body)
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// Every event from one worker carries the same connection generation.
 #[derive(Clone)]
 pub(super) struct SessionEmitter {
-    app: AppHandle,
+    stream: Arc<SessionEventStream>,
     session_id: String,
     generation: u64,
     pub(super) flow: ConnectionFlow,
@@ -94,13 +118,13 @@ impl SessionEmitter {
         format!("{}:{sequence}", self.generation)
     }
     pub(super) fn new(
-        app: AppHandle,
+        stream: Arc<SessionEventStream>,
         session_id: String,
         generation: u64,
         flow: ConnectionFlow,
     ) -> Self {
         Self {
-            app,
+            stream,
             session_id,
             generation,
             flow,
@@ -124,11 +148,38 @@ impl SessionEmitter {
         if let Some(id) = delivery_id {
             self.flow.reserve(id, serialized.len())?;
         }
-        if let Err(error) = self.app.emit_str("session-event", serialized) {
+        self.deliver(delivery_id, InvokeResponseBody::Json(serialized))
+    }
+
+    /// Sends one binary `session-channel-samples` frame.
+    pub(super) fn emit_samples(
+        &self,
+        peer: Option<&TransportPeer>,
+        channels: &[(&str, &[f64])],
+    ) -> Result<(), String> {
+        if self.flow.stopped() {
+            return Err("Session delivery stopped".into());
+        }
+        let delivery_id = self.flow.next_id();
+        let frame = encode_frame(
+            &SampleFrameHeader {
+                session_id: &self.session_id,
+                generation: self.generation,
+                delivery_id,
+                peer,
+            },
+            channels,
+        );
+        self.flow.reserve(delivery_id, frame.len())?;
+        self.deliver(Some(delivery_id), InvokeResponseBody::Raw(frame))
+    }
+
+    fn deliver(&self, delivery_id: Option<u64>, body: InvokeResponseBody) -> Result<(), String> {
+        if let Err(error) = self.stream.send(body) {
             if let Some(id) = delivery_id {
                 self.flow.release(id);
             }
-            return Err(self.flow.fail(error.to_string()));
+            return Err(self.flow.fail(error));
         }
         Ok(())
     }
@@ -178,10 +229,6 @@ pub(super) fn emit_protocol_output(
     }
     scope!(output.decoded_messages);
     scope!(output.new_channels);
-    scope!(output.channel_samples);
-    output
-        .channel_samples
-        .retain(|sample| sample.value.is_finite());
     scope!(output.logs);
 
     for message in &mut output.decoded_messages {
@@ -193,8 +240,10 @@ pub(super) fn emit_protocol_output(
             channel.display_name = format!("{} {}", peer.id, channel.display_name);
         }
     }
-    for sample in &mut output.channel_samples {
-        sample.channel_key = scoped_peer_key(peer, &sample.channel_key);
+    // Samples share their output's peer, so scope each channel once rather than each sample.
+    let mut sample_series = std::mem::take(&mut output.channel_samples).into_series();
+    for series in &mut sample_series {
+        series.channel_key = scoped_peer_key(peer, &series.channel_key);
     }
 
     if !output.decoded_messages.is_empty() {
@@ -203,8 +252,10 @@ pub(super) fn emit_protocol_output(
     if !output.new_channels.is_empty() {
         emit(app, "session-channel-descriptors", output.new_channels);
     }
-    for samples in output.channel_samples.chunks(CHANNEL_SAMPLE_BATCH_LIMIT) {
-        emit(app, "session-channel-samples", samples);
+    for channels in split_frames(&sample_series, SAMPLE_FRAME_LIMIT) {
+        if let Err(error) = app.emit_samples(peer, &channels) {
+            log::warn!("Could not emit session-channel-samples: {error}");
+        }
     }
     if !output.logs.is_empty() {
         emit(app, "session-logs", output.logs);

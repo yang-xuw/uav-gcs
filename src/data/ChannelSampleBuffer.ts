@@ -190,15 +190,19 @@ export class ChannelSampleBuffer implements Iterable<ChannelSample> {
     return new ChannelSampleBuffer(chunks, this.offset, retained, this.timeOrdered);
   }
 
+  /** Appends interleaved timestamp/value pairs without creating sample objects. */
   appendNumeric(identity: SampleIdentity, numbers: Float64Array): ChannelSampleBuffer {
     if (numbers.length % 2) throw new Error('Expected timestamp/value pairs');
     if (!numbers.length) return this;
-    const chunks = [...this.chunks];
-    const last = chunks.at(-1);
+    const last = this.chunks.at(-1);
     const prefix = last && last.numbers.length < CHUNK_SIZE * 2 ? last : null;
     if (prefix && (prefix.identities.length !== 1 || !sameIdentity(prefix.identities[0], identity))) {
-      throw new Error('Numeric appends require a single channel identity');
+      // Finish a partial chunk of another identity with per-sample identity indices.
+      const fill = Math.min(numbers.length, CHUNK_SIZE * 2 - prefix.numbers.length);
+      return this.append(numericSamples(identity, numbers.subarray(0, fill)))
+        .appendNumeric(identity, numbers.subarray(fill));
     }
+    const chunks = [...this.chunks];
     const prefixLength = prefix?.numbers.length ?? 0;
     let consumed = 0;
     if (prefix) chunks.pop();
@@ -220,6 +224,14 @@ export class ChannelSampleBuffer implements Iterable<ChannelSample> {
     }
     return new ChannelSampleBuffer(chunks, this.offset, this.length + numbers.length / 2, ordered);
   }
+}
+
+function numericSamples(identity: SampleIdentity, numbers: Float64Array): ChannelSample[] {
+  const samples: ChannelSample[] = [];
+  for (let index = 0; index < numbers.length; index += 2) {
+    samples.push({ ...identity, timestampMs: numbers[index], value: numbers[index + 1] });
+  }
+  return samples;
 }
 
 function timestampsOrdered(samples: readonly ChannelSample[]): boolean {

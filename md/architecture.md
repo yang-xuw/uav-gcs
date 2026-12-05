@@ -25,9 +25,9 @@ flowchart TD
 
 Vehicle Logs 根据已确认的设备类型选择协议：Hammer 使用 `protocol/mavlink/ftp/` 的目录分页、串行请求及 burst 下载，PX4 使用原有 LOG 消息。两者共用偏移缺口统计、本地临时文件和进度事件。FTP 按目录中的原始名称操作 `@MAV_LOG`，UI 的 `logId` 仅用于关联目录项，不代表飞控文件编号。打开后固定设备地址和 FTP session；收齐字节并确认关闭后才发布完成事件。前端命令保留连接代次和 peer，目录及进度保留 system/component；断开时中止任务并清理临时文件，不能将旧目录项的本地路径复用给另一设备或文件。
 
-HLOG 的 `schema.rs` 解析内嵌格式与记录，解析器分批输出全部数值样本；`messages.rs` 按需读取原始消息详情。ULG 的 `schema.rs` 负责嵌套字段解码，`flight.rs` 负责飞行概览派生通道。Bootloader 的 `wire.rs`、`detection.rs`、`flash.rs` 分别负责线协议、发现设备、刷写流程。
+HLOG 的 `schema.rs` 解析内嵌格式，并为每个数值字段一次生成通道键；解析器分批输出全部数值样本，最终消息摘要在文件结束时由各类记录的最新值生成；`messages.rs` 按需读取原始消息详情。ULG 的 `schema.rs` 负责嵌套字段解码，`layout.rs` 为每个订阅一次展开嵌套格式、生成通道键与飞行概览派生通道，之后每条记录只读取数值；无法按布局读取的记录（截断、未知嵌套类型等）交给 `messages.rs` 的精确解码，由其报告原因。最新记录保存原始字节，文件结束时以精确解码生成消息摘要。`flight.rs` 以声明式表格描述派生通道，两条路径共用。HLG 的 `layout.rs` 在 schema 校验后为每个主题一次展开嵌套类型，记录各标量的偏移、通道键和单位；加载、历史查询和文件结束摘要共用这份布局，每条记录只读取数值，不再逐条生成消息。解析器按通道分组输出采样（`protocol/samples.rs`），事件边界无需再逐点分组。Bootloader 的 `wire.rs`、`detection.rs`、`flash.rs` 分别负责线协议、发现设备、刷写流程。
 
-`session/events.rs` 是事件边界：在这里补上 session/peer 标识、给通道和消息键加来源前缀、批量发送。通用 worker 不需要知道参数表或日志目录的字段。
+`session/events.rs` 是事件边界：在这里补上 session/peer 标识、给通道和消息键加来源前缀、批量发送。通用 worker 不需要知道参数表或日志目录的字段。数值采样在这里按通道分组，由 `session/sample_frame.rs` 编码为二进制帧；文件加载时 `file_source.rs` 先合并相邻的解析批次，使每帧接近 64K 个采样。
 
 ## 一次连接或关闭
 
@@ -42,7 +42,7 @@ Rust 管理器负责定义和 worker 注册；worker 独占 transport、解析�
 
 前端收到生命周期事件时，先提交此前排队的数据批次，再改变状态。这样 `ready` 对应前面的采样已经进入 Store，重新加载也不会把旧批次追加到已清空的缓存。所有事件 reducer 忽略已经删除的会话。关闭期间拒绝重新连接，重复关闭共用同一次清理；较早的异步操作失败不会覆盖后来操作的状态。
 
-所有会话事件通过同一个 `session-event` IPC 入口发送，信封为 `{ sessionId, generation, name, payload, deliveryId? }`。`generation` 来自后端 worker ID；前端拒绝旧代次事件，接收新代次前提交已有批次。非状态事件的 `deliveryId` 用于应用后确认，约束后端到前端的积压；旧事件也归还额度。原始帧 ID 包含代次，保留跨连接历史时不会重号。`lifecycleState.ts` 集中定义开始、停止和删除时的清理规则；删除覆盖从初始状态派生的全部会话映射。
+所有会话事件经同一个有序的 Tauri Channel 发送：页面启动时 `SessionBridge` 调用一次 `subscribe_session_events`，页面重载后的新订阅替换旧订阅，并释放旧页面无法确认的额度。Tauri 事件会把 JSON 作为脚本在 WebView 主线程执行，大文件的逐点对象因此非常慢；Channel 让大载荷经 IPC 协议传输，并按发送顺序交付 JSON 与二进制消息，`ready` 等状态仍排在之前的采样之后。JSON 事件的信封为 `{ sessionId, generation, name, payload, deliveryId? }`。`session-channel-samples` 是二进制帧，头部携带同样的会话、代次、确认 ID 和 peer，随后按通道存放小端 Float64 时间戳/值对，布局见 `sample_frame.rs`；`services/channelSampleFrame.ts` 解码后由 `ChannelSampleBuffer.appendNumeric` 直接复制进数值块，不为每个采样创建对象。`generation` 来自后端 worker ID；前端拒绝旧代次事件，接收新代次前提交已有批次。非状态事件的 `deliveryId` 用于应用后确认，约束后端到前端的积压；旧事件也归还额度。原始帧 ID 包含代次，保留跨连接历史时不会重号。`lifecycleState.ts` 集中定义开始、停止和删除时的清理规则；删除覆盖从初始状态派生的全部会话映射。
 
 ## 三种会话来源
 
@@ -58,7 +58,7 @@ Rust 管理器负责定义和 worker 注册；worker 独占 transport、解析�
 
 ## 日志消息历史
 
-ULG、HLOG、HLG 共用 `protocol/message_history.rs` 的记录索引，按消息键保存原始微秒时间戳和文件偏移。解析完成后，仅对发生乱序的消息类型排序；相同时间戳按文件顺序排列。ULG 在最终消息摘要中携带每种消息及实例的实际 `recordCount`，前端不再把每个摘要算作一条消息。
+ULG、HLOG、HLG 共用 `protocol/message_history.rs` 的记录索引，按消息键保存原始微秒时间戳和文件偏移。解析完成后，仅对发生乱序的消息类型排序；相同时间戳按文件顺序排列。ULG 与 HLG 在最终消息摘要中携带每种消息（ULG 含实例）的实际 `recordCount`，前端不再把每个摘要算作一条消息；HLG 的丢失记录（`hlg.loss`）仍逐条发布。
 
 `query_session_message` 接收会话、连接代次、消息键，以及记录序号或时间戳。管理器检查文件 worker 和代次，文件 worker 通过 `ProtocolAdapter::query_message` 读取一条记录。按时间查询选择不晚于请求时刻的最后一条，超出范围时落到首尾。读取前检查源文件长度和修改时间，文件丢失或变化时返回明确错误。
 

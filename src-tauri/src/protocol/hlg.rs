@@ -1,7 +1,8 @@
+mod layout;
 mod messages;
 mod parameters;
 use super::message_history::MessageHistoryIndex;
-use messages::decode_topic;
+use layout::TopicLayout;
 use parameters::{decode_parameter, Snapshot};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ use crate::protocol::{
     InputCloseOutput, InputCompleteness, ProtocolAdapter, ProtocolOutput, ProtocolTxRequest,
 };
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
+    ChannelDescriptor, DecodedField, DecodedMessage, LogLevel, SessionLogEntry,
 };
 
 const MAGIC: &[u8; 4] = b"HLG\0";
@@ -57,9 +58,9 @@ struct FieldDef {
 }
 
 struct ValidSchema {
-    records: HashMap<u16, RecordDef>,
-    types: HashMap<String, TypeDef>,
-    payload_sizes: HashMap<u16, usize>,
+    /// Topic layouts in schema order; parser state is indexed the same way.
+    topics: Vec<TopicLayout>,
+    indices: HashMap<u16, usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -168,8 +169,8 @@ impl ValidSchema {
         for name in types.keys() {
             type_size(name, &types, &mut HashSet::new())?;
         }
-        let mut records = HashMap::new();
-        let mut payload_sizes = HashMap::new();
+        let mut layouts = Vec::new();
+        let mut indices = HashMap::new();
         let mut topics = HashSet::new();
         for record in schema.records {
             if record.id == 0 || record.id > 65_532 || record.topic.is_empty() {
@@ -187,18 +188,47 @@ impl ValidSchema {
                     record.topic
                 ));
             }
-            let size = type_size(&record.type_name, &types, &mut HashSet::new())?;
-            let id = record.id;
-            if records.insert(id, record).is_some() {
+            type_size(&record.type_name, &types, &mut HashSet::new())?;
+            if indices.insert(record.id, layouts.len()).is_some() {
                 return Err("HLG schema has a duplicate record ID".into());
             }
-            payload_sizes.insert(id, size);
+            layouts.push(TopicLayout::new(
+                record.id,
+                &record.topic,
+                &record.type_name,
+                &types,
+            )?);
         }
         Ok(Self {
-            records,
-            types,
-            payload_sizes,
+            topics: layouts,
+            indices,
         })
+    }
+
+    fn topic(&self, id: u16) -> Option<&TopicLayout> {
+        self.indices.get(&id).map(|&index| &self.topics[index])
+    }
+}
+
+/// Load state of one topic. A large log has millions of records, so each one
+/// only reads its values and appends them.
+#[derive(Default)]
+struct TopicState {
+    /// Per leaf: whether its channel has been announced.
+    announced: Vec<bool>,
+    /// The parser batch whose sample series `slots` index.
+    slots_batch: u64,
+    slots: Vec<usize>,
+    values: Vec<f64>,
+    /// The latest record's payload, decoded again for the end-of-file summary.
+    latest: Option<Vec<u8>>,
+}
+
+impl TopicState {
+    fn memory_bytes(&self) -> usize {
+        64 + self.announced.capacity()
+            + (self.slots.capacity() + self.values.capacity()) * 8
+            + self.latest.as_ref().map_or(0, Vec::capacity)
     }
 }
 
@@ -214,6 +244,10 @@ pub struct HlgAdapter {
     state: State,
     buf: Vec<u8>,
     schema: Option<ValidSchema>,
+    /// One entry per topic of `schema`, in schema order.
+    topics: Vec<TopicState>,
+    /// Counts `on_rx` calls; each returns a new set of sample series.
+    batch: u64,
     start_boot_us: u64,
     buf_file_offset: u64,
     history: MessageHistoryIndex,
@@ -228,6 +262,8 @@ impl HlgAdapter {
             state: State::Header,
             buf: Vec::new(),
             schema: None,
+            topics: Vec::new(),
+            batch: 0,
             start_boot_us: 0,
             buf_file_offset: 0,
             history: MessageHistoryIndex::default(),
@@ -287,7 +323,6 @@ impl HlgAdapter {
             return;
         }
         let payload = &record[4..4 + length];
-        let first_message = output.decoded_messages.len();
         let result = match id {
             0 => {
                 if self.snapshot.take().is_some() {
@@ -298,7 +333,9 @@ impl HlgAdapter {
                         "HLG parameter snapshot was interrupted".into(),
                     );
                 }
-                self.parse_loss(payload, output)
+                self.parse_loss(payload, output).map(|timestamp_us| {
+                    self.history.push("hlg.loss", timestamp_us, file_offset);
+                })
             }
             65_534 => self.parse_snapshot_header(payload, file_offset, output),
             65_533 => self.parse_parameter(payload, output),
@@ -327,21 +364,9 @@ impl HlgAdapter {
                         "HLG parameter snapshot was interrupted".into(),
                     );
                 }
-                self.parse_topic(id, payload, output)
+                self.parse_topic(id, payload, file_offset, output)
             }
         };
-        if result.is_ok() {
-            for message in &output.decoded_messages[first_message..] {
-                let timestamp = message
-                    .meta
-                    .as_ref()
-                    .and_then(|meta| meta["timestampUs"].as_str())
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(message.timestamp_ms * 1000);
-                self.history
-                    .push(&message.message_key, timestamp, file_offset);
-            }
-        }
         if let Err(error) = result {
             self.partial = true;
             if id == 65_533 {
@@ -355,48 +380,93 @@ impl HlgAdapter {
         &mut self,
         id: u16,
         payload: &[u8],
+        file_offset: u64,
         output: &mut ProtocolOutput,
     ) -> Result<(), String> {
         let schema = self
             .schema
             .as_ref()
             .expect("schema is valid before records");
-        let Some(decoded) = decode_topic(schema, id, payload, self.start_boot_us)? else {
+        let Some(&index) = schema.indices.get(&id) else {
             return Ok(());
         };
-        let key = &decoded.message.message_key;
-        let timestamp_ms = decoded.timestamp_us as f64 / 1000.0;
-        for (channel_key, value, unit) in decoded.numbers {
-            if self.known_channels.insert(channel_key.clone()) {
-                let local_key = channel_key
-                    .strip_prefix(&format!("{key}."))
-                    .unwrap_or(&channel_key);
-                output.new_channels.push(ChannelDescriptor {
-                    session_id: String::new(),
-                    peer_id: None,
-                    peer_addr: None,
-                    channel_key: channel_key.clone(),
-                    display_name: local_key.to_owned(),
-                    unit: unit.clone(),
-                    source_message_name: Some(key.clone()),
-                    source_field_key: Some(local_key.to_owned()),
-                    tags: Some(vec!["hlg".into()]),
-                });
-            }
-            output.channel_samples.push(ChannelSample {
-                session_id: String::new(),
-                peer_id: None,
-                peer_addr: None,
-                timestamp_ms,
-                channel_key,
-                value,
-            });
+        let layout = &schema.topics[index];
+        let state = &mut self.topics[index];
+        let timestamp_us = layout.decode(payload, self.start_boot_us, &mut state.values)?;
+        self.history
+            .push(&layout.message_key, timestamp_us, file_offset);
+        let latest = state.latest.get_or_insert_with(Vec::new);
+        latest.clear();
+        latest.extend_from_slice(payload);
+
+        if state.slots_batch != self.batch {
+            state.slots_batch = self.batch;
+            state.slots.clear();
+            state.slots.extend(
+                layout
+                    .leaves
+                    .iter()
+                    .map(|leaf| output.channel_samples.slot(&leaf.channel_key)),
+            );
         }
-        output.decoded_messages.push(decoded.message);
+        let timestamp_ms = timestamp_us as f64 / 1000.0;
+        for (index, leaf) in layout.leaves.iter().enumerate() {
+            let value = state.values[index];
+            // Values that are not finite remain visible as message text only.
+            if !value.is_finite() {
+                continue;
+            }
+            if !state.announced[index] {
+                state.announced[index] = true;
+                if self.known_channels.insert(leaf.channel_key.clone()) {
+                    output.new_channels.push(ChannelDescriptor {
+                        session_id: String::new(),
+                        peer_id: None,
+                        peer_addr: None,
+                        channel_key: leaf.channel_key.clone(),
+                        display_name: leaf.local_key.clone(),
+                        unit: leaf.unit.clone(),
+                        source_message_name: Some(layout.message_key.clone()),
+                        source_field_key: Some(leaf.local_key.clone()),
+                        tags: Some(vec!["hlg".into()]),
+                    });
+                }
+            }
+            output
+                .channel_samples
+                .push_to(state.slots[index], timestamp_ms, value);
+        }
         Ok(())
     }
 
-    fn parse_loss(&self, payload: &[u8], output: &mut ProtocolOutput) -> Result<(), String> {
+    /// One summary message per topic: its latest record and record count.
+    fn latest_messages(&self) -> Vec<DecodedMessage> {
+        let Some(schema) = &self.schema else {
+            return Vec::new();
+        };
+        let mut values = Vec::new();
+        schema
+            .topics
+            .iter()
+            .zip(&self.topics)
+            .filter_map(|(layout, state)| {
+                let timestamp_us = layout
+                    .decode(state.latest.as_ref()?, self.start_boot_us, &mut values)
+                    .ok()?;
+                let mut message = layout.message(timestamp_us, &values);
+                if let Some(meta) = message.meta.as_mut().and_then(|meta| meta.as_object_mut()) {
+                    meta.insert(
+                        "recordCount".into(),
+                        self.history.count(&layout.message_key).into(),
+                    );
+                }
+                Some(message)
+            })
+            .collect()
+    }
+
+    /// Returns the loss record's source time in microseconds.
+    fn parse_loss(&self, payload: &[u8], output: &mut ProtocolOutput) -> Result<u64, String> {
         if payload.len() != 16 {
             return Err("HLG loss record must contain 16 bytes".into());
         }
@@ -423,7 +493,7 @@ impl HlgAdapter {
             LogLevel::Warn,
             format!("HLG lost {count} records for topic ID {affected_id} (reason {reason})"),
         );
-        Ok(())
+        Ok(timestamp_us)
     }
 
     fn parse_snapshot_header(
@@ -514,27 +584,16 @@ impl ProtocolAdapter for HlgAdapter {
             })
             + self.schema.as_ref().map_or(0, |schema| {
                 schema
-                    .types
-                    .values()
-                    .map(|definition| {
-                        256 + definition.name.capacity()
-                            + definition
-                                .fields
-                                .iter()
-                                .map(|field| {
-                                    128 + field.name.capacity()
-                                        + field.type_name.capacity()
-                                        + field.comment.capacity()
-                                })
-                                .sum::<usize>()
-                    })
+                    .topics
+                    .iter()
+                    .map(TopicLayout::memory_bytes)
                     .sum::<usize>()
-                    + schema
-                        .records
-                        .values()
-                        .map(|record| 256 + record.topic.capacity() + record.type_name.capacity())
-                        .sum::<usize>()
             })
+            + self
+                .topics
+                .iter()
+                .map(TopicState::memory_bytes)
+                .sum::<usize>()
     }
     fn on_rx(&mut self, bytes: &[u8], _timestamp_ms: u64) -> ProtocolOutput {
         if matches!(self.state, State::Failed(_) | State::Ended) {
@@ -565,6 +624,14 @@ impl ProtocolAdapter for HlgAdapter {
                     }
                     match ValidSchema::parse(&self.buf[..size]) {
                         Ok(schema) => {
+                            self.topics = schema
+                                .topics
+                                .iter()
+                                .map(|layout| TopicState {
+                                    announced: vec![false; layout.leaves.len()],
+                                    ..TopicState::default()
+                                })
+                                .collect();
                             self.schema = Some(schema);
                             self.buf.drain(..size);
                             self.buf_file_offset += size as u64;
@@ -582,37 +649,47 @@ impl ProtocolAdapter for HlgAdapter {
         if !matches!(self.state, State::Records) {
             return output;
         }
+        self.batch += 1;
+        // Records are read in place and the buffer is shifted once per batch.
+        let mut buf = std::mem::take(&mut self.buf);
+        let mut offset = 0;
         let mut parsed = 0;
-        while parsed < MAX_RECORDS_PER_RX && self.buf.len() >= 4 {
-            let length = le_u16(&self.buf[2..4]) as usize;
+        while parsed < MAX_RECORDS_PER_RX && buf.len() - offset >= 4 {
+            let length = le_u16(&buf[offset + 2..offset + 4]) as usize;
             if length > MAX_PAYLOAD_SIZE {
                 self.fail(
                     &mut output,
                     format!("HLG record payload exceeds {MAX_PAYLOAD_SIZE} bytes"),
                 );
-                break;
+                return output;
             }
             let total = length + 8;
-            if self.buf.len() < total {
+            if buf.len() - offset < total {
                 break;
             }
-            let record = self.buf.drain(..total).collect::<Vec<_>>();
-            self.parse_record(&record, self.buf_file_offset, &mut output);
+            self.parse_record(
+                &buf[offset..offset + total],
+                self.buf_file_offset,
+                &mut output,
+            );
             self.buf_file_offset += total as u64;
+            offset += total;
             parsed += 1;
             if matches!(self.state, State::Ended) {
-                if !self.buf.is_empty() {
+                if offset < buf.len() {
                     self.partial = true;
                     Self::log(
                         &mut output,
                         LogLevel::Warn,
                         "HLG data follows the end marker".into(),
                     );
-                    self.buf.clear();
+                    offset = buf.len();
                 }
                 break;
             }
         }
+        buf.drain(..offset);
+        self.buf = buf;
         output
     }
 
@@ -645,11 +722,7 @@ impl ProtocolAdapter for HlgAdapter {
     fn on_input_closed(&mut self) -> Result<InputCloseOutput, String> {
         let mut output = ProtocolOutput::new();
         while self.has_pending_input() {
-            let batch = self.on_rx(&[], 0);
-            output.decoded_messages.extend(batch.decoded_messages);
-            output.new_channels.extend(batch.new_channels);
-            output.channel_samples.extend(batch.channel_samples);
-            output.logs.extend(batch.logs);
+            output.append(self.on_rx(&[], 0));
         }
         match &self.state {
             State::Failed(error) => return Err(error.clone()),
@@ -682,6 +755,9 @@ impl ProtocolAdapter for HlgAdapter {
             );
         }
         self.history.finalize();
+        let mut messages = self.latest_messages();
+        messages.sort_by(|left, right| left.message_key.cmp(&right.message_key));
+        output.decoded_messages.extend(messages);
         Ok(InputCloseOutput {
             output,
             completeness: if self.partial {
@@ -691,92 +767,6 @@ impl ProtocolAdapter for HlgAdapter {
             },
         })
     }
-}
-
-fn decode_type(
-    name: &str,
-    types: &HashMap<String, TypeDef>,
-    payload: &[u8],
-    offset: &mut usize,
-    prefix: &str,
-    root: bool,
-    timestamp_us: &mut u64,
-    fields: &mut Vec<DecodedField>,
-    numbers: &mut Vec<(String, f64, Option<String>)>,
-) -> Result<(), String> {
-    let definition = types
-        .get(name)
-        .ok_or_else(|| format!("Unknown HLG type {name}"))?;
-    for field in &definition.fields {
-        let count = field.array_length.unwrap_or(1);
-        let unit = field
-            .comment
-            .strip_prefix('[')
-            .and_then(|text| text.split_once(']'))
-            .map(|(unit, _)| unit.to_owned());
-        for index in 0..count {
-            let key = if field.array_length.is_some() {
-                format!("{prefix}.{}.{}", field.name, index + 1)
-            } else {
-                format!("{prefix}.{}", field.name)
-            };
-            if let Some(scalar) = Scalar::from_name(&field.type_name) {
-                let width = scalar.width();
-                let end = offset
-                    .checked_add(width)
-                    .ok_or("HLG payload offset overflow")?;
-                let bytes = payload
-                    .get(*offset..end)
-                    .ok_or("HLG payload is truncated")?;
-                *offset = end;
-                if root
-                    && field.array_length.is_none()
-                    && field.name == "timestamp"
-                    && matches!(scalar, Scalar::U64)
-                {
-                    *timestamp_us = le_u64(bytes);
-                }
-                if matches!(scalar, Scalar::Bool) {
-                    if bytes[0] > 1 {
-                        return Err(format!("Invalid HLG boolean field {key}"));
-                    }
-                    fields.push(DecodedField::Boolean {
-                        key: key.clone(),
-                        value: bytes[0] == 1,
-                    });
-                    numbers.push((key, bytes[0] as f64, unit.clone()));
-                } else {
-                    let value = scalar_value(scalar, bytes);
-                    if value.is_finite() {
-                        fields.push(DecodedField::Number {
-                            key: key.clone(),
-                            value,
-                            unit: unit.clone(),
-                        });
-                        numbers.push((key, value, unit.clone()));
-                    } else {
-                        fields.push(DecodedField::String {
-                            key,
-                            value: value.to_string(),
-                        });
-                    }
-                }
-            } else {
-                decode_type(
-                    &field.type_name,
-                    types,
-                    payload,
-                    offset,
-                    &key,
-                    false,
-                    timestamp_us,
-                    fields,
-                    numbers,
-                )?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn number(key: &str, value: f64) -> DecodedField {
@@ -813,14 +803,7 @@ fn le_u64(bytes: &[u8]) -> u64 {
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for byte in bytes {
-        crc ^= *byte as u32;
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
-        }
-    }
-    !crc
+    crc32fast::hash(bytes)
 }
 
 #[cfg(test)]

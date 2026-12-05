@@ -12,6 +12,7 @@ import { registerSpatialPlayback } from '@src/services/spatialPlayback';
 import { settleConfirmation, useConfirmDialogStore } from '@src/store/useConfirmDialogStore';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { parserDescriptors } from '../../fixtures/sessionContracts.generated';
+import { sampleBatches } from '../../fixtures/channelSamples';
 
 const desktop = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async original => ({
@@ -146,7 +147,7 @@ describe('MCP application tools', () => {
     const state = useSessionStore.getState();
     state.applyChannelDescriptors(['x', 'y', 'z'].map(axis => ({ sessionId: target.sessionId, peerId: 'sim', unit: 'm',
       channelKey: `pose.${axis}`, displayName: `Pose ${axis}`, sourceFieldKey: axis, sourceMessageName: 'pose' })));
-    state.applyChannelSamples([sample(1000, 1), sample(1000, 2), sample(1300, 3)]);
+    state.applyChannelSamples(sampleBatches([sample(1000, 1), sample(1000, 2), sample(1300, 3)]));
     await expect(run('channel_samples', { ...target, peerId: 'sim', channelKey: 'pose.x', fromMs: 1000, toMs: 1000 })).resolves.toMatchObject({
       timestampBasis: 'source', timestampUnit: 'ms', unit: 'm', items: [{ timestampMs: 1000, value: 1 }, { timestampMs: 1000, value: 2 }], nextOffset: null,
     });
@@ -195,7 +196,7 @@ describe('MCP application tools', () => {
     vi.stubGlobal('Worker', WorkerMock);
     armFlightSession({ kind: 'file', path: '/approved/data.hlg', readOnly: true }, { id: 'hlg' });
     const state = useSessionStore.getState();
-    state.applyChannelSamples([sample(1000, 1), sample(2000, 2), sample(3000, 3)]);
+    state.applyChannelSamples(sampleBatches([sample(1000, 1), sample(2000, 2), sample(3000, 3)]));
     await expect(run('plot_derived_upsert', { ...target, name: 'Double', unit: 'm', expression: 'A*2',
       inputs: [{ alias: 'A', channelKey: 'pose.x' }] })).resolves.toMatchObject({ channelKey: expect.stringContaining('$derived/') });
     const [definition] = useSessionStore.getState().plotUiBySession[target.sessionId].derivedChannels ?? [];

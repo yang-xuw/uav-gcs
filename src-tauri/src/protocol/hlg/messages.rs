@@ -1,67 +1,21 @@
-//! HLG topic decoding shared by streaming telemetry and single-record queries.
+//! Original HLG records, decoded for history queries.
 use super::*;
 use crate::protocol::message_history::RecordLayout;
 use crate::session::types::{SessionMessageQueryRequest, SessionMessageQueryResponse};
 
-pub(super) struct DecodedTopic {
-    pub timestamp_us: u64,
-    pub message: DecodedMessage,
-    pub numbers: Vec<(String, f64, Option<String>)>,
-}
-
+/// Decodes one topic record; `None` for a record ID the schema does not define.
 pub(super) fn decode_topic(
     schema: &ValidSchema,
     id: u16,
     payload: &[u8],
     start_boot_us: u64,
-) -> Result<Option<DecodedTopic>, String> {
-    let Some(definition) = schema.records.get(&id) else {
+) -> Result<Option<DecodedMessage>, String> {
+    let Some(layout) = schema.topic(id) else {
         return Ok(None);
     };
-    if payload.len() != schema.payload_sizes[&id] {
-        return Err(format!(
-            "HLG topic {} has the wrong payload length",
-            definition.topic
-        ));
-    }
-    let key = format!("hlg.{}", definition.topic);
-    let mut fields = Vec::new();
-    let mut numbers = Vec::new();
-    let mut offset = 0;
-    let mut timestamp_us = start_boot_us;
-    decode_type(
-        &definition.type_name,
-        &schema.types,
-        payload,
-        &mut offset,
-        &key,
-        true,
-        &mut timestamp_us,
-        &mut fields,
-        &mut numbers,
-    )?;
-    if offset != payload.len() {
-        return Err(format!(
-            "HLG topic {} did not consume its payload",
-            definition.topic
-        ));
-    }
-    Ok(Some(DecodedTopic {
-        timestamp_us,
-        message: DecodedMessage {
-            session_id: String::new(),
-            peer_id: None,
-            peer_addr: None,
-            message_key: key.clone(),
-            message_name: key,
-            timestamp_ms: timestamp_us / 1000,
-            fields,
-            meta: Some(
-                serde_json::json!({ "recordId": id, "timestampUs": timestamp_us.to_string() }),
-            ),
-        },
-        numbers,
-    }))
+    let mut values = Vec::new();
+    let timestamp_us = layout.decode(payload, start_boot_us, &mut values)?;
+    Ok(Some(layout.message(timestamp_us, &values)))
 }
 
 impl HlgAdapter {
@@ -95,16 +49,13 @@ impl HlgAdapter {
                     .pop()
                     .ok_or("Invalid HLG loss record")?
             }
-            _ => {
-                decode_topic(
-                    self.schema.as_ref().ok_or("HLG schema is unavailable")?,
-                    id,
-                    payload,
-                    self.start_boot_us,
-                )?
-                .ok_or("Unknown indexed HLG topic")?
-                .message
-            }
+            _ => decode_topic(
+                self.schema.as_ref().ok_or("HLG schema is unavailable")?,
+                id,
+                payload,
+                self.start_boot_us,
+            )?
+            .ok_or("Unknown indexed HLG topic")?,
         };
         selection.response(request, message)
     }

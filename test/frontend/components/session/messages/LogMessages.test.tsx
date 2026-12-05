@@ -7,6 +7,7 @@ import { useSessionStore } from '@src/store/useSessionStore';
 import { useToastStore } from '@src/store/useToastStore';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sampleBatches } from '../../../fixtures/channelSamples';
 
 const query = vi.hoisted(() => vi.fn());
 const copy = vi.fn();
@@ -52,9 +53,9 @@ afterEach(() => vi.useRealTimers());
 describe('unified log message inspector', () => {
   it('links incoming cursor changes, slider gestures and record stepping without a query feedback loop', async () => {
     const key = setup('hlog');
-    useSessionStore.getState().applyChannelSamples([1000.001, 1000.002, 3000].map((timestampMs, index) => ({
+    useSessionStore.getState().applyChannelSamples(sampleBatches([1000.001, 1000.002, 3000].map((timestampMs, index) => ({
       sessionId: 'log', channelKey: `${key}.value`, timestampMs, value: index + 1,
-    })));
+    }))));
     const analysis = getSessionAnalysis('log'); analysis.setLinked(true); analysis.seek(2);
     const view = render(<DecodedMessagesPanel sessionId="log" />); await flushRead();
     expect(screen.getByLabelText('Record position').textContent).toBe('2 / 3');
@@ -78,9 +79,9 @@ describe('unified log message inspector', () => {
       sessionId: 'log', channelKey: `${key}.value`, displayName: 'value',
       sourceMessageName: key, sourceFieldKey: 'value'
     }]);
-    useSessionStore.getState().applyChannelSamples([1000.001, 1000.002, 3000].map((timestampMs, index) => ({
+    useSessionStore.getState().applyChannelSamples(sampleBatches([1000.001, 1000.002, 3000].map((timestampMs, index) => ({
       sessionId: 'log', channelKey: `${key}.value`, timestampMs, value: index + 1,
-    })));
+    }))));
     render(<><ContextMenuHost /><DecodedMessagesPanel sessionId="log" /></>); await flushRead();
     fireEvent.change(screen.getByRole('slider'), { target: { value: '2000000' } }); await flushRead();
     fireEvent.contextMenu(screen.getByText('value', { selector: 'dt' }));

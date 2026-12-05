@@ -3,6 +3,7 @@ import { defaultConfig } from '@src/components/session/plot/flightOverviewPreset
 import type { ChannelDescriptor, DecodedMessage } from '@src/models/session';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { sampleBatches } from '../../../fixtures/channelSamples';
 
 beforeEach(() => useSessionStore.setState(useSessionStore.getInitialState(), true));
 
@@ -33,10 +34,10 @@ function setup(parser = 'hlog', peerId?: string): MessagePlotRequest {
     sessionGenerationById: { s: 4 }, sessionStatusById: { s: file ? 'ready' : 'connected' },
     sessionStartedAtMsById: { s: file ? 0 : 100000 }, channelDescriptorsBySession: { s: [channel] }
   });
-  state.applyChannelSamples([0, 10000].map(timestampMs => ({
+  state.applyChannelSamples(sampleBatches([0, 10000].map(timestampMs => ({
     sessionId: 's', peerId, channelKey: channel.channelKey,
     timestampMs: timestampMs + (file ? 0 : 100000), value: 1
-  })));
+  }))));
   return { message, field: message.fields[0], channel, generation: 4, ...(file ? { timestampUs: 5_000_123 } : {}) };
 }
 
@@ -115,7 +116,7 @@ describe('Messages to Plot', () => {
     const request = setup();
     useSessionStore.setState({ channelSamplesBySession: { s: {} } });
     expect(messageFieldChannel(request.message, request.field)).toBeNull();
-    useSessionStore.getState().applyChannelSamples([{ sessionId: 's', channelKey: request.channel.channelKey, timestampMs: 5000.123, value: 1 }]);
+    useSessionStore.getState().applyChannelSamples(sampleBatches([{ sessionId: 's', channelKey: request.channel.channelKey, timestampMs: 5000.123, value: 1 }]));
     addMessageFieldToPlot(request);
     expect(useSessionStore.getState().plotUiBySession.s.charts[0].viewState.x!.max).toBeGreaterThan(5.000123);
     useSessionStore.getState().removeSessionDef('s');

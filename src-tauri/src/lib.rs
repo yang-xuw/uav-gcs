@@ -37,6 +37,14 @@ struct SerialPortInfo {
 }
 
 #[tauri::command]
+fn subscribe_session_events(
+    state: State<'_, SessionManager>,
+    channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) {
+    state.subscribe_events(channel);
+}
+
+#[tauri::command]
 fn acknowledge_session_events(
     state: State<'_, SessionManager>,
     acknowledgements: Vec<EventAcknowledgement>,
@@ -561,6 +569,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_serial_ports,
+            subscribe_session_events,
             acknowledge_session_events,
             session_delivery_stats,
             automation::mcp_register_tools,

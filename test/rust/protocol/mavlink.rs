@@ -1,6 +1,7 @@
 use super::files::detect_remote_log_extension;
 use super::parameters::{decode_param_value, encode_param_value};
 use super::*;
+use crate::protocol::samples::tests::FrontendSample;
 
 #[test]
 fn message_interval_command_addresses_the_clicked_source() {
@@ -123,12 +124,16 @@ fn tuning_telemetry_fixture_matches_wire_decoding() {
         for channel in &mut output.new_channels {
             channel.session_id = "tuning".into();
         }
-        for sample in &mut output.channel_samples {
-            sample.session_id = "tuning".into();
-            sample.timestamp_ms = 100_000.0 + index as f64;
+        for sample in output.channel_samples.samples() {
+            samples.push(FrontendSample {
+                session_id: "tuning".into(),
+                peer_id: None,
+                timestamp_ms: 100_000.0 + index as f64,
+                channel_key: sample.channel_key.into(),
+                value: sample.value,
+            });
         }
         channels.extend(output.new_channels);
-        samples.extend(output.channel_samples);
         let mut message = output.decoded_messages.into_iter().next().unwrap();
         message.session_id = "tuning".into();
         message.timestamp_ms = 100_000 + index as u64;

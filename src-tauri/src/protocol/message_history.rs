@@ -21,6 +21,16 @@ struct TopicRecords {
     needs_sort: bool,
 }
 
+impl TopicRecords {
+    fn push(&mut self, location: RecordLocation) {
+        self.needs_sort |= self
+            .locations
+            .last()
+            .is_some_and(|last| last.timestamp_us > location.timestamp_us);
+        self.locations.push(location);
+    }
+}
+
 struct SourceFile {
     path: PathBuf,
     length: Option<u64>,
@@ -82,16 +92,19 @@ impl MessageHistoryIndex {
     }
 
     pub fn push(&mut self, key: &str, timestamp_us: u64, file_offset: u64) {
-        let topic = self.topics.entry(key.to_owned()).or_default();
-        topic.needs_sort |= topic
-            .locations
-            .last()
-            .is_some_and(|last| last.timestamp_us > timestamp_us);
-        topic.locations.push(RecordLocation {
+        self.ready = false;
+        let location = RecordLocation {
             timestamp_us,
             file_offset,
-        });
-        self.ready = false;
+        };
+        // Called for every record: copy the key only for a new topic.
+        if let Some(topic) = self.topics.get_mut(key) {
+            topic.push(location);
+            return;
+        }
+        let mut topic = TopicRecords::default();
+        topic.push(location);
+        self.topics.insert(key.to_owned(), topic);
     }
 
     pub fn finalize(&mut self) {

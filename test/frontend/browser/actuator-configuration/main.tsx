@@ -1,5 +1,5 @@
 import { mockIPC } from '@tauri-apps/api/mocks';
-import { emit } from '@tauri-apps/api/event';
+import { deliverSessionEvent, subscribeSessionEvents } from '../sessionEventStream';
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
 import { ArrowHelper, Camera, CircleGeometry, Mesh, Scene, Vector3 } from 'three';
@@ -46,7 +46,7 @@ if (overlappingOrigins) for (let index = 0; index < 4; index++) {
 }
 let readCount = 0, lastBatch: BatchRequest | null = null;
 const testCommands: ProtocolCommandRequest[] = [];
-const deliver = (event: SessionEvent) => emit('session-event', event);
+const deliver = (event: SessionEvent) => deliverSessionEvent(event);
 async function progress(patch: Partial<ParameterBatchProgress>) {
   const current = useSessionStore.getState().parameterBatchesBySession.actuators['local:2/1'];
   await deliver({ ...base, name: 'session-mavlink-param-batch', payload: [{ ...current, ...patch, timestampMs: Date.now() }] });
@@ -63,6 +63,7 @@ async function completeSave() {
   await progress({ state: 'complete', items: current.items.map(item => ({ ...item, state: 'verified' })) });
 }
 mockIPC(async (command, args) => {
+  if (subscribeSessionEvents(command, args)) return;
   if (command === 'list_parsers') return [];
   if (command === 'acknowledge_session_events') return;
   if (command !== 'send_session_protocol_command') throw new Error(`Unexpected preview command ${command}`);

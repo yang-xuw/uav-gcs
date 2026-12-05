@@ -116,14 +116,14 @@ fn fragmented_two_peer_protocol_streams_survive_one_peer_reconnecting() {
     let mut parser = registry::create_parser("line-csv").unwrap();
     let output = parser.on_rx(&buffer[..len], 0);
     assert_eq!(output.channel_samples.len(), 2);
-    assert_eq!(output.channel_samples.last().unwrap().value, 200.0);
+    assert_eq!(output.channel_samples.pairs("alt.1"), vec![(0.0, 200.0)]);
     parsers.insert(second.id.clone(), parser);
 
     a.write_all(b"100\n").unwrap();
     let (len, peer) = wait_for_data(&mut transport, &mut buffer);
     assert_eq!(peer.id, first.id);
     let output = parsers.get_mut(&peer.id).unwrap().on_rx(&buffer[..len], 0);
-    assert_eq!(output.channel_samples.last().unwrap().value, 100.0);
+    assert_eq!(output.channel_samples.pairs("alt.1"), vec![(0.0, 100.0)]);
 
     a.shutdown(Shutdown::Both).unwrap();
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -150,10 +150,8 @@ fn fragmented_two_peer_protocol_streams_survive_one_peer_reconnecting() {
         parser
             .on_rx(&buffer[..len], 0)
             .channel_samples
-            .last()
-            .unwrap()
-            .value,
-        300.0
+            .pairs("alt.1"),
+        vec![(0.0, 300.0)]
     );
     assert!(parsers.contains_key(&second.id));
 

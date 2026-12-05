@@ -7,12 +7,14 @@ mod memory;
 mod message_history;
 pub mod raw;
 pub mod registry;
+pub mod samples;
 pub mod ulg;
 
 use events::ProtocolEvent;
+pub use samples::{ChannelSamples, ChannelSeries};
 
 use crate::session::types::{
-    ChannelDescriptor, ChannelSample, DecodedMessage, ProtocolCommandRequest, SessionLogEntry,
+    ChannelDescriptor, DecodedMessage, ProtocolCommandRequest, SessionLogEntry,
 };
 
 // ---------------------------------------------------------------------------
@@ -23,7 +25,7 @@ use crate::session::types::{
 pub struct ProtocolOutput {
     pub decoded_messages: Vec<DecodedMessage>,
     pub new_channels: Vec<ChannelDescriptor>,
-    pub channel_samples: Vec<ChannelSample>,
+    pub channel_samples: ChannelSamples,
     pub logs: Vec<SessionLogEntry>,
     pub protocol_events: Vec<ProtocolEvent>,
     /// Byte frames to send through the transport (for on_idle-driven TX like
@@ -43,6 +45,16 @@ impl ProtocolOutput {
             && self.logs.is_empty()
             && self.protocol_events.is_empty()
             && self.pending_tx.is_empty()
+    }
+
+    /// Appends a later output; each kind of output keeps its order.
+    pub fn append(&mut self, other: ProtocolOutput) {
+        self.decoded_messages.extend(other.decoded_messages);
+        self.new_channels.extend(other.new_channels);
+        self.channel_samples.append(other.channel_samples);
+        self.logs.extend(other.logs);
+        self.protocol_events.extend(other.protocol_events);
+        self.pending_tx.extend(other.pending_tx);
     }
 }
 

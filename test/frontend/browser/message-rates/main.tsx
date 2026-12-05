@@ -1,5 +1,5 @@
-import { emit } from '@tauri-apps/api/event';
 import { mockIPC } from '@tauri-apps/api/mocks';
+import { deliverSessionEvent, subscribeSessionEvents } from '../sessionEventStream';
 import { createRoot } from 'react-dom/client';
 import '@src/index.css';
 import MavlinkDecodedPanel from '@src/components/session/mavlink/common/MavlinkDecodedPanel';
@@ -15,6 +15,7 @@ import { parserDescriptors } from '../../fixtures/sessionContracts.generated';
 
 const requests: ProtocolCommandRequest[] = [];
 mockIPC((command, args) => {
+  if (subscribeSessionEvents(command, args)) return;
   if (command === 'list_parsers') return parserDescriptors;
   if (command === 'acknowledge_session_events') return;
   if (command === 'send_session_protocol_command') {
@@ -63,7 +64,7 @@ const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
 async function response(state: MessageIntervalStatus['state'], message?: string) {
   const key = messageIntervalKey({ peerId: 'device', systemId: 7, componentId: 2, messageId: 200003 });
   const pending = useSessionStore.getState().messageIntervalsBySession[sid][key];
-  await emit('session-event', { sessionId: sid, generation: 0, name: 'session-mavlink-message-interval',
+  await deliverSessionEvent({ sessionId: sid, generation: 0, name: 'session-mavlink-message-interval',
     payload: [{ ...pending, state, message, timestampMs: Date.now() }] } satisfies SessionEvent);
   await settle();
 }

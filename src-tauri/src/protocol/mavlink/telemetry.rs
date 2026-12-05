@@ -83,14 +83,9 @@ impl MavlinkAdapter {
             String::new()
         };
         let channel_key = format!("mavlink.{}{address}.{}", name.to_uppercase(), key);
-        output.channel_samples.push(ChannelSample {
-            session_id: String::new(),
-            peer_id: None,
-            peer_addr: None,
-            timestamp_ms: timestamp_ms as f64,
-            channel_key: channel_key.clone(),
-            value: *value,
-        });
+        output
+            .channel_samples
+            .push(&channel_key, timestamp_ms as f64, *value);
         if self.known_channels.insert(channel_key.clone()) {
             output.new_channels.push(ChannelDescriptor {
                 session_id: String::new(),

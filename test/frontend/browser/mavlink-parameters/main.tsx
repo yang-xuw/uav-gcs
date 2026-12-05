@@ -1,5 +1,5 @@
 import { mockIPC } from '@tauri-apps/api/mocks';
-import { emit } from '@tauri-apps/api/event';
+import { deliverSessionEvent, subscribeSessionEvents } from '../sessionEventStream';
 import { createRoot } from 'react-dom/client';
 import '../../../../src/index.css';
 import WorkspaceSidebar from '../../../../src/components/WorkspaceSidebar';
@@ -22,12 +22,13 @@ let lastWrite: MavlinkParameterSetRequest | null = null;
 let refreshRequests = 0;
 let bulkProgressVerified = false;
 const base = { sessionId: 'params', generation: 0 };
-const deliver = (event: SessionEvent) => emit('session-event', event);
+const deliver = (event: SessionEvent) => deliverSessionEvent(event);
 async function activity(patch: Partial<ParameterActivity>) {
   await deliver({ ...base, name: 'session-mavlink-param-activity', payload: [{ sessionId: 'params', systemId: 2, componentId: 1,
     protocol: 'hammer', state: 'ready', received: data.filter(param => param.systemId === 2).length, total: data.filter(param => param.systemId === 2).length, timestampMs: Date.now(), ...patch }] });
 }
 mockIPC(async (command, args) => {
+  if (subscribeSessionEvents(command, args)) return;
   if (command === 'list_parsers') return [];
   if (command === 'acknowledge_session_events') return;
   if (command !== 'send_session_protocol_command') throw new Error(`Unexpected preview command ${command}`);

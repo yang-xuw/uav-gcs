@@ -2,19 +2,24 @@ import { useSessionEvents } from '@src/services/useSessionEvents';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sampleBatches } from '../fixtures/channelSamples';
 import { logParameterSnapshots } from '../fixtures/logParameters.generated';
 
-const events = vi.hoisted(() => new Map<string, (event: { payload: unknown; }) => void>());
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn((name: string, listener: (event: { payload: unknown; }) => void) => {
-    events.set(name, listener);
-    return Promise.resolve(() => events.delete(name));
+// The native session stream is one Tauri channel carrying JSON events and binary sample frames.
+const stream = vi.hoisted(() => ({ channel: null as { onmessage: (message: unknown) => void; } | null }));
+vi.mock('@tauri-apps/api/core', () => ({
+  Channel: class {
+    onmessage: (message: unknown) => void;
+    constructor(onmessage: (message: unknown) => void) { this.onmessage = onmessage; }
+  },
+  invoke: vi.fn(async (command: string, args?: { channel?: { onmessage: (message: unknown) => void; }; }) => {
+    if (command === 'subscribe_session_events') stream.channel = args!.channel!;
+    return [];
   }),
 }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue([]) }));
+const deliver = (message: unknown) => stream.channel!.onmessage(message);
 
 beforeEach(() => {
-  events.clear();
   useSessionStore.setState(useSessionStore.getInitialState(), true);
   useSessionStore.getState().addSession({
     id: 's',
@@ -28,7 +33,7 @@ describe('session event ordering', () => {
   it('rejects snapshot chunks from an earlier file load without mixing parameters across generations', async () => {
     renderHook(() => useSessionEvents());
     await act(async () => {});
-    const send = (generation: number, name: string, payload: unknown) => events.get('session-event')!({ payload: { sessionId: 's', generation, name, payload } });
+    const send = (generation: number, name: string, payload: unknown) => deliver({ sessionId: 's', generation, name, payload });
     const snapshot = { ...logParameterSnapshots[0], sessionId: 's' };
     act(() => {
       send(1, 'session-log-parameter-snapshot', { ...snapshot, totalCount: 9, offset: 0, parameters: snapshot.parameters.slice(0, 3) });
@@ -45,7 +50,7 @@ describe('session event ordering', () => {
   it('rejects shell output from a previous connection and clears it on reconnect', async () => {
     renderHook(() => useSessionEvents());
     await act(async () => { });
-    const send = (generation: number, name: string, payload: unknown) => events.get('session-event')!({ payload: { sessionId: 's', generation, name, payload } });
+    const send = (generation: number, name: string, payload: unknown) => deliver({ sessionId: 's', generation, name, payload });
     const chunk = (shellId: string) => [{ sessionId: 's', shellId, sequence: 1, data: [65] }];
     act(() => {
       send(1, 'session-mavlink-shell-output', chunk('old'));
@@ -59,22 +64,18 @@ describe('session event ordering', () => {
     renderHook(() => useSessionEvents());
     await act(async () => { });
     act(() => {
-      events.get('session-event')!({
-        payload: {
-          sessionId: 's',
-          generation: 1,
-          name: 'session-channel-samples',
-          payload: [{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 5 }],
-        }
+      deliver({
+        sessionId: 's',
+        generation: 1,
+        name: 'session-channel-samples',
+        payload: sampleBatches([{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 5 }]),
       });
       expect(useSessionStore.getState().channelSamplesBySession.s).toBeUndefined();
-      events.get('session-event')!({
-        payload: {
-          sessionId: 's',
-          generation: 1,
-          name: 'session-status',
-          payload: { sessionId: 's', status: 'ready' },
-        }
+      deliver({
+        sessionId: 's',
+        generation: 1,
+        name: 'session-status',
+        payload: { sessionId: 's', status: 'ready' },
       });
     });
     expect(useSessionStore.getState().channelSamplesBySession.s.v.at(-1)?.value).toBe(5);
@@ -85,21 +86,17 @@ describe('session event ordering', () => {
     renderHook(() => useSessionEvents());
     await act(async () => { });
     act(() => {
-      events.get('session-event')!({
-        payload: {
-          sessionId: 's',
-          generation: 1,
-          name: 'session-channel-samples',
-          payload: [{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 5 }],
-        }
+      deliver({
+        sessionId: 's',
+        generation: 1,
+        name: 'session-channel-samples',
+        payload: sampleBatches([{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 5 }]),
       });
-      events.get('session-event')!({
-        payload: {
-          sessionId: 's',
-          generation: 1,
-          name: 'session-status',
-          payload: { sessionId: 's', status: 'loading' },
-        }
+      deliver({
+        sessionId: 's',
+        generation: 1,
+        name: 'session-status',
+        payload: { sessionId: 's', status: 'loading' },
       });
     });
     expect(useSessionStore.getState().channelSamplesBySession.s).toEqual({});
@@ -109,12 +106,12 @@ describe('session event ordering', () => {
 it('rejects delayed data and status from a previous connection generation', async () => {
   renderHook(() => useSessionEvents());
   await act(async () => { });
-  const send = (generation: number, name: string, payload: unknown) => events.get('session-event')!({ payload: { sessionId: 's', generation, name, payload } });
+  const send = (generation: number, name: string, payload: unknown) => deliver({ sessionId: 's', generation, name, payload });
   act(() => {
-    send(1, 'session-channel-samples', [{ sessionId: 's', channelKey: 'v', value: 1, timestampMs: 1 }]);
+    send(1, 'session-channel-samples', sampleBatches([{ sessionId: 's', channelKey: 'v', value: 1, timestampMs: 1 }]));
     send(2, 'session-status', { sessionId: 's', status: 'loading' });
-    send(2, 'session-channel-samples', [{ sessionId: 's', channelKey: 'v', value: 2, timestampMs: 2 }]);
-    send(1, 'session-channel-samples', [{ sessionId: 's', channelKey: 'v', value: 999, timestampMs: 3 }]);
+    send(2, 'session-channel-samples', sampleBatches([{ sessionId: 's', channelKey: 'v', value: 2, timestampMs: 2 }]));
+    send(1, 'session-channel-samples', sampleBatches([{ sessionId: 's', channelKey: 'v', value: 999, timestampMs: 3 }]));
     send(2, 'session-status', { sessionId: 's', status: 'ready' });
     send(1, 'session-status', { sessionId: 's', status: 'error', message: 'old failure' });
   });
@@ -128,13 +125,13 @@ it('rejects delayed data and status from a previous connection generation', asyn
 it('keeps mixed multi-peer batches isolated across reconnects and session removal', async () => {
   renderHook(() => useSessionEvents());
   await act(async () => { });
-  const send = (generation: number, name: string, payload: unknown) => events.get('session-event')!({ payload: { sessionId: 's', generation, name, payload } });
+  const send = (generation: number, name: string, payload: unknown) => deliver({ sessionId: 's', generation, name, payload });
   act(() => {
     for (let generation = 1; generation <= 20; generation++) {
       send(generation, 'session-status', { sessionId: 's', status: 'loading' });
-      send(generation, 'session-channel-samples', Array.from({ length: 4000 }, (_, i) => ({
+      send(generation, 'session-channel-samples', sampleBatches(Array.from({ length: 4000 }, (_, i) => ({
         sessionId: 's', peerId: `p${i % 4}`, channelKey: `peer:p${i % 4}:v`, timestampMs: i, value: generation,
-      })));
+      }))));
       send(generation, 'session-status', { sessionId: 's', status: 'ready' });
     }
   });
@@ -148,31 +145,38 @@ it('keeps mixed multi-peer batches isolated across reconnects and session remova
   act(() => {
     useSessionStore.getState().removeSessionDef('s');
     send(20, 'session-status', { sessionId: 's', status: 'ready' });
-    send(20, 'session-channel-samples', [{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 9 }]);
+    send(20, 'session-channel-samples', sampleBatches([{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 9 }]));
   });
   expect(useSessionStore.getState().channelSamplesBySession.s).toBeUndefined();
   expect(useSessionStore.getState().sessionGenerationById.s).toBeUndefined();
 });
 
 it('accepts the Rust-generated event contracts through the real frontend event bridge', async () => {
-  const { sessionEvents, sessionConfigs } = await import('../fixtures/sessionContracts.generated');
+  const { channelSampleFrames, sessionEvents, sessionConfigs } = await import('../fixtures/sessionContracts.generated');
   useSessionStore.getState().replaceSession(sessionConfigs[0]);
   renderHook(() => useSessionEvents());
   await act(async () => { });
   act(() => {
-    for (const payload of sessionEvents) events.get('session-event')!({ payload });
-    events.get('session-event')!({
-      payload: {
-        sessionId: 's',
-        generation: 2,
-        name: 'session-status',
-        payload: { sessionId: 's', status: 'connected' },
-      }
+    for (const payload of sessionEvents) deliver(payload);
+    for (const frame of channelSampleFrames) deliver(new Uint8Array(frame).buffer);
+    deliver({
+      sessionId: 's',
+      generation: 2,
+      name: 'session-status',
+      payload: { sessionId: 's', status: 'connected' },
     });
   });
   const state = useSessionStore.getState();
   expect(state.rawFramesBySession.s.at(0)?.frameId).toBe('2:1');
-  expect(state.channelSamplesBySession.s.v.at(0)?.value).toBe(1.25);
+  // One channel can continue across frames from different peers without losing identity.
+  expect(state.channelSamplesBySession.s.v.toArray()).toEqual([
+    { sessionId: 's', peerId: 'p', peerAddr: '127.0.0.1:1', channelKey: 'v', timestampMs: 1.125, value: 1.25 },
+    { sessionId: 's', channelKey: 'v', timestampMs: 2, value: 3.5 },
+  ]);
+  const temperature = state.channelSamplesBySession.s['peer:p:温度'].toArray();
+  expect(temperature.map(sample => sample.timestampMs)).toEqual([1000.001, 1000.002]);
+  expect(Object.is(temperature[0].value, -0)).toBe(true);
+  expect(temperature[1].value).toBe(5e-324);
   expect(state.decodedGroupsBySession.s.m.lastMessage.fields).toHaveLength(4);
   expect(Object.values(state.mavlinkParamsBySession.s)[0].name).toBe('GAIN');
   expect(state.mavlinkShellOutputBySession.s[0].data).toEqual([110, 115, 104, 62, 32]);
@@ -185,22 +189,18 @@ it('acknowledges telemetry only after the store has applied its batch', async ()
   await act(async () => { });
   vi.mocked(invoke).mockClear();
   act(() => {
-    events.get('session-event')!({
-      payload: {
-        sessionId: 's', generation: 1, deliveryId: 7,
-        name: 'session-channel-samples', payload: [{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 5 }]
-      }
+    deliver({
+      sessionId: 's', generation: 1, deliveryId: 7,
+      name: 'session-channel-samples', payload: sampleBatches([{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 5 }]),
     });
   });
   expect(invoke).not.toHaveBeenCalledWith('acknowledge_session_events', expect.anything());
   await act(async () => {
-    events.get('session-event')!({
-      payload: {
-        sessionId: 's',
-        generation: 1,
-        name: 'session-status',
-        payload: { sessionId: 's', status: 'ready' },
-      }
+    deliver({
+      sessionId: 's',
+      generation: 1,
+      name: 'session-status',
+      payload: { sessionId: 's', status: 'ready' },
     });
   });
   expect(useSessionStore.getState().channelSamplesBySession.s.v.at(0)?.value).toBe(5);
@@ -217,19 +217,16 @@ it('rejects a file over budget through its acknowledgement and discards later ba
   await act(async () => { });
   vi.mocked(invoke).mockClear();
   await act(async () => {
-    events.get('session-event')!({
-      payload: {
-        sessionId: 's', generation: 1, deliveryId: 8,
-        name: 'session-channel-samples', payload: Array.from({ length: 10000 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i }))
-      }
+    deliver({
+      sessionId: 's', generation: 1, deliveryId: 8,
+      name: 'session-channel-samples',
+      payload: sampleBatches(Array.from({ length: 10000 }, (_, i) => ({ sessionId: 's', channelKey: 'v', timestampMs: i, value: i }))),
     });
-    events.get('session-event')!({
-      payload: {
-        sessionId: 's',
-        generation: 1,
-        name: 'session-status',
-        payload: { sessionId: 's', status: 'ready' },
-      }
+    deliver({
+      sessionId: 's',
+      generation: 1,
+      name: 'session-status',
+      payload: { sessionId: 's', status: 'ready' },
     });
   });
   expect(useSessionStore.getState().sessionStatusById.s).toBe('error');
@@ -238,11 +235,9 @@ it('rejects a file over budget through its acknowledgement and discards later ba
     frontendCacheBytes: 0,
   });
   await act(async () => {
-    events.get('session-event')!({
-      payload: {
-        sessionId: 's', generation: 1, deliveryId: 9,
-        name: 'session-channel-samples', payload: [{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 999 }]
-      }
+    deliver({
+      sessionId: 's', generation: 1, deliveryId: 9,
+      name: 'session-channel-samples', payload: sampleBatches([{ sessionId: 's', channelKey: 'v', timestampMs: 1, value: 999 }]),
     });
   });
   expect(useSessionStore.getState().channelSamplesBySession.s).toBeUndefined();

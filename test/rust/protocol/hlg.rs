@@ -205,19 +205,10 @@ fn collect(
 ) -> (ProtocolOutput, InputCompleteness) {
     let mut all = ProtocolOutput::new();
     for chunk in bytes.chunks(chunk_size) {
-        let batch = adapter.on_rx(chunk, 0);
-        all.decoded_messages.extend(batch.decoded_messages);
-        all.new_channels.extend(batch.new_channels);
-        all.channel_samples.extend(batch.channel_samples);
-        all.logs.extend(batch.logs);
-        all.protocol_events.extend(batch.protocol_events);
+        all.append(adapter.on_rx(chunk, 0));
     }
     let close = adapter.on_input_closed().unwrap();
-    all.decoded_messages.extend(close.output.decoded_messages);
-    all.new_channels.extend(close.output.new_channels);
-    all.channel_samples.extend(close.output.channel_samples);
-    all.logs.extend(close.output.logs);
-    all.protocol_events.extend(close.output.protocol_events);
+    all.append(close.output);
     (all, close.completeness)
 }
 
@@ -233,6 +224,7 @@ fn decodes_chunked_schema_nested_fields_and_samples() {
     assert_eq!(message.timestamp_ms, 1234);
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .all(|sample| sample.timestamp_ms == 1234.567));
     assert!(message.fields.iter().any(|field| matches!(field,
@@ -240,6 +232,7 @@ fn decodes_chunked_schema_nested_fields_and_samples() {
     )));
     assert!(output
         .channel_samples
+        .samples()
         .iter()
         .any(|sample| sample.channel_key == "hlg.hammer.imu.accel.2" && sample.value == -2.5));
     assert!(output
@@ -247,6 +240,59 @@ fn decodes_chunked_schema_nested_fields_and_samples() {
         .iter()
         .any(|channel| channel.channel_key == "hlg.hammer.imu.accel.1"
             && channel.unit.as_deref() == Some("m/s^2")));
+}
+
+#[test]
+fn records_publish_samples_and_each_topic_one_summary_message() {
+    let mut bytes = file_prefix(SCHEMA.as_bytes());
+    bytes.extend(record(1, &imu_payload()));
+    let mut later = imu_payload();
+    later[..8].copy_from_slice(&2_000_000u64.to_le_bytes());
+    later[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+    bytes.extend(record(1, &later));
+    let mut invalid = imu_payload();
+    invalid[20] = 2; // state.armed is neither false nor true
+    bytes.extend(record(1, &invalid));
+    bytes.extend(record(65_535, &[]));
+    let (output, completeness) = collect(&mut HlgAdapter::new(), &bytes, 5);
+
+    assert_eq!(completeness, InputCompleteness::Partial);
+    assert!(output
+        .logs
+        .iter()
+        .any(|log| log.message == "Invalid HLG boolean field hlg.hammer.imu.state.armed"));
+    assert_eq!(
+        output.channel_samples.pairs("hlg.hammer.imu.accel.1"),
+        vec![(1234.567, 1.25)],
+        "NaN is not a sample and the invalid record contributes nothing"
+    );
+    assert_eq!(
+        output.channel_samples.pairs("hlg.hammer.imu.accel.2"),
+        vec![(1234.567, -2.5), (2000.0, -2.5)]
+    );
+    assert_eq!(
+        output
+            .new_channels
+            .iter()
+            .filter(|channel| channel.channel_key == "hlg.hammer.imu.accel.1")
+            .count(),
+        1
+    );
+
+    assert_eq!(output.decoded_messages.len(), 1);
+    let summary = &output.decoded_messages[0];
+    assert_eq!(summary.timestamp_ms, 2000);
+    let meta = summary.meta.as_ref().unwrap();
+    assert_eq!(meta["recordCount"], 2);
+    assert_eq!(meta["recordId"], 1);
+    assert_eq!(meta["timestampUs"], "2000000");
+    assert!(summary.fields.iter().any(|field| matches!(field,
+        DecodedField::String { key, value } if key == "hlg.hammer.imu.accel.1" && value == "NaN"
+    )));
+    assert!(summary.fields.iter().any(|field| matches!(field,
+        DecodedField::Number { key, value, unit } if key == "hlg.hammer.imu.state.count"
+            && *value == -17.0 && unit.is_none()
+    )));
 }
 
 #[test]
@@ -317,6 +363,11 @@ fn history_queries_include_topics_without_parameter_messages() {
     use crate::session::types::SessionMessageQueryRequest;
     let mut bytes = file_prefix(SCHEMA.as_bytes());
     bytes.extend(record(1, &imu_payload()));
+    let mut loss = 1_500_000u64.to_le_bytes().to_vec();
+    loss.extend(1u16.to_le_bytes());
+    loss.extend(2u16.to_le_bytes());
+    loss.extend(3u32.to_le_bytes());
+    bytes.extend(record(0, &loss));
     let mut parameter = 42u16.to_le_bytes().to_vec();
     parameter.push(2);
     parameter.extend(4u16.to_le_bytes());
@@ -351,6 +402,10 @@ fn history_queries_include_topics_without_parameter_messages() {
     let topic = parser.query_message(&request).unwrap();
     assert_eq!(topic.timestamp_us, 1_234_567);
     assert!(topic.message.fields.iter().any(|field| matches!(field, DecodedField::Boolean { key, value: true } if key.ends_with("state.armed"))));
+    request.message_key = "hlg.loss".into();
+    let loss = parser.query_message(&request).unwrap();
+    assert_eq!(loss.timestamp_us, 1_500_000);
+    assert!(loss.message.fields.iter().any(|field| matches!(field, DecodedField::Number { key, value, .. } if key == "hlg.loss.count" && *value == 3.0)));
     request.message_key = "hlg.parameter.GAIN".into();
     assert!(parser.query_message(&request).is_err());
     std::fs::remove_file(path).unwrap();

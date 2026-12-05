@@ -98,6 +98,16 @@ impl EventDelivery {
         self.wake.notify_all();
     }
 
+    /// A new subscriber replaces a page that can no longer acknowledge earlier events.
+    /// Release their credits so running workers do not stall until the timeout.
+    pub(crate) fn forget_in_flight(&self) {
+        let mut ledger = self.ledger.lock().unwrap();
+        ledger.flights.clear();
+        ledger.bytes = 0;
+        drop(ledger);
+        self.wake.notify_all();
+    }
+
     pub(crate) fn report_frontend_cache(&self, bytes: Option<usize>) {
         if let Some(bytes) = bytes {
             self.ledger.lock().unwrap().frontend_bytes = bytes;

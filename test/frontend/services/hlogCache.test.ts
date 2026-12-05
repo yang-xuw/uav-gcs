@@ -3,6 +3,7 @@ import type { ChannelDescriptor, ChannelSample, DecodedMessage, SessionLogEntry 
 import { useSessionStore } from '@src/store/useSessionStore';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
+import { sampleBatches } from '../fixtures/channelSamples';
 
 // Events exported by the ignored inspect_local_hlog Rust test, without a private log in the repository.
 it.skipIf(!process.env.UAV_GCS_HLOG_OUTPUT)('keeps the real HLOG parser output compact even with a 128 MiB budget', () => {
@@ -24,7 +25,7 @@ it.skipIf(!process.env.UAV_GCS_HLOG_OUTPUT)('keeps the real HLOG parser output c
   store.applyChannelDescriptors(events.descriptors);
   store.applyDecodedMessages(events.messages);
   for (let offset = 0; offset < events.samples.length; offset += 2000) {
-    store.applyChannelSamples(events.samples.slice(offset, offset + 2000));
+    store.applyChannelSamples(sampleBatches(events.samples.slice(offset, offset + 2000)));
   }
   store.applyLogs(events.logs);
   store.applySessionStatus({ sessionId, status: 'ready' });
