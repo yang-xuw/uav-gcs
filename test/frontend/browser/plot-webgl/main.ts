@@ -29,13 +29,24 @@ const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => res
 let plots: uPlot[] = [];
 let running = false;
 
-function plot(fixture: Fixture, gpu: boolean, host: HTMLElement): uPlot {
+/** Dense noise with isolated spikes and a NaN gap: far more samples than pixel columns. */
+function denseFixture(): Fixture {
+  const xs = Array.from({ length: 300_000 }, (_, index) => epoch + index * 0.0025);
+  const ys: (number | null)[] = xs.map((_, index) => Math.sin(index / 9000) + ((index * 7919) % 1000) / 2500);
+  ys[123_456] = 3;
+  ys[234_567] = -3;
+  for (let index = 150_000; index < 152_000; index++) ys[index] = NaN;
+  return { title: 'Dense samples: column extremes against every segment', xs, ys,
+    x: { min: epoch + 50, max: epoch + 700 }, y: { min: -3.5, max: 3.5 }, ordered: true, spanGaps: true };
+}
+
+function plot(fixture: Fixture, gpu: boolean, host: HTMLElement, paths?: uPlot.Series.PathBuilder): uPlot {
   const chart = new uPlot({ mode: 2, width: 500, height: 220, legend: { show: false }, cursor: { show: false },
     plugins: gpu ? [webglPlugin(fixture.ordered)] : [],
     scales: { x: { time: false, auto: false, range: [fixture.x.min, fixture.x.max] }, y: { auto: false, range: [fixture.y.min, fixture.y.max] } },
     axes: [{ show: false }, { show: false }],
     series: [{}, { stroke: '#34d399', width: 1.6, points: { show: false }, spanGaps: fixture.spanGaps,
-      paths: fixture.ordered ? uPlot.paths.linear!() : xyPathBuilder(false),
+      paths: paths ?? (fixture.ordered ? uPlot.paths.linear!() : xyPathBuilder(false)),
       facets: [{ scale: 'x', auto: false, sorted: fixture.ordered ? 1 : 0 }, { scale: 'y', auto: false, sorted: 0 }] }],
   }, [null, [fixture.xs, fixture.ys]] as unknown as uPlot.AlignedData, host);
   plots.push(chart);
@@ -93,6 +104,20 @@ async function run(): Promise<void> {
       results[fixtures[index].title] = score;
       if (score < 0.97) throw new Error(`Canvas/WebGL geometry mismatch: ${fixtures[index].title} (${score})`);
     }
+    // Drawing column extremes must cover the same pixels as drawing every segment.
+    const dense = denseFixture();
+    const denseTitle = document.createElement('h3'); denseTitle.textContent = dense.title; charts.append(denseTitle);
+    const denseRow = document.createElement('section'); charts.append(denseRow);
+    const everySegment = plot(dense, false, denseRow, xyPathBuilder(false));
+    const denseGpu = plot(dense, true, denseRow);
+    const denseCanvas = plot(dense, false, denseRow, xyPathBuilder(true));
+    await frame();
+    results.denseWebgl = Math.min(agreement(everySegment, denseGpu), agreement(denseGpu, everySegment));
+    results.denseCanvasFallback = Math.min(agreement(everySegment, denseCanvas), agreement(denseCanvas, everySegment));
+    if ((results.denseWebgl as number) < 0.97 || (results.denseCanvasFallback as number) < 0.97) {
+      throw new Error(`Dense column extremes differ from every segment (${results.denseWebgl}, ${results.denseCanvasFallback})`);
+    }
+    [everySegment, denseGpu, denseCanvas].forEach(chart => { chart.destroy(); plots.splice(plots.indexOf(chart), 1); });
     const moving = pairs[2];
     moving.forEach(chart => {
       chart.setData([null, [fixtures[2].xs, fixtures[2].ys.map(value => value === null ? null : 8 - value)]] as unknown as uPlot.AlignedData, false);

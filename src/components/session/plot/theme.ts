@@ -2,21 +2,11 @@ import uPlot from 'uplot';
 import type { PlotFieldOption } from '../../../models/plot';
 import { readMonoFontFamily } from '../../../services/theme';
 import { FALLBACK_SERIES_COLORS, PLOT_SERIES_COLOR_VARIABLES } from './constants';
-
-function lowerBound(values: ArrayLike<number>, value: number, upper: boolean): number {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (values[mid] < value || (upper && values[mid] === value)) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
+import { visiblePoints } from './lineDetail';
 
 /**
  * Canvas fallback for per-series data. NaN breaks a line; null spans it. Ordered X
- * draws only the visible window and one neighbour on each side.
+ * draws the points `visiblePoints` selects for the view, as the WebGL renderer does.
  */
 export function xyPathBuilder(orderedX: boolean): uPlot.Series.PathBuilder {
   return (plot, seriesIndex, firstIndex, lastIndex) =>
@@ -40,19 +30,12 @@ export function xyPathBuilder(orderedX: boolean): uPlot.Series.PathBuilder {
       ) => {
         const stroke = new Path2D();
         let pathStarted = false;
-        let first = firstIndex;
-        let last = lastIndex;
-        if (orderedX && xScale.min != null && xScale.max != null) {
-          first = Math.max(first, lowerBound(xValues, xScale.min, false) - 1);
-          last = Math.min(last, lowerBound(xValues, xScale.max, true));
-        }
-
-        for (let index = first; index <= last; index += 1) {
+        const visit = (index: number) => {
           const xValue = xValues[index];
           const yValue = yValues[index];
           if (!Number.isFinite(xValue) || yValue == null || !Number.isFinite(yValue)) {
             if (!series.spanGaps || Number.isNaN(yValue)) pathStarted = false;
-            continue;
+            return;
           }
 
           const x = xToPosition(xValue, xScale, xDimension, xOffset);
@@ -63,6 +46,13 @@ export function xyPathBuilder(orderedX: boolean): uPlot.Series.PathBuilder {
             moveTo(stroke, x, y);
             pathStarted = true;
           }
+        };
+
+        if (orderedX && xScale.min != null && xScale.max != null) {
+          const points = visiblePoints(xValues, yValues, xScale.min, xScale.max, xDimension, Boolean(series.spanGaps));
+          points.forEach(visit);
+        } else {
+          for (let index = firstIndex; index <= lastIndex; index += 1) visit(index);
         }
 
         return {

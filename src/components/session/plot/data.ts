@@ -1,6 +1,7 @@
 import type uPlot from 'uplot';
 import { ChannelSampleBuffer, type ChannelSampleMap, type SampleSeries } from '../../../data/ChannelSampleBuffer';
 import type { PlotAxisRange, TimelineMode } from '../../../models/plot';
+import { lowerBound, rangeExtent } from './lineDetail';
 import { boundedSampleWindow, sampleWindow } from './sampleWindow';
 import type { FacetedSeriesData } from './types';
 
@@ -110,74 +111,6 @@ export function findNearestUnsortedSeriesPoint(
   return nearestIndex < 0 ? null : { x: xs[nearestIndex], value: ys[nearestIndex]! };
 }
 
-const BLOCK_SIZE = 1024;
-interface ValueBlocks { min: Float64Array; max: Float64Array; }
-const valueBlocksCache = new WeakMap<readonly (number | null)[], ValueBlocks>();
-
-/** Minimum and maximum of each block of a plotted array, built once per array. */
-function valueBlocks(values: readonly (number | null)[]): ValueBlocks {
-  const cached = valueBlocksCache.get(values);
-  if (cached) return cached;
-  const count = Math.ceil(values.length / BLOCK_SIZE);
-  const blocks = { min: new Float64Array(count), max: new Float64Array(count) };
-  for (let block = 0; block < count; block += 1) {
-    let min = Infinity;
-    let max = -Infinity;
-    const end = Math.min(values.length, (block + 1) * BLOCK_SIZE);
-    for (let index = block * BLOCK_SIZE; index < end; index += 1) {
-      const value = values[index];
-      if (value == null || Number.isNaN(value)) continue;
-      if (value < min) min = value;
-      if (value > max) max = value;
-    }
-    blocks.min[block] = min;
-    blocks.max[block] = max;
-  }
-  valueBlocksCache.set(values, blocks);
-  return blocks;
-}
-
-/**
- * Widens `extent` by the values at indices `first` to `last` (exclusive), ignoring null
- * and NaN. Long ranges read whole blocks from a cached index, so zooming and panning a
- * large retained history stay proportional to its block count, not its sample count.
- */
-function widenExtent(values: readonly (number | null)[], first: number, last: number, extent: { min: number; max: number; }) {
-  const blocks = last - first > 2 * BLOCK_SIZE ? valueBlocks(values) : null;
-  let index = first;
-  while (index < last) {
-    if (blocks && index % BLOCK_SIZE === 0 && index + BLOCK_SIZE <= last) {
-      const block = index / BLOCK_SIZE;
-      if (blocks.min[block] < extent.min) extent.min = blocks.min[block];
-      if (blocks.max[block] > extent.max) extent.max = blocks.max[block];
-      index += BLOCK_SIZE;
-      continue;
-    }
-    const value = values[index++];
-    if (value == null || Number.isNaN(value)) continue;
-    if (value < extent.min) extent.min = value;
-    if (value > extent.max) extent.max = value;
-  }
-}
-
-/** The finite minimum and maximum of a whole plotted array, or null if it has none. */
-export function arrayExtent(values: readonly (number | null)[]): { min: number; max: number; } | null {
-  const extent = { min: Infinity, max: -Infinity };
-  widenExtent(values, 0, values.length, extent);
-  return extent.min <= extent.max ? extent : null;
-}
-
-function lowerBound(xs: readonly number[], value: number, upper = false): number {
-  let low = 0;
-  let high = xs.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (xs[mid] < value || (upper && xs[mid] === value)) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
-
 export function computeYRange(
   data: uPlot.AlignedData,
   selectedKeys: string[],
@@ -198,7 +131,13 @@ export function computeYRange(
         extent.min = Math.min(extent.min, value);
         extent.max = Math.max(extent.max, value);
       }
-      widenExtent(ys, lowerBound(xs, xMin), lowerBound(xs, xMax, true), extent);
+      // Long ranges read the cached block extremes, so zooming and panning a large
+      // retained history do not scan every sample.
+      const visible = rangeExtent(ys, lowerBound(xs, xMin), lowerBound(xs, xMax, true));
+      if (visible) {
+        extent.min = Math.min(extent.min, visible.min);
+        extent.max = Math.max(extent.max, visible.max);
+      }
       continue;
     }
     for (let pointIndex = 0; pointIndex < xs.length; pointIndex += 1) {

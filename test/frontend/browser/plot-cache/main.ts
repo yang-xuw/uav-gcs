@@ -4,6 +4,7 @@ import { ChannelSampleBuffer } from '../../../../src/data/ChannelSampleBuffer';
 import { PlotController } from '../../../../src/components/session/plot/PlotController';
 import type { PlotRuntime } from '../../../../src/components/session/plot/runtime';
 import { defaultConfig } from '../../../../src/components/session/plot/flightOverviewPreset';
+import { DETAIL_SAMPLES_PER_COLUMN } from '../../../../src/components/session/plot/lineDetail';
 
 interface Fixture { name: string; series: Record<string, [number, number][]>; }
 const contexts: WebGL2RenderingContext[] = [];
@@ -52,9 +53,14 @@ async function run() {
       const [xs] = data[index + 1] as unknown as number[][];
       assert(xs.length === map[fields[index].channelKey].length, 'The full view dropped source samples');
     }
-    let uploads = 0;
+    // Each frame uploads only the points drawn for its view, about four per pixel column.
+    let largestUpload = 0;
     const upload = gl.bufferSubData.bind(gl);
-    gl.bufferSubData = ((...args: Parameters<typeof gl.bufferSubData>) => { uploads++; return upload(...args); }) as typeof gl.bufferSubData;
+    gl.bufferSubData = ((...args: Parameters<typeof gl.bufferSubData>) => {
+      const source = args[2] as ArrayBufferView;
+      largestUpload = Math.max(largestUpload, source.byteLength);
+      return upload(...args);
+    }) as typeof gl.bufferSubData;
     const width = plot.scales.x.max! - plot.scales.x.min!;
     let narrowWidth = width;
     const durations: number[] = [];
@@ -70,8 +76,9 @@ async function run() {
     gl.bufferSubData = upload;
     result.zoomFrames = durations.length;
     result.meanTwoFramesMs = durations.reduce((a, b) => a + b, 0) / durations.length;
-    result.uploadsDuringZoom = uploads;
-    assert(uploads === 0, 'Zoom uploaded replacement sample buffers');
+    result.largestUploadBytes = largestUpload;
+    const limit = (DETAIL_SAMPLES_PER_COLUMN * Math.round(plot.bbox.width) + 2) * 16;
+    assert(largestUpload <= limit, `A zoom frame uploaded ${largestUpload} bytes; the width allows ${limit}`);
     const finalWidth = plot.scales.x.max! - plot.scales.x.min!;
     assert(narrowWidth < width / 2 && finalWidth > narrowWidth * 2, 'The view did not zoom in and back out');
     result.timeSpans = { full: width, narrow: narrowWidth, final: finalWidth };

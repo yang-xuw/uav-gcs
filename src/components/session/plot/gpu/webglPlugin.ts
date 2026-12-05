@@ -1,17 +1,29 @@
 import type uPlot from 'uplot';
 import { appendAppLog } from '../../../../store/useAppLogStore';
 import { getSeriesArrays } from '../data';
-import { visibleLineRuns } from './lineGeometry';
+import { visiblePoints } from '../lineDetail';
 import { acquireWebglRenderer, type GpuLine, type RendererLease } from './WebglLineRenderer';
+
+interface LineView { min: number; max: number; columns: number; }
 
 interface CachedLine {
   xs: number[];
   ys: (number | null)[];
   spanGaps: boolean;
+  /** The view an ordered series was packed for; unordered series pack every point once. */
+  view: LineView | null;
   line: GpuLine;
 }
 
-/** uPlot keeps axes, cursor and gestures; only the series paths use WebGL. */
+const sameView = (a: LineView | null, b: LineView | null) =>
+  a === b || (a !== null && b !== null && a.min === b.min && a.max === b.max && a.columns === b.columns);
+
+/**
+ * uPlot keeps axes, cursor and gestures; only the series paths use WebGL. Ordered series
+ * upload the points `visiblePoints` selects for the current view and width, so a frame
+ * costs about four points per pixel column however many samples the view holds. A Y-only
+ * change, such as Fixed Y panning, redraws the same buffer.
+ */
 export function webglPlugin(orderedX: boolean): uPlot.Plugin {
   let lease: RendererLease | null = null;
   let chart: uPlot | null = null;
@@ -71,21 +83,21 @@ export function webglPlugin(orderedX: boolean): uPlot.Plugin {
           if (!index || !series.show) return [];
           const [xs, ys] = getSeriesArrays(plot.data, index);
           const spanGaps = Boolean(series.spanGaps);
+          const view = orderedX ? { min: xMin, max: xMax, columns: width } : null;
           let cached = cache.get(series);
-          if (!cached || cached.xs !== xs || cached.ys !== ys || cached.spanGaps !== spanGaps) {
-            const line = renderer.upload(xs, ys, spanGaps, cached?.line);
-            cached = { xs, ys, spanGaps, line };
+          if (!cached || cached.xs !== xs || cached.ys !== ys || cached.spanGaps !== spanGaps || !sameView(cached.view, view)) {
+            const order = view ? visiblePoints(xs, ys, view.min, view.max, view.columns, spanGaps) : undefined;
+            const line = renderer.upload(xs, ys, spanGaps, cached?.line, order);
+            cached = { xs, ys, spanGaps, view, line };
             cache.set(series, cached);
           }
           return [{ series, index, cached }];
         });
         lines.forEach(({ series, index, cached }) => {
-          const xs = cached.xs;
-          const runs = visibleLineRuns(cached.line, xs, xMin, xMax, orderedX);
           const stroke = typeof series.stroke === 'function' ? series.stroke(plot, index) : series.stroke;
           if (typeof stroke !== 'string') throw new Error('Curve stroke requires Canvas.');
           const pixelRatio = plot.ctx.canvas.width / plot.width;
-          renderer.draw(cached.line, runs, { min: xMin, max: xMax }, { min: yMin, max: yMax },
+          renderer.draw(cached.line, { min: xMin, max: xMax }, { min: yMin, max: yMax },
             stroke, (series.width ?? 1.6) * pixelRatio, series.alpha ?? 1);
         });
         renderer.composite(plot.ctx, plot.bbox.left, plot.bbox.top);

@@ -1,11 +1,9 @@
+/** `count` segments, from packed point `first` to point `first + count`. */
 export interface LineRun { first: number; count: number; }
 
 export interface LineGeometry {
   origin: [number, number];
   extent: [number, number];
-  count: number;
-  // Dense series use the original X indices directly.
-  indices: Uint32Array | null;
   runs: LineRun[];
 }
 
@@ -16,20 +14,30 @@ export function splitCoordinate(value: number): [number, number] {
   return [high, Math.fround(value - high)];
 }
 
-export function packLine(xs: number[], ys: (number | null)[], spanGaps: boolean): LineGeometry & { vertices: Float32Array } {
-  const length = Math.min(xs.length, ys.length);
+/**
+ * Pack points relative to the first one as high/low Float32 pairs. `order` lists the
+ * source indices to draw (see lineDetail); without it every point is packed. NaN always
+ * breaks a line, other undrawable values only when gaps are not spanned.
+ */
+export function packLine(
+  xs: readonly number[],
+  ys: readonly (number | null)[],
+  spanGaps: boolean,
+  order?: readonly number[],
+): LineGeometry & { vertices: Float32Array } {
+  const length = order ? order.length : Math.min(xs.length, ys.length);
   const vertices = new Float32Array(length * 4);
-  const indices = new Uint32Array(length);
   const runs: LineRun[] = [];
   let origin: [number, number] = [0, 0];
   const extent: [number, number] = [0, 0];
   let count = 0;
   let first = 0;
   const finishRun = () => {
-    if (count > first) runs.push({ first, count: count - first });
+    if (count - first > 1) runs.push({ first, count: count - first - 1 });
     first = count;
   };
-  for (let index = 0; index < length; index++) {
+  for (let position = 0; position < length; position++) {
+    const index = order ? order[position] : position;
     const x = xs[index];
     const y = ys[index];
     if (!Number.isFinite(x) || y == null || !Number.isFinite(y)) {
@@ -49,35 +57,8 @@ export function packLine(xs: number[], ys: (number | null)[], spanGaps: boolean)
     vertices[offset + 1] = dx - xh;
     vertices[offset + 2] = yh;
     vertices[offset + 3] = dy - yh;
-    indices[count++] = index;
+    count++;
   }
   finishRun();
-  return { origin, extent, count, indices: count === length ? null : indices.subarray(0, count), runs, vertices: vertices.subarray(0, count * 4) };
-}
-
-/** Return segment ranges, retaining neighbours on both sides of a time viewport. */
-export function visibleLineRuns(line: LineGeometry, xs: number[], min: number, max: number, ordered: boolean): LineRun[] {
-  let first = 0;
-  let last = line.count - 1;
-  if (ordered && line.count) {
-    const xAt = (index: number) => xs[line.indices?.[index] ?? index];
-    if (xAt(last) < min || xAt(0) > max) return [];
-    const bound = (value: number, upper: boolean) => {
-      let low = 0;
-      let high = line.count;
-      while (low < high) {
-        const mid = (low + high) >>> 1;
-        if (xAt(mid) < value || (upper && xAt(mid) === value)) low = mid + 1;
-        else high = mid;
-      }
-      return low;
-    };
-    first = Math.max(0, bound(min, false) - 1);
-    last = Math.min(last, bound(max, true));
-  }
-  return line.runs.flatMap(run => {
-    const start = Math.max(first, run.first);
-    const end = Math.min(last, run.first + run.count - 1);
-    return end > start ? [{ first: start, count: end - start }] : [];
-  });
+  return { origin, extent, runs, vertices: vertices.subarray(0, count * 4) };
 }

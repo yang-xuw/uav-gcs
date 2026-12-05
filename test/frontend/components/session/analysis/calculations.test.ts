@@ -62,7 +62,7 @@ describe('calculated channels', () => {
     const data = new PlotSeriesCache().build({ derived, other }, ['derived', 'other'], '', 0, 'source-relative')!;
     const [xs, ys] = data[1] as unknown as number[][];
     expect(ys).toEqual([1, 2, NaN, 3, 4]);
-    expect(packLine(xs, ys, true).runs).toEqual([{ first: 0, count: 2 }, { first: 2, count: 2 }]);
+    expect(packLine(xs, ys, true).runs).toEqual([{ first: 0, count: 1 }, { first: 2, count: 1 }]);
   });
 });
 

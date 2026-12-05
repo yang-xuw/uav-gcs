@@ -1,4 +1,4 @@
-import { packLine, splitCoordinate, visibleLineRuns } from '@src/components/session/plot/gpu/lineGeometry';
+import { packLine, splitCoordinate } from '@src/components/session/plot/gpu/lineGeometry';
 import { expect, it } from 'vitest';
 
 it('preserves microsecond positions on long timelines without changing the source data', () => {
@@ -15,30 +15,34 @@ it('preserves microsecond positions on long timelines without changing the sourc
   const expected = xs[2] - xs[1];
   expect(Math.abs(gpuDelta - expected) / 0.001 * 2000).toBeLessThan(0.001);
   expect({ xs, ys }).toEqual(source);
-  expect(packed.indices).toBeNull();
-  expect(packed.count).toBe(xs.length);
+  expect(packed.vertices.length).toBe(xs.length * 4);
+  expect(packed.runs).toEqual([{ first: 0, count: 3 }]);
 });
 
-it('retains every finite point and honours gaps, duplicate X values and viewport neighbours', () => {
+it('honours gaps and duplicate X values as segment runs', () => {
   const xs = [0, 1, 1, 2, 3, 4, 5];
   const ys = [0, 1, 3, null, 5, 6, 7];
   const joined = packLine(xs, ys, true);
-  expect([...joined.indices!]).toEqual([0, 1, 2, 4, 5, 6]);
-  expect(visibleLineRuns(joined, xs, 1, 2, true)).toEqual([{ first: 0, count: 3 }]);
-  expect(visibleLineRuns(joined, xs, 2.1, 2.9, true)).toEqual([{ first: 2, count: 1 }]);
-  expect(visibleLineRuns(joined, xs, 6, 7, true)).toEqual([]);
-  const split = packLine(xs, ys, false);
-  expect(split.runs).toEqual([{ first: 0, count: 3 }, { first: 3, count: 3 }]);
-  expect(visibleLineRuns(split, xs, 0, 5, true)).toEqual([{ first: 0, count: 2 }, { first: 3, count: 2 }]);
+  expect(joined.vertices.length).toBe(6 * 4);
+  expect(joined.runs).toEqual([{ first: 0, count: 5 }]);
+  expect(packLine(xs, ys, false).runs).toEqual([{ first: 0, count: 2 }, { first: 3, count: 2 }]);
+  expect(packLine(xs, [0, 1, NaN, 3, 4, 5, 6], true).runs).toEqual([{ first: 0, count: 1 }, { first: 2, count: 3 }]);
 });
 
-it('preserves unordered XY segments and omits invalid or isolated points', () => {
+it('packs only the ordered points it is given, breaking at undrawable ones', () => {
+  const xs = [0, 1, 2, 3, 4, 5, 6];
+  const ys = [0, 9, 1, NaN, 2, 8, 3];
+  const packed = packLine(xs, ys, true, [0, 1, 3, 4, 6]);
+  expect([...packed.vertices].filter((_, index) => index % 4 === 0)).toEqual([0, 1, 4, 6]);
+  expect(packed.runs).toEqual([{ first: 0, count: 1 }, { first: 2, count: 1 }]);
+});
+
+it('omits invalid and isolated points of unordered XY data', () => {
   const xs = [3, 1, NaN, 5, 2, 9];
   const ys = [0, 1, 2, 3, Infinity, 4];
-  const line = packLine(xs, ys, false);
-  expect(visibleLineRuns(line, xs, 2, 3, false)).toEqual([{ first: 0, count: 1 }]);
-  expect(visibleLineRuns(packLine([], [], true), [], 0, 1, true)).toEqual([]);
-  expect(visibleLineRuns(packLine([1], [1], true), [1], 0, 2, true)).toEqual([]);
+  expect(packLine(xs, ys, false).runs).toEqual([{ first: 0, count: 1 }]);
+  expect(packLine([], [], true).runs).toEqual([]);
+  expect(packLine([1], [1], true).runs).toEqual([]);
 });
 
 it('rejects ranges that cannot be encoded, allowing a Canvas fallback', () => {

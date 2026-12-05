@@ -43,7 +43,7 @@ it('shares one context across charts, retains buffers and releases resources aft
   expect(gl.bufferData).toHaveBeenCalledOnce();
   expect(gl.bufferSubData).toHaveBeenCalledTimes(2);
   first.renderer.begin(800, 400);
-  first.renderer.draw(updated, [{ first: 0, count: 2 }], { min: 0, max: 2 }, { min: 0, max: 4 }, '#22d3ee', 1.6, 1);
+  first.renderer.draw(updated, { min: 0, max: 2 }, { min: 0, max: 4 }, '#22d3ee', 1.6, 1);
   expect(gl.drawArraysInstanced).toHaveBeenCalledWith(gl.TRIANGLES, 0, 6, 2);
   second.renderer.begin(400, 200);
   const destination = { save: vi.fn(), restore: vi.fn(), drawImage: vi.fn(), globalAlpha: 0.5 };
@@ -101,8 +101,8 @@ it('rejects a zoom that would overflow GPU coordinates instead of drawing missin
   const lease = acquireWebglRenderer(vi.fn())!;
   const line = lease.renderer.upload([0, 1e30], [0, 1], true);
   lease.renderer.begin(400, 200);
-  expect(() => lease.renderer.draw(line, [{ first: 0, count: 1 }], { min: 0, max: 1e-12 }, { min: 0, max: 1 }, '#22d3ee', 1.6, 1)).toThrow('Zoom range');
+  expect(() => lease.renderer.draw(line, { min: 0, max: 1e-12 }, { min: 0, max: 1 }, '#22d3ee', 1.6, 1)).toThrow('Zoom range');
   const opposite = lease.renderer.upload([0, 2e35, -2e35], [0, 1, 2], true);
-  expect(() => lease.renderer.draw(opposite, [{ first: 0, count: 2 }], { min: 0, max: 0.4 }, { min: 0, max: 2 }, '#22d3ee', 1.6, 1)).toThrow('Zoom range');
+  expect(() => lease.renderer.draw(opposite, { min: 0, max: 0.4 }, { min: 0, max: 2 }, '#22d3ee', 1.6, 1)).toThrow('Zoom range');
   lease.release();
 });

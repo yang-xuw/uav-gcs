@@ -11,14 +11,14 @@ beforeEach(() => {
   Object.values(mocks.renderer).forEach(mock => mock.mockReset());
   mocks.acquire.mockReset();
   mocks.release.mockReset();
-  mocks.renderer.upload.mockImplementation((xs, ys, spanGaps) => ({ ...packLine(xs, ys, spanGaps), buffer: {}, capacity: 64 }));
+  mocks.renderer.upload.mockImplementation((xs, ys, spanGaps, _previous, order) => ({ ...packLine(xs, ys, spanGaps, order), buffer: {}, capacity: 64 }));
   mocks.acquire.mockImplementation((notify: () => void) => {
     mocks.unavailable = notify;
     return { renderer: mocks.renderer, release: mocks.release };
   });
 });
 
-function fixture() {
+function fixture(orderedX = true) {
   const nativePath = vi.fn(() => null);
   const plot = { series: [{}, { show: true, spanGaps: true, paths: nativePath, stroke: '#22d3ee', width: 1.6 }],
     data: [null, [[0, 1, 2, 3], [2, 4, 1, 5]]],
@@ -26,24 +26,33 @@ function fixture() {
     bbox: { left: 50, top: 10, width: 400, height: 200 },
     ctx: { canvas: { width: 500 } }, width: 500, redraw: vi.fn(),
   } as unknown as uPlot;
-  const plugin = webglPlugin(true);
+  const plugin = webglPlugin(orderedX);
   const hooks = plugin.hooks as uPlot.Hooks.Defs;
   hooks.init!(plot, {} as uPlot.Options, plot.data);
   return { plot, hooks, nativePath };
 }
 
-it('reuses GPU buffers through zoom, pan, visibility and resize; new samples upload once', () => {
+it('uploads the points of each view and reuses them for Y-only changes and hidden series', () => {
   const { plot, hooks, nativePath } = fixture();
+  const [xs, ys] = plot.data[1] as unknown as number[][];
   hooks.draw!(plot);
   plot.series[1].paths!(plot, 1, 0, 3);
   expect(nativePath).not.toHaveBeenCalled();
-  plot.scales.x = { min: 1.2, max: 1.8 };
+  expect(mocks.renderer.upload).toHaveBeenLastCalledWith(xs, ys, true, undefined, [0, 1, 2, 3]);
+  const first = mocks.renderer.upload.mock.results[0].value;
+  plot.scales.y = { min: -1, max: 7 };
   hooks.draw!(plot);
   expect(mocks.renderer.upload).toHaveBeenCalledOnce();
-  expect(mocks.renderer.draw.mock.lastCall?.[1]).toEqual([{ first: 1, count: 1 }]);
+  expect(mocks.renderer.draw).toHaveBeenLastCalledWith(first, { min: 0, max: 3 }, { min: -1, max: 7 }, '#22d3ee', 1.6, 1);
+  // Zooming packs the visible window and its neighbours into the same buffer.
+  plot.scales.x = { min: 1.2, max: 1.8 };
+  hooks.draw!(plot);
+  expect(mocks.renderer.upload).toHaveBeenLastCalledWith(xs, ys, true, first, [1, 2]);
+  expect(mocks.renderer.draw.mock.lastCall?.[0].runs).toEqual([{ first: 0, count: 1 }]);
   plot.bbox.width = 800;
   hooks.draw!(plot);
   expect(mocks.renderer.begin).toHaveBeenLastCalledWith(800, 200);
+  expect(mocks.renderer.upload).toHaveBeenCalledTimes(3);
   plot.series[1].show = false;
   const draws = mocks.renderer.draw.mock.calls.length;
   hooks.draw!(plot);
@@ -51,23 +60,45 @@ it('reuses GPU buffers through zoom, pan, visibility and resize; new samples upl
   plot.series[1].show = true;
   plot.data[1] = [[0, 1, 2, 3, 4], [2, 4, 1, 5, 3]] as unknown as number[];
   hooks.draw!(plot);
-  expect(mocks.renderer.upload).toHaveBeenCalledTimes(2);
+  expect(mocks.renderer.upload).toHaveBeenCalledTimes(4);
   hooks.destroy!(plot);
   expect(mocks.renderer.deleteLine).toHaveBeenCalledOnce();
   expect(mocks.release).toHaveBeenCalledOnce();
+});
+
+it('bounds a dense ordered view by the chart width and packs unordered data once', () => {
+  const dense = fixture();
+  const xs = Array.from({ length: 200_000 }, (_, index) => index / 1000);
+  const ys = xs.map(x => Math.sin(x * 37) + (x === 123 ? 9 : 0));
+  dense.plot.data[1] = [xs, ys] as unknown as number[];
+  dense.plot.scales.x = { min: 0, max: 200 };
+  dense.hooks.draw!(dense.plot);
+  const order = mocks.renderer.upload.mock.lastCall?.[4] as number[];
+  expect(order.length).toBeLessThanOrEqual(4 * 400 + 2);
+  expect(order).toContain(123_000);
+  dense.hooks.destroy!(dense.plot);
+
+  mocks.renderer.upload.mockClear();
+  const unordered = fixture(false);
+  unordered.hooks.draw!(unordered.plot);
+  unordered.plot.scales.x = { min: 1.2, max: 1.8 };
+  unordered.hooks.draw!(unordered.plot);
+  expect(mocks.renderer.upload).toHaveBeenCalledOnce();
+  expect(mocks.renderer.upload.mock.lastCall?.[4]).toBeUndefined();
+  unordered.hooks.destroy!(unordered.plot);
 });
 
 it('uploads only an added series and frees removed series immediately', () => {
   const { plot, hooks } = fixture();
   hooks.draw!(plot);
   const [xs, ys] = plot.data[1] as unknown as number[][];
-  expect(mocks.renderer.upload).toHaveBeenCalledWith(xs, ys, true, undefined);
+  expect(mocks.renderer.upload).toHaveBeenCalledWith(xs, ys, true, undefined, [0, 1, 2, 3]);
   plot.series.push({ show: true, paths: vi.fn(() => null), stroke: '#34d399' });
   (plot.data as unknown as number[][][]).push([[0.5, 1.5], [1, 2]]);
   hooks.addSeries!(plot, 2);
   hooks.draw!(plot);
   expect(mocks.renderer.upload).toHaveBeenCalledTimes(2);
-  expect(mocks.renderer.upload).toHaveBeenLastCalledWith([0.5, 1.5], [1, 2], false, undefined);
+  expect(mocks.renderer.upload).toHaveBeenLastCalledWith([0.5, 1.5], [1, 2], false, undefined, [0, 1]);
   plot.series.splice(1, 1);
   plot.data.splice(1, 1);
   hooks.delSeries!(plot, 1);

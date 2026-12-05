@@ -1,4 +1,5 @@
-import { arrayExtent, buildFacetedSeries, computeYRange, PlotSeriesCache } from '@src/components/session/plot/data';
+import { buildFacetedSeries, computeYRange, PlotSeriesCache } from '@src/components/session/plot/data';
+import { rangeExtent } from '@src/components/session/plot/lineDetail';
 import { ChannelSampleBuffer } from '@src/data/ChannelSampleBuffer';
 import { describe, expect, it } from 'vitest';
 
@@ -44,8 +45,8 @@ describe('plot data from retained histories', () => {
     const values = Array.from({ length: 10_000 }, (_, index) => Math.sin(index / 50) * (index === 7_777 ? 0 : 1));
     values[4_321] = 5;
     values[9_000] = NaN;
-    expect(arrayExtent(values)).toEqual({ min: Math.min(...values.filter(Number.isFinite)), max: 5 });
-    expect(arrayExtent([NaN, null])).toBeNull();
+    expect(rangeExtent(values)).toEqual({ min: Math.min(...values.filter(Number.isFinite)), max: 5 });
+    expect(rangeExtent([NaN, null])).toBeNull();
     const xs = values.map((_, index) => index);
     const data = [null, [xs, values]] as unknown as Parameters<typeof computeYRange>[0];
     const visible = values.slice(100, 9_901).filter(Number.isFinite);

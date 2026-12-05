@@ -1,7 +1,8 @@
 import type uPlot from 'uplot';
 import type { PlotFieldOption } from '../../../models/plot';
 import { DEFAULT_DECIMAL_PLACES, MAX_DECIMAL_PLACES } from './constants';
-import { arrayExtent, getSeriesArrays } from './data';
+import { getSeriesArrays } from './data';
+import { rangeExtent } from './lineDetail';
 import type { TooltipWidths } from './types';
 import { clamp } from './view';
 
@@ -90,7 +91,7 @@ export function computeTooltipWidths(
   const valuesByKey = new Map<string, number>();
   // Extents come from cached block indices, not a scan of every sample.
   const maxAbs = (values: readonly (number | null)[]) => {
-    const extent = arrayExtent(values);
+    const extent = rangeExtent(values);
     return extent ? Math.max(Math.abs(extent.min), Math.abs(extent.max)) : 0;
   };
 

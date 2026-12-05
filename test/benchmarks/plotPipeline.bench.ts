@@ -1,4 +1,5 @@
 import { computeYRange, PlotSeriesCache } from '@src/components/session/plot/data';
+import { visiblePoints } from '@src/components/session/plot/lineDetail';
 import { ChannelSampleBuffer } from '@src/data/ChannelSampleBuffer';
 import { bench, describe } from 'vitest';
 
@@ -30,4 +31,13 @@ describe('1,000,000 retained samples across four channels', () => {
   bench('current full per-series build', () => { build(); }, options);
   bench('current five-second live window', () => { build({ min: 995, max: 1000 }); }, options);
   bench('auto Y range over the full view', () => { computeYRange(full, keys, new Set(), 0, 1000, true); }, options);
+  // Points drawn for one new 1200-pixel view of every series, as each zoom frame does.
+  let view = 0;
+  bench('drawn points for a full view', () => {
+    view += 1e-9;
+    for (let index = 1; index < full.length; index++) {
+      const [xs, ys] = full[index] as unknown as number[][];
+      visiblePoints(xs, ys, view, 1000, 1200, true);
+    }
+  }, options);
 });

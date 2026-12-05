@@ -164,7 +164,8 @@ See [README.md](README.md) for development commands and code entry points,
   shared-chunk views. Charts use uPlot mode 2: each series keeps its own `[xs, ys]`, never
   merged rows. `PlotSeriesCache` reuses a series' arrays while its history is unchanged and
   its window covers the view, so adding a field builds only that field and zooming inside a
-  loaded window rebuilds nothing. Auto Y and tooltip widths read cached per-block extents.
+  loaded window rebuilds nothing. `lineDetail` caches per-array min/max block indices: Auto Y
+  and tooltip widths read extents from them, and time-ordered curves draw from them.
   `refreshPolicy` limits data-driven refreshes to a quarter of the main thread while data
   changes (measured including uPlot's deferred draw), then catches up once it settles.
 - `analysis/SessionAnalysis` shares one playback clock and interval per session;
@@ -672,19 +673,27 @@ Important behavior:
   setting. Canvas axes and the terminal read the shared `--mono` stack from `index.css`.
 - Below 640px a chart toolbar moves its field strip to a second row (container query).
 - Log samples are not thinned. Numeric history is governed by the shared adaptive memory budget.
-- GPU curves retain buffers while source arrays are unchanged; pan/zoom updates uniforms
-  and visible segment ranges. Pack coordinates relative to a source origin as high/low
-  Float32 pairs; keep original Float64 samples for cursor values and persistence.
+- Time-ordered curves draw `lineDetail.visiblePoints`: every visible sample when a pixel
+  column holds at most four, otherwise each column's first, lowest, highest and last sample
+  in source order, plus one neighbour outside each edge. This covers the same pixels as every
+  segment, keeps spikes, and bounds a frame by chart width. Gaps inside a column are returned
+  as their own indices so lines break exactly where the full series breaks. Plotted arrays,
+  cursor values, statistics and archives always keep every sample. WebGL and the Canvas
+  fallback share this selection; unordered custom-X curves still draw every segment.
+- GPU curves upload the points selected for the current view and device-pixel width, reusing
+  the buffer while X range, width and source arrays are unchanged (Y-only changes redraw it).
+  Unordered curves upload every point once. Pack coordinates relative to the first packed
+  point as high/low Float32 pairs; keep original Float64 samples for cursor values and persistence.
   Preserve gaps and unordered XY segments. Use triangle strokes for consistent width
   and antialiasing. Context loss, allocation failure or unsupported ranges restore
   native Canvas paths without changing samples or axes. Log the renderer under `plot`.
-  Browser pixel/resource checks live in `test/frontend/browser/plot-webgl/`.
+  Browser pixel/resource checks live in `test/frontend/browser/plot-webgl/`, including dense
+  data compared against drawing every segment; `plot-cache/` bounds zoom upload sizes.
 - HLOG, ULG and HLG emit complete numeric batches during parsing, without a second
   full backend numeric cache. Samples use fractional milliseconds in Float64 so
   source microseconds survive IPC, alignment, interpolation and archiving.
-- 2D time, custom-X and 3D charts share the retained sample buffers. Zoom only
-  clips visible segments and reuses loaded arrays; it never changes sample density
-  or reopens the log. The old HLOG summaries, preview stride and plot-query command
+- 2D time, custom-X and 3D charts share the retained sample buffers. Zoom reuses loaded
+  arrays and never changes the retained samples or reopens the log. The old HLOG summaries, preview stride and plot-query command
   have been removed. Keep message-history indexes for original field inspection.
 - Existing UGS archives can only show the numeric samples they contain. New HLOG
   archives include the complete loaded numeric data. Preserve memory-pressure

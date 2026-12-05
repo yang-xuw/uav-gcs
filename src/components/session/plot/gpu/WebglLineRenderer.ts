@@ -1,5 +1,5 @@
 import { appendAppLog } from '../../../../store/useAppLogStore';
-import { packLine, splitCoordinate, type LineGeometry, type LineRun } from './lineGeometry';
+import { packLine, splitCoordinate, type LineGeometry } from './lineGeometry';
 import { LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER } from './shaders';
 
 export interface GpuLine extends LineGeometry { buffer: WebGLBuffer; capacity: number; }
@@ -83,9 +83,10 @@ export class WebglLineRenderer {
     [...this.clients].forEach(notify => notify());
   };
 
-  upload(xs: number[], ys: (number | null)[], spanGaps: boolean, previous?: GpuLine): GpuLine {
+  /** Packs `order` (every point when omitted) into `previous`'s buffer when given. */
+  upload(xs: number[], ys: (number | null)[], spanGaps: boolean, previous?: GpuLine, order?: readonly number[]): GpuLine {
     const { gl } = this;
-    const { vertices, ...geometry } = packLine(xs, ys, spanGaps);
+    const { vertices, ...geometry } = packLine(xs, ys, spanGaps, order);
     const buffer = previous?.buffer ?? gl.createBuffer();
     if (!buffer) throw new Error('Could not allocate a WebGL buffer.');
     this.buffers.add(buffer);
@@ -127,7 +128,8 @@ export class WebglLineRenderer {
     gl.uniform2f(this.uniforms.uSize, width, height);
   }
 
-  draw(line: GpuLine, runs: LineRun[], x: { min: number; max: number }, y: { min: number; max: number }, color: string, width: number, alpha: number): void {
+  draw(line: GpuLine, x: { min: number; max: number }, y: { min: number; max: number }, color: string, width: number, alpha: number): void {
+    const { runs } = line;
     if (!runs.length || width <= 0 || alpha <= 0) return;
     const { gl, uniforms } = this;
     const [xh, xl] = splitCoordinate(x.min - line.origin[0]);
