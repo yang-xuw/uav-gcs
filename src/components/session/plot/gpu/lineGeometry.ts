@@ -23,7 +23,7 @@ export function packLine(
   xs: readonly number[],
   ys: readonly (number | null)[],
   spanGaps: boolean,
-  order?: readonly number[],
+  order?: ArrayLike<number>,
 ): LineGeometry & { vertices: Float32Array } {
   const length = order ? order.length : Math.min(xs.length, ys.length);
   const vertices = new Float32Array(length * 4);

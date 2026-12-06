@@ -1,18 +1,29 @@
 import { appendAppLog } from '../../../../store/useAppLogStore';
 import { packLine, splitCoordinate, type LineGeometry } from './lineGeometry';
-import { LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER } from './shaders';
+import { CORE_INSET, LINE_CORE_FRAGMENT_SHADER, LINE_CORE_VERTEX_SHADER, LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER } from './shaders';
 
 export interface GpuLine extends LineGeometry { buffer: WebGLBuffer; capacity: number; }
 type Uniform = 'uMin' | 'uScale' | 'uSize' | 'uHalfWidth' | 'uColor';
+interface LineProgram { program: WebGLProgram; uniforms: Record<Uniform, WebGLUniformLocation>; }
 
-/** Shared offscreen surface. Each chart composites it into its existing canvas. */
+/**
+ * Shared offscreen surface. Each chart composites it into its existing canvas.
+ *
+ * A curve has one colour, and its segments blend with premultiplied alpha, so once one of
+ * its segments covers a pixel fully at full opacity, no later segment of that curve can
+ * change it. Opaque curves first draw the band each segment covers fully into the depth
+ * buffer, then the antialiased strokes with a depth test: the GPU rejects fragments of
+ * pixels already covered before shading or blending them. Without this, a noise cloud
+ * blends thousands of segments into the same pixels one after another.
+ */
 export class WebglLineRenderer {
   readonly canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext;
   readonly clients = new Set<() => void>();
-  private program: WebGLProgram | null = null;
+  private stroke: LineProgram | null = null;
+  private core: LineProgram | null = null;
+  private depth = false;
   private vao: WebGLVertexArrayObject | null = null;
-  private uniforms = {} as Record<Uniform, WebGLUniformLocation>;
   private buffers = new Set<WebGLBuffer>();
   private colors = new Map<string, [number, number, number]>();
   private limits = [0, 0];
@@ -27,14 +38,13 @@ export class WebglLineRenderer {
     canvas.addEventListener('webglcontextlost', this.contextLost);
   }
 
-  initialize(): void {
+  private link(vertexSource: string, fragmentSource: string): LineProgram {
     const { gl } = this;
     const program = gl.createProgram();
     if (!program) throw new Error('Could not create a WebGL program.');
-    this.program = program;
     const shaders: WebGLShader[] = [];
     try {
-      for (const [type, source] of [[gl.VERTEX_SHADER, LINE_VERTEX_SHADER], [gl.FRAGMENT_SHADER, LINE_FRAGMENT_SHADER]] as const) {
+      for (const [type, source] of [[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]] as const) {
         const shader = gl.createShader(type);
         if (!shader) throw new Error('Could not create a WebGL shader.');
         shaders.push(shader);
@@ -46,14 +56,27 @@ export class WebglLineRenderer {
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
         throw new Error([gl.getProgramInfoLog(program), ...shaders.map(shader => gl.getShaderInfoLog(shader))].filter(Boolean).join('\n'));
       }
+      const uniforms = {} as Record<Uniform, WebGLUniformLocation>;
+      for (const name of ['uMin', 'uScale', 'uSize', 'uHalfWidth', 'uColor'] as const) {
+        const location = gl.getUniformLocation(program, name);
+        if (location === null) throw new Error(`Missing shader uniform: ${name}`);
+        uniforms[name] = location;
+      }
+      return { program, uniforms };
+    } catch (error) {
+      gl.deleteProgram(program);
+      throw error;
     } finally {
       shaders.forEach(shader => gl.deleteShader(shader));
     }
-    for (const name of ['uMin', 'uScale', 'uSize', 'uHalfWidth', 'uColor'] as const) {
-      const location = gl.getUniformLocation(program, name);
-      if (location === null) throw new Error(`Missing shader uniform: ${name}`);
-      this.uniforms[name] = location;
-    }
+  }
+
+  initialize(): void {
+    const { gl } = this;
+    this.stroke = this.link(LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER);
+    this.core = this.link(LINE_CORE_VERTEX_SHADER, LINE_CORE_FRAGMENT_SHADER);
+    // Without a depth buffer every stroke is still drawn correctly, only without rejection.
+    this.depth = gl.getContextAttributes()?.depth === true;
     this.vao = gl.createVertexArray();
     if (!this.vao) throw new Error('Could not create a WebGL vertex array.');
     gl.bindVertexArray(this.vao);
@@ -64,7 +87,9 @@ export class WebglLineRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.enable(gl.SCISSOR_TEST);
+    gl.depthFunc(gl.LESS);
     gl.clearColor(0, 0, 0, 0);
+    gl.clearDepth(1);
     const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
     const texture = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     this.limits = [Math.min(viewport[0], texture), Math.min(viewport[1], texture)];
@@ -84,7 +109,7 @@ export class WebglLineRenderer {
   };
 
   /** Packs `order` (every point when omitted) into `previous`'s buffer when given. */
-  upload(xs: number[], ys: (number | null)[], spanGaps: boolean, previous?: GpuLine, order?: readonly number[]): GpuLine {
+  upload(xs: number[], ys: (number | null)[], spanGaps: boolean, previous?: GpuLine, order?: ArrayLike<number>): GpuLine {
     const { gl } = this;
     const { vertices, ...geometry } = packLine(xs, ys, spanGaps, order);
     const buffer = previous?.buffer ?? gl.createBuffer();
@@ -95,7 +120,9 @@ export class WebglLineRenderer {
     try {
       if (vertices.byteLength > capacity || vertices.byteLength < capacity / 4) {
         capacity = 2 ** Math.ceil(Math.log2(Math.max(16, vertices.byteLength)));
-        gl.bufferData(gl.ARRAY_BUFFER, capacity, gl.DYNAMIC_DRAW);
+        // Not DYNAMIC_DRAW: ANGLE's D3D11 backend can then keep the buffer where the GPU
+        // reads it several times slower, which dominated drawing millions of segments.
+        gl.bufferData(gl.ARRAY_BUFFER, capacity, gl.STATIC_DRAW);
         // Check allocations, not every frame: getError can synchronize with the GPU.
         if (gl.getError() !== gl.NO_ERROR) throw new Error('WebGL buffer allocation failed.');
       }
@@ -123,15 +150,13 @@ export class WebglLineRenderer {
     gl.viewport(0, 0, width, height);
     gl.scissor(0, 0, width, height);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-    gl.uniform2f(this.uniforms.uSize, width, height);
   }
 
   draw(line: GpuLine, x: { min: number; max: number }, y: { min: number; max: number }, color: string, width: number, alpha: number): void {
     const { runs } = line;
     if (!runs.length || width <= 0 || alpha <= 0) return;
-    const { gl, uniforms } = this;
+    const { gl } = this;
     const [xh, xl] = splitCoordinate(x.min - line.origin[0]);
     const [yh, yl] = splitCoordinate(y.min - line.origin[1]);
     const scaleX = Math.fround(this.width / (x.max - x.min));
@@ -147,16 +172,34 @@ export class WebglLineRenderer {
       rgb = [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16) / 255) as [number, number, number];
       this.colors.set(color, rgb);
     }
-    gl.uniform4f(uniforms.uMin, xh, xl, yh, yl);
-    gl.uniform2f(uniforms.uScale, scaleX, scaleY);
-    gl.uniform1f(uniforms.uHalfWidth, width / 2);
-    gl.uniform4f(uniforms.uColor, ...rgb, alpha);
+    const pass = ({ program, uniforms }: LineProgram) => {
+      gl.useProgram(program);
+      gl.uniform4f(uniforms.uMin, xh, xl, yh, yl);
+      gl.uniform2f(uniforms.uScale, scaleX, scaleY);
+      gl.uniform2f(uniforms.uSize, this.width, this.height);
+      gl.uniform1f(uniforms.uHalfWidth, width / 2);
+      gl.uniform4f(uniforms.uColor, ...rgb, alpha);
+      for (const run of runs) {
+        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, run.first * 16);
+        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 16, (run.first + 1) * 16);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, run.count);
+      }
+    };
     gl.bindBuffer(gl.ARRAY_BUFFER, line.buffer);
-    for (const run of runs) {
-      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, run.first * 16);
-      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 16, (run.first + 1) * 16);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, run.count);
+    // Only an opaque stroke covers pixels fully, and only one wider than the antialiased edge has a core.
+    if (this.depth && alpha >= 1 && width / 2 > CORE_INSET) {
+      // Each curve rejects only its own covered pixels; it still draws over earlier curves.
+      gl.depthMask(true);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+      pass(this.core!);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+    } else {
+      gl.disable(gl.DEPTH_TEST);
     }
+    pass(this.stroke!);
   }
 
   composite(context: CanvasRenderingContext2D, left: number, top: number): void {
@@ -173,7 +216,7 @@ export class WebglLineRenderer {
     this.buffers.forEach(buffer => this.gl.deleteBuffer(buffer));
     this.buffers.clear();
     this.gl.deleteVertexArray(this.vao);
-    this.gl.deleteProgram(this.program);
+    for (const linked of [this.stroke, this.core]) if (linked) this.gl.deleteProgram(linked.program);
     this.gl.getExtension('WEBGL_lose_context')?.loseContext();
     this.canvas.width = this.canvas.height = 1;
   }
@@ -188,7 +231,7 @@ export function acquireWebglRenderer(onUnavailable: () => void): RendererLease |
   if (!shared) {
     const canvas = document.createElement('canvas');
     try {
-      const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true });
+      const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: true, stencil: false, premultipliedAlpha: true });
       if (!gl) throw new Error('WebGL 2 context creation failed.');
       shared = new WebglLineRenderer(canvas, gl);
       shared.initialize();

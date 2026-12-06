@@ -102,6 +102,48 @@ it('bounds a dense ordered view by the chart width and repacks custom X for each
   unordered.hooks.destroy!(unordered.plot);
 });
 
+it('keeps every packed sample of a custom-X series across views that select fewer points', () => {
+  const { plot, hooks } = fixture(false);
+  // Independent consecutive samples: inside the view nearly every segment is drawn.
+  let seed = 7;
+  const random = () => (seed = (seed * 16_807) % 2_147_483_647) / 2_147_483_647;
+  const cloud = () => [Array.from({ length: 200_000 }, random), Array.from({ length: 200_000 }, random)];
+  plot.data[1] = cloud() as unknown as number[];
+  const full = () => { plot.scales.x = { min: 0, max: 1 }; plot.scales.y = { min: 0, max: 1 }; };
+  const away = () => { plot.scales.x = { min: 5, max: 6 }; };
+  const uploads = () => mocks.renderer.upload.mock.calls.map(call => call[4] ? 'selected' : 'all');
+  const drawn = () => mocks.renderer.draw.mock.lastCall?.[0];
+
+  full();
+  hooks.draw!(plot);
+  const all = drawn();
+  away();
+  hooks.draw!(plot);
+  const selected = drawn();
+  expect(uploads()).toEqual(['all', 'selected']);
+  expect(selected.runs.at(-1).first + selected.runs.at(-1).count).toBeLessThan(10);
+  // Back to a view drawing every sample: the packed samples are reused, the selection freed.
+  full();
+  plot.scales.y = { min: -0.1, max: 1 };
+  hooks.draw!(plot);
+  expect(uploads()).toEqual(['all', 'selected']);
+  expect(drawn()).toBe(all);
+  expect(mocks.renderer.deleteLine).toHaveBeenCalledExactlyOnceWith(selected);
+
+  // New samples are packed again only once a view draws all of them.
+  plot.data[1] = cloud() as unknown as number[];
+  away();
+  hooks.draw!(plot);
+  expect(uploads()).toEqual(['all', 'selected', 'selected']);
+  expect(mocks.renderer.deleteLine).toHaveBeenLastCalledWith(all);
+  full();
+  hooks.draw!(plot);
+  expect(uploads()).toEqual(['all', 'selected', 'selected', 'all']);
+  mocks.renderer.deleteLine.mockClear();
+  hooks.destroy!(plot);
+  expect(mocks.renderer.deleteLine).toHaveBeenCalledExactlyOnceWith(drawn());
+});
+
 it('uploads only an added series and frees removed series immediately', () => {
   const { plot, hooks } = fixture();
   hooks.draw!(plot);

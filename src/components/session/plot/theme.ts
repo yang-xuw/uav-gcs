@@ -50,14 +50,14 @@ export function xyPathBuilder(orderedX: boolean): uPlot.Series.PathBuilder {
         };
 
         const spanGaps = Boolean(series.spanGaps);
-        let points: number[] | null = null;
+        let points: ArrayLike<number> | null = null;
         if (orderedX && xScale.min != null && xScale.max != null) {
           points = visiblePoints(xValues, yValues, xScale.min, xScale.max, xDimension, spanGaps);
         } else if (!orderedX && xScale.min != null && xScale.max != null && yScale.min != null && yScale.max != null) {
           const view = { xMin: xScale.min, xMax: xScale.max, yMin: yScale.min, yMax: yScale.max, width: xDimension, height: yDimension };
           points = visibleXyPoints(xValues, yValues, view, spanGaps);
         }
-        if (points) points.forEach(visit);
+        if (points) for (let position = 0; position < points.length; position += 1) visit(points[position]);
         else for (let index = firstIndex; index <= lastIndex; index += 1) visit(index);
 
         return {

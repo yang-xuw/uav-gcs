@@ -55,7 +55,7 @@ function rasterize(xs: number[], ys: (number | null)[], order: number[], view: X
 function select(xs: number[], ys: (number | null)[], view: XyView, spanGaps: boolean): number[] {
   const order = visibleXyPoints(xs, ys, view, spanGaps);
   expect(order).not.toBeNull();
-  return order!;
+  return Array.from(order!);
 }
 
 /** Every pixel of one drawing lies within one pixel of the other drawing, both ways. */

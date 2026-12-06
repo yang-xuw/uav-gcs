@@ -183,6 +183,8 @@ See [README.md](README.md) for development commands and code entry points,
   geometry and Canvas fallback.
   `plot/gpu/webglPlugin` replaces curve paths; `WebglLineRenderer` shares one WebGL 2
   context across charts, composites into uPlot's canvas, and releases buffers on teardown.
+  Opaque curves first draw the band each segment covers fully with depth writes, so the GPU
+  skips pixels a curve already covers instead of blending thousands of segments into them.
 - `plot3d/` loads only when a chart switches to 3D. Every source uses the same
   complete numeric cache as 2D plots, with no per-view disk queries. `frames` joins
   same-timestamp components in Float64 blocks; `services/spatialCoordinates` converts
@@ -690,16 +692,30 @@ Important behavior:
   every segment. It returns null (draw every sample) for sparse series, invalid views, and
   views where more than half the samples would remain, such as a zoomed noise cloud whose
   segments all cross the view; drawing more cannot be wrong, dropping a visible segment is.
+  Do not lower that threshold because GPU drawing got cheaper: covered-pixel skipping cannot
+  help sub-pixel segments piling up where nothing crosses them (a vehicle at rest), and only
+  the selection detects them. The walk keeps its state in object fields and its indices in
+  a growable Uint32Array; closures and array pushes per sample cost several times more.
 - GPU curves upload the points selected for the current view and device-pixel width, reusing
   the buffer while X range, width and source arrays are unchanged (Y-only changes redraw it).
-  Custom-X selections also depend on the Y range and height; a buffer holding every sample
-  is kept for any later view that selects every sample. Pack coordinates relative to the first packed
-  point as high/low Float32 pairs; keep original Float64 samples for cursor values and persistence.
+  Custom-X selections also depend on the Y range and height. A buffer holding every sample is
+  kept separately while later views select fewer points, until the samples change, so zooming
+  back does not pack them again; the selection buffer is freed while every sample is drawn.
+  Opaque strokes wider than the antialiased edge first write the band they cover fully
+  (`CORE_INSET` inside the stroke edge, no caps) into the depth buffer, cleared per curve,
+  then draw the antialiased stroke with a depth test. Fully covered pixels keep the exact
+  stroke colour, partly covered pixels are unchanged, and later curves stay on top.
+  Translucent or thin strokes and contexts without depth draw one pass. Allocate buffers
+  with STATIC_DRAW: ANGLE's D3D11 backend reads DYNAMIC_DRAW buffers several times slower.
+  Pack coordinates relative to the first packed point as high/low Float32 pairs; keep
+  original Float64 samples for cursor values and persistence.
   Preserve gaps and unordered XY segments. Use triangle strokes for consistent width
   and antialiasing. Context loss, allocation failure or unsupported ranges restore
   native Canvas paths without changing samples or axes. Log the renderer under `plot`.
   Browser pixel/resource checks live in `test/frontend/browser/plot-webgl/`, including dense
-  data compared against drawing every segment; `plot-cache/` bounds zoom upload sizes.
+  data compared against drawing every segment, overlapping opaque clouds compared by colour,
+  and covered-pixel skipping compared with blending every fragment (series alpha 0.999);
+  `plot-cache/` bounds zoom upload sizes.
 - HLOG, ULG and HLG emit complete numeric batches during parsing, without a second
   full backend numeric cache. Samples use fractional milliseconds in Float64 so
   source microseconds survive IPC, alignment, interpolation and archiving.
