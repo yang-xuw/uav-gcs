@@ -13,18 +13,18 @@ import {
   readSessionTarget, sessionProperties, sessionRequired, stringArg,
 } from './applicationArguments';
 import { sessionSummary } from './applicationConnections';
-import { requireExtension, writeAuthorizedOutput } from './applicationFiles';
+import { requireExtension, writeAutomationOutput } from './applicationFiles';
 import { finishIncompleteTask, waitForState } from './jobs';
 import type { AutomationContext, AutomationTaskContext, AutomationTool } from './types';
 
 const documentKinds = ['open', 'recent', 'recovery'] as const;
 
-async function authorizeDocumentPath(path: string, context: AutomationContext): Promise<string> {
+async function resolveDocumentPath(path: string, context: AutomationContext): Promise<string> {
   const extensions = documentExtensions(await availableDocumentParsers());
   requireExtension(path, extensions);
-  const authorized = await context.authorizePath(path, 'read');
-  requireExtension(authorized, extensions);
-  return authorized;
+  const resolved = await context.resolvePath(path, 'read');
+  requireExtension(resolved, extensions);
+  return resolved;
 }
 
 function selectOpenedDocument(context: AutomationContext, sessionId: string): void {
@@ -58,7 +58,7 @@ async function loadDocument(target: ApplicationTarget, path: string, task: Autom
 }
 
 export const applicationDocuments: AutomationTool[] = [
-  applicationTool('document_list', 'data', 'List open log and archive sessions, recent documents, or crash recovery snapshots.',
+  applicationTool('document_list', 'data', 'read', 'List open log and archive sessions, recent documents, or crash recovery snapshots.',
     { ...pageProperties, kind: { enum: documentKinds } }, ['kind'], args => {
       const kind = enumArg(args, 'kind', documentKinds);
       if (kind === 'recent') return { kind, ...boundedPage(useRecentDocumentsStore.getState().documents, args, document => document) };
@@ -71,18 +71,18 @@ export const applicationDocuments: AutomationTool[] = [
       return { kind, ...boundedPage(configs, args, config => sessionSummary(state, config)) };
     }),
 
-  applicationTool('document_inspect', 'data', 'Validate a readable log or UGS file in a directory approved for this client. Missing or inaccessible files return an error.',
+  applicationTool('document_inspect', 'data', 'read', 'Validate a readable log or UGS file at an absolute path. Missing or inaccessible files return an error.',
     { path: pathProperty }, ['path'], async (args, context) => {
-      const path = await authorizeDocumentPath(stringArg(args, 'path'), context);
+      const path = await resolveDocumentPath(stringArg(args, 'path'), context);
       context.signal.throwIfAborted();
       return { path, ...await inspectDocumentPath(path) };
     }),
 
-  applicationTool('document_open', 'data', 'Open a supported ULG, HLOG, HLG or UGS read-only document from an approved directory and wait for loading.',
+  applicationTool('document_open', 'data', 'additive', 'Open a supported ULG, HLOG, HLG or UGS read-only document from an absolute path and wait for loading.',
     { path: pathProperty }, ['path'], (args, context) => {
       const requestedPath = stringArg(args, 'path');
       return context.startTask('Open document', async task => {
-        const path = await authorizeDocumentPath(requestedPath, context);
+        const path = await resolveDocumentPath(requestedPath, context);
         task.signal.throwIfAborted();
         const result = await openDocumentPath(path, task.signal);
         const { sessionId, kind } = result;
@@ -109,7 +109,7 @@ export const applicationDocuments: AutomationTool[] = [
       });
     }),
 
-  applicationTool('document_close', 'data', 'Close an open log or UGS session and release its retained data.',
+  applicationTool('document_close', 'data', 'destructive-idempotent', 'Close an open log or UGS session and release its retained data.',
     sessionProperties, sessionRequired, (args, context) => {
       const target = readSessionTarget(args);
       if (sessionSourceKind(target.config) === 'live') throw new Error('Choose a log or archive session.');
@@ -122,7 +122,7 @@ export const applicationDocuments: AutomationTool[] = [
       });
     }),
 
-  applicationTool('document_set_loaded', 'data', 'Load or unload a source log within the same session. Unloading keeps the workspace entry. UGS is a snapshot and uses document_open and document_close.',
+  applicationTool('document_set_loaded', 'data', 'idempotent', 'Load or unload a source log within the same session. Unloading keeps the workspace entry. UGS is a snapshot and uses document_open and document_close.',
     { ...sessionProperties, loaded: { type: 'boolean' } }, [...sessionRequired, 'loaded'], (args, context) => {
       const target = readSessionTarget(args);
       const { sessionId, config } = target;
@@ -130,14 +130,14 @@ export const applicationDocuments: AutomationTool[] = [
       const path = config.transport.path;
       const loaded = booleanArg(args, 'loaded');
       return context.startTask(loaded ? 'Load source log' : 'Unload source log', async task => {
-        const authorizedPath = loaded ? await authorizeDocumentPath(path, context) : null;
+        const resolvedPath = loaded ? await resolveDocumentPath(path, context) : null;
         task.signal.throwIfAborted();
         const { state } = currentSessionTarget(target);
         const status = state.sessionStatusById[sessionId] ?? 'idle';
-        if (authorizedPath !== null) {
+        if (resolvedPath !== null) {
           if (status === 'ready') return sessionSummary(state, config);
           if (status !== 'idle' && status !== 'error') throw new Error('The document is already changing state.');
-          return loadDocument(target, authorizedPath, task);
+          return loadDocument(target, resolvedPath, task);
         }
         if (status !== 'idle') {
           if (status === 'disconnecting') throw new Error('The document is already unloading.');
@@ -148,7 +148,7 @@ export const applicationDocuments: AutomationTool[] = [
       });
     }),
 
-  applicationTool('document_forget_recent', 'data', 'Remove a document shortcut from Recent. The original file and any open session are preserved.',
+  applicationTool('document_forget_recent', 'data', 'destructive-idempotent', 'Remove a document shortcut from Recent. The original file and any open session are preserved.',
     { path: pathProperty }, ['path'], args => {
       const path = stringArg(args, 'path');
       const state = useRecentDocumentsStore.getState();
@@ -157,11 +157,11 @@ export const applicationDocuments: AutomationTool[] = [
       return { path, removed };
     }),
 
-  applicationTool('document_save', 'data', 'Save an immutable session snapshot as a UGS archive in an approved directory.',
+  applicationTool('document_save', 'data', 'destructive-idempotent', 'Save an immutable session snapshot as a UGS archive to an absolute path.',
     { ...sessionProperties, path: pathProperty }, [...sessionRequired, 'path'], (args, context) => {
       const target = readSessionTarget(args);
       const requestedPath = stringArg(args, 'path');
-      return context.startTask(`Save ${target.config.name} as UGS`, task => writeAuthorizedOutput(context, task, requestedPath, ['ugs'], async path => {
+      return context.startTask(`Save ${target.config.name} as UGS`, task => writeAutomationOutput(context, task, requestedPath, ['ugs'], async path => {
         task.update({ phase: 'saving', sessionId: target.sessionId });
         const result = await writeSessionArchive(target.sessionId, { path }, {
           signal: task.signal,
@@ -172,7 +172,7 @@ export const applicationDocuments: AutomationTool[] = [
       }));
     }),
 
-  applicationTool('document_recover', 'data', 'Open a listed crash recovery snapshot and consume it after successful recovery.',
+  applicationTool('document_recover', 'data', 'destructive', 'Open a listed crash recovery snapshot and consume it after successful recovery.',
     { recoverySessionId: identifier }, ['recoverySessionId'], (args, context) => {
       const id = stringArg(args, 'recoverySessionId');
       const recovery = useRecoveryStore.getState().entries.find(item => item.sessionId === id);
@@ -181,7 +181,7 @@ export const applicationDocuments: AutomationTool[] = [
         if (!useRecoveryStore.getState().entries.includes(recovery)) throw new Error('The recovery snapshot has changed.');
         const result = await restoreSessionRecovery(id, {
           signal: task.signal,
-          authorize: path => authorizeDocumentPath(path, context),
+          authorize: path => resolveDocumentPath(path, context),
           beforeConsume: () => task.setCancellable(false),
         });
         selectOpenedDocument(context, result.sessionId);
@@ -189,12 +189,11 @@ export const applicationDocuments: AutomationTool[] = [
       });
     }),
 
-  applicationTool('document_discard_recovery', 'data', 'Delete the selected crash recovery snapshot in a directory granted to this client.',
+  applicationTool('document_discard_recovery', 'data', 'destructive-idempotent', 'Delete the selected crash recovery snapshot.',
     { recoverySessionId: identifier }, ['recoverySessionId'], (args, context) => {
       const recoverySessionId = stringArg(args, 'recoverySessionId');
       return context.startTask('Discard recovery snapshot', async task => {
-        await discardSessionRecovery(recoverySessionId, async entry => {
-          await context.authorizePath(entry.path, 'write');
+        await discardSessionRecovery(recoverySessionId, async () => {
           task.setCancellable(false);
         });
         return { recoverySessionId, discarded: true };

@@ -1,4 +1,4 @@
-use super::bridge::{Bridge, Caller, MAX_RESPONSE_BYTES};
+use super::bridge::{server_instructions, Bridge, Caller, MAX_RESPONSE_BYTES};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body, Bytes};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -37,6 +37,7 @@ impl ServerHandler for ProtocolHandler {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("uav-gcs", env!("CARGO_PKG_VERSION")))
+            .with_instructions(server_instructions())
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {

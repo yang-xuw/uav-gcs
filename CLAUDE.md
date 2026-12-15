@@ -84,17 +84,24 @@ when behavior changes. The agent entry point is [AGENTS.md](AGENTS.md).
 - The session toolbar reports RX rate, staleness, and MAVLink packet loss.
 - Settings includes runtime/build information and a copyable support summary.
 - Settings → AI access manages the automatically started loopback MCP server.
-  Revocable client grants persist across restarts and contain token hashes,
-  tool scopes, and authorized folders. New credentials start with all five
-  scopes and the app Documents directory selected. Owners can edit granted
-  settings in the desktop app and approve or deny a client's request for its
-  own permissions. Editing a grant keeps its bearer token. Parameter,
-  configuration, and message rate writes proceed directly after validation.
-  Authorized clients can send Terminal input and finite Console transmissions,
-  run a PX4 diagnostic or a bounded Hammer actuator test, and maintain firmware
-  on an explicit port. Link health, cache management, source log reloads and
-  plot playback reuse their desktop application services. See the
-  [automation architecture](md/architecture.md#ai-接入).
+  Revocable client grants persist across restarts and contain token hashes and
+  tool scopes. There is no folder authorization: file tools take any absolute
+  path, which Rust `automation/paths.rs` canonicalizes and checks for its access.
+  New credentials start with all seven scopes; grants holding every earlier scope
+  gain later scopes once through `scope_revision`. Owners in the desktop app, and
+  clients with the `access` scope through native `access_*` tools, create, edit
+  and revoke credentials and decide permission requests. Editing a grant keeps
+  its bearer token. Device writes, Terminal and Console input (including repeats
+  until stopped), PX4 NSH commands, continuous Hammer actuator tests and firmware
+  maintenance proceed directly after validation, with no operator draft or review.
+  The catalog has no tool-count limit; each tool declares an effect that becomes
+  its MCP annotations. `md/mcp-guide.md` is compiled into the server: its text
+  before the first `##` heading is the MCP `instructions` (keep it under 2 KB) and
+  the native `guide` tool returns the whole file. Update it with tool changes; a
+  test rejects tool names it mentions that no longer exist. `lan_*` tools reuse
+  `services/lanTransfer`. Link health,
+  cache management, source log reloads and plot playback reuse their desktop
+  application services. See the [automation architecture](md/architecture.md#ai-接入).
 
 ## Stack
 
@@ -618,9 +625,10 @@ for budget scope, defaults, queue sizes and failure behavior.
   connection. In the panel, Send enables TX and stop preserves local preview values.
   Leaving the view, changing target/generation or invalidating its send conditions
   closes the sender. Never send the simulated rate-limited angle as the target.
-  MCP tests send one request with a device-side timeout and a native task ID.
-  The native worker observes the selected device's ACK and stops on deadline,
-  rejection or loss of the disarmed heartbeat.
+  MCP tests are native timed tests keyed by task ID: the worker resends targets at
+  20 Hz with a 500 ms frame timeout until the deadline, which an update may move
+  along with new targets. It stops on deadline, rejection, a 1 s ACK gap or loss
+  of the disarmed heartbeat.
 - Actuator drafts, conflicts and batch results live in `configurationSlice`, scoped
   by session and device. `hammer/batch.rs` performs a fresh baseline read, sequential
   SET acknowledgements and final readback. Count reductions precede other writes;

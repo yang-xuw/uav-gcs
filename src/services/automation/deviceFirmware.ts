@@ -4,7 +4,7 @@ import { cancelCdcFirmwareTask, getCdcFirmwareStatus, inspectCdcFirmwarePackage,
 import { inspectDocumentPath } from '../SessionBridge';
 import { cancelBootloaderFlash, flashBootloaderFirmware, getBootloaderFlashStatus, type FlashStatus } from '../TauriBridge';
 import { objectArg } from './applicationArguments';
-import { stageFirmwareDraft, useDeviceHandoffStore } from './deviceHandoffs';
+import { useDeviceViewStore } from './deviceViews';
 import { deviceIdentity, deviceSchema, integerInput, requireDevice, stringInput, toolSchema, type DeviceIdentity } from './deviceTarget';
 import { finishIncompleteTask, waitForDelay } from './jobs';
 import type { AutomationArguments, AutomationContext, AutomationTaskContext, AutomationTool } from './types';
@@ -54,15 +54,15 @@ function firmwareFamily(value: unknown) {
 }
 type FirmwareFamily = ReturnType<typeof firmwareFamily>;
 
-async function authorizedFirmwarePath(input: unknown, family: FirmwareFamily, context: AutomationContext) {
-  const path = await context.authorizePath(stringInput(input, 'firmware path', 4096), 'read');
+async function resolveFirmwarePath(input: unknown, family: FirmwareFamily, context: AutomationContext) {
+  const path = await context.resolvePath(stringInput(input, 'firmware path', 4096), 'read');
   const suffix = family === 'px4' ? '.bin' : '.pkg';
   if (!path.toLowerCase().endsWith(suffix)) throw new Error(`Select a ${suffix} firmware file.`);
   return path;
 }
 
 async function inspectFirmware(pathInput: unknown, family: FirmwareFamily, context: AutomationContext) {
-  const path = await authorizedFirmwarePath(pathInput, family, context);
+  const path = await resolveFirmwarePath(pathInput, family, context);
   if (family === 'cdc') return { kind: family, path, packageInfo: await inspectCdcFirmwarePackage(path) } as const;
   const info = await inspectDocumentPath(path);
   if (!info.exists || !info.isFile) throw new Error('The firmware image does not exist or is unavailable.');
@@ -164,8 +164,9 @@ async function cancelFirmware(family: FirmwareFamily, taskId: string, signal: Ab
 export const firmwareTools: AutomationTool[] = [
   {
     name: 'device_firmware_inspect',
-    description: 'Inspect a permitted CDC package or check a PX4 image file. With no path, read detected bootloader and upgrade status.',
+    description: 'Inspect a CDC package or check a PX4 image file. With no path, read detected bootloader and upgrade status.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: toolSchema({ family: familySchema, path: pathSchema }, ['family']),
     async run(args, context) {
       const family = firmwareFamily(args.family);
@@ -173,7 +174,7 @@ export const firmwareTools: AutomationTool[] = [
       if (family === 'cdc') return recentProgress(await getCdcFirmwareStatus());
       const status = await getBootloaderFlashStatus();
       const progress = status ? recentProgress(status) : null;
-      const device = useDeviceHandoffStore.getState().px4Bootloader;
+      const device = useDeviceViewStore.getState().px4Bootloader;
       return { device, progress, running: progress?.running ?? false };
     },
   },
@@ -181,6 +182,7 @@ export const firmwareTools: AutomationTool[] = [
     name: 'device_firmware_maintenance',
     description: 'Inspect a CDC bootloader at port or track a running USB device by sourcePort or Hammer target. For tracking, wait for stage waiting before resetting. Abort and reboot use port and the current CDC revision. Cancel an active firmware task by taskId.',
     scope: 'device_maintenance',
+    effect: 'destructive',
     inputSchema: toolSchema({ family: familySchema, action: { type: 'string', enum: ['inspect', 'abort', 'reboot', 'cancel'] },
       ...cdcTargetProperties, revision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       taskId: { type: 'string', minLength: 1, maxLength: 128 } }, ['family', 'action']),
@@ -206,25 +208,10 @@ export const firmwareTools: AutomationTool[] = [
     },
   },
   {
-    name: 'device_firmware_prepare',
-    description: 'Validate and stage a permitted firmware file for later use in the firmware panel.',
-    scope: 'device_maintenance',
-    inputSchema: toolSchema({ family: familySchema, path: pathSchema, port: portSchema }, ['family', 'path']),
-    async run(args, context) {
-      const family = firmwareFamily(args.family);
-      const port = args.port === undefined ? null : stringInput(args.port, 'serial port');
-      const inspected = await inspectFirmware(args.path, family, context);
-      context.signal.throwIfAborted();
-      const draft = { id: crypto.randomUUID(), clientId: context.clientId, clientName: context.clientName, ...inspected, port };
-      stageFirmwareDraft(draft);
-      context.selectTool(family === 'cdc' ? 'cdc-firmware' : 'firmware');
-      return { draftId: draft.id, state: 'awaiting_operator', ...inspected, port };
-    },
-  },
-  {
     name: 'device_firmware_update',
-    description: 'Upgrade from a permitted file. PX4 requires port and boardId. For CDC .pkg files, supply a bootloader port, running USB sourcePort, or Hammer target. When tracking, wait for stage waiting before resetting. task_status reports the confirmed portName and transfer progress.',
+    description: 'Upgrade from a firmware file. PX4 requires port and boardId. For CDC .pkg files, supply a bootloader port, running USB sourcePort, or Hammer target. When tracking, wait for stage waiting before resetting. task_status reports the confirmed portName and transfer progress.',
     scope: 'device_maintenance',
+    effect: 'destructive',
     inputSchema: toolSchema({ family: familySchema, path: pathSchema, ...cdcTargetProperties,
       boardId: { type: 'integer', minimum: 1, maximum: MAX_BOARD_ID } }, ['family', 'path']),
     async run(args, context) {
@@ -233,13 +220,13 @@ export const firmwareTools: AutomationTool[] = [
         if (args.sourcePort !== undefined || args.target !== undefined) throw new Error('Supply an explicit PX4 bootloader port.');
         const port = stringInput(args.port, 'serial port');
         const boardId = integerInput(args.boardId, 'boardId', 1, MAX_BOARD_ID);
-        const path = await authorizedFirmwarePath(args.path, family, context);
+        const path = await resolveFirmwarePath(args.path, family, context);
         context.signal.throwIfAborted();
         return context.startTask('Flash PX4 firmware', task => updatePx4(task, port, path, boardId));
       }
       if (args.boardId !== undefined) throw new Error('CDC firmware targets come from the package.');
       const selection = cdcSelection(args);
-      const path = await authorizedFirmwarePath(args.path, family, context);
+      const path = await resolveFirmwarePath(args.path, family, context);
       context.signal.throwIfAborted();
       return context.startTask('Update CDC firmware', task => updateCdc(task, selection, path));
     },

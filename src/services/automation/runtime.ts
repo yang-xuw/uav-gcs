@@ -3,11 +3,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { appendAppLog } from '../../store/useAppLogStore';
 import { applicationTools } from './applicationTools';
 import { getAutomationStatus } from './bridge';
-import { revokeDeviceHandoffs } from './deviceHandoffs';
 import { deviceTools } from './deviceTools';
 import { cancelTask, getTaskStatus, revokeClientTasks, startAutomationTask } from './jobs';
+import { lanTransferTools } from './lanTransfer';
 import type {
-  AutomationArguments, AutomationCall, AutomationNavigation, AutomationTool, AutomationToolDefinition,
+  AutomationArguments, AutomationCall, AutomationEffect, AutomationNavigation, AutomationScope, AutomationTool,
+  AutomationToolAnnotations, AutomationToolDefinition,
 } from './types';
 
 const taskInputSchema = {
@@ -20,12 +21,14 @@ const taskTools: AutomationTool[] = [
   {
     name: 'task_status',
     description: 'Get the status, result, and cancellation availability of an automation task you started in uav-gcs.',
+    effect: 'read',
     inputSchema: taskInputSchema,
     run: ({ taskId }, { clientId }) => getTaskStatus(clientId, taskId as string),
   },
   {
     name: 'task_cancel',
-    description: 'Request cancellation of an automation task you started. Check task_status for the final result.',
+    description: 'Request cancellation of an automation task you started, such as an actuator test or repeat transmission. Check task_status for the final result.',
+    effect: 'destructive-idempotent',
     inputSchema: taskInputSchema,
     run: ({ taskId }, { clientId }) => cancelTask(clientId, taskId as string),
   },
@@ -38,20 +41,31 @@ const tools = new Map<string, {
   validate: ValidateFunction<AutomationArguments>;
 }>();
 
-export const toolDefinitions = [...applicationTools, ...deviceTools, ...taskTools].map(
-  ({ run, ...definition }): AutomationToolDefinition => {
+// Tools in these scopes reach devices, other computers or the operating system.
+const openWorldScopes: ReadonlySet<AutomationScope> = new Set(['connection', 'device_read', 'device_maintenance', 'lan_transfer']);
+
+function toolAnnotations(effect: AutomationEffect, scope: AutomationScope | undefined): AutomationToolAnnotations {
+  const openWorldHint = scope !== undefined && openWorldScopes.has(scope);
+  if (effect === 'read') return { readOnlyHint: true, openWorldHint };
+  return {
+    readOnlyHint: false,
+    destructiveHint: effect === 'destructive' || effect === 'destructive-idempotent',
+    idempotentHint: effect === 'idempotent' || effect === 'destructive-idempotent',
+    openWorldHint,
+  };
+}
+
+export const toolDefinitions = [...applicationTools, ...deviceTools, ...lanTransferTools, ...taskTools].map(
+  ({ run, effect, ...definition }): AutomationToolDefinition => {
     if (tools.has(definition.name)) throw new Error(`Duplicate automation tool ${definition.name}.`);
     const inputSchema = { additionalProperties: false, ...definition.inputSchema };
     const validate = validator.compile<AutomationArguments>(inputSchema);
     tools.set(definition.name, { run, scope: definition.scope, validate });
-    return { ...definition, inputSchema };
+    return { ...definition, annotations: toolAnnotations(effect, definition.scope), inputSchema };
   },
 );
 
-export function revokeTasks(clientId?: string): void {
-  revokeClientTasks(clientId);
-  revokeDeviceHandoffs(clientId);
-}
+export { revokeClientTasks };
 
 export async function executeTool(call: AutomationCall, navigation: AutomationNavigation, signal: AbortSignal): Promise<unknown> {
   const tool = tools.get(call.name);
@@ -81,11 +95,11 @@ export async function executeTool(call: AutomationCall, navigation: AutomationNa
       clientId: call.clientId,
       clientName: call.clientName,
       signal,
-      authorizePath: async (path, access) => {
+      resolvePath: async (path, access) => {
         signal.throwIfAborted();
-        const authorized = await invoke<string>('mcp_validate_path', { clientId: call.clientId, path, access });
+        const resolved = await invoke<string>('mcp_resolve_path', { path, access });
         signal.throwIfAborted();
-        return authorized;
+        return resolved;
       },
       startTask: (label, work) => {
         signal.throwIfAborted();

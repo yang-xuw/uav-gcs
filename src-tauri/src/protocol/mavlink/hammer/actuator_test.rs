@@ -4,9 +4,9 @@ use dialect::{HAMMER_ACTUATOR_TEST_ACK_DATA, HAMMER_ACTUATOR_TEST_DATA};
 use serde::Deserialize;
 
 const SEND_INTERVAL_MS: u64 = 50;
-const VIEW_TIMEOUT_MS: u64 = 500;
+// Device-side validity of each frame; also how long a view may go without updating its targets.
+const FRAME_TIMEOUT_MS: u16 = 500;
 const ACK_TIMEOUT_MS: u64 = 1000;
-const MAX_TEST_DURATION_MS: u16 = 3000;
 const MISSING_ACK: &str = "No actuator test acknowledgement from the flight controller";
 
 #[derive(Deserialize)]
@@ -15,7 +15,7 @@ struct Request {
     system_id: u8,
     component_id: u8,
     test_id: Option<String>,
-    duration_ms: Option<u16>,
+    duration_ms: Option<u32>,
     #[serde(default)]
     motor_value: [f32; 16],
     #[serde(default)]
@@ -164,15 +164,23 @@ impl MavlinkAdapter {
                 .verify(target, test_id.ok_or("Provide a timed actuator test ID")?);
         }
         let now = now_millis();
-        let (timed, timeout_ms) = match (data.test_id, data.duration_ms) {
-            (None, None) => (None, VIEW_TIMEOUT_MS as u16),
-            (Some(id), Some(duration)) if request.command_id == "mavlink.actuator-test.start"
-                && !id.is_empty() && id.len() <= 128 && (1..=MAX_TEST_DURATION_MS).contains(&duration)
-                && (data.motor_mask != 0 || data.servo_mask != 0) => {
-                    (Some(TimedTest { id, deadline: now + u64::from(duration) }), duration)
-                }
-            _ => return Err("A timed actuator test requires a test ID, selected outputs and a duration from 1 to 3000 ms".into()),
+        let starting = request.command_id == "mavlink.actuator-test.start";
+        let deadline = match data.duration_ms {
+            Some(0) => return Err("Actuator test durations must be positive".into()),
+            duration => duration.map(|duration| now + u64::from(duration)),
         };
+        if test_id.is_some_and(|id| id.is_empty() || id.len() > 128) {
+            return Err("Invalid actuator test ID".into());
+        }
+        // A timed test has an ID and a deadline; its updates name the ID and may move the deadline.
+        if deadline.is_some() && test_id.is_none()
+            || starting && test_id.is_some() && deadline.is_none()
+        {
+            return Err("A timed actuator test requires a test ID and a duration".into());
+        }
+        if starting && test_id.is_some() && data.motor_mask == 0 && data.servo_mask == 0 {
+            return Err("Select at least one actuator to test".into());
+        }
         if !self.actuator_target_ready(target, now) {
             return Err("A recent disarmed heartbeat is required for actuator testing".into());
         }
@@ -196,7 +204,7 @@ impl MavlinkAdapter {
         let mut message = HAMMER_ACTUATOR_TEST_DATA {
             target_system: target.0,
             target_component: target.1,
-            timeout_ms,
+            timeout_ms: FRAME_TIMEOUT_MS,
             motor_mask: data.motor_mask,
             servo_mask: data.servo_mask,
             ..Default::default()
@@ -220,7 +228,10 @@ impl MavlinkAdapter {
                 updated_at: now,
                 acknowledged_at: None,
                 next_send: now + SEND_INTERVAL_MS,
-                timed,
+                timed: test_id.zip(deadline).map(|(id, deadline)| TimedTest {
+                    id: id.into(),
+                    deadline,
+                }),
             });
             return Ok(vec![self.actuator_test.frame(message)]);
         }
@@ -230,8 +241,11 @@ impl MavlinkAdapter {
                 .clone()
                 .unwrap_or("Actuator sending has stopped".into())
         })?;
-        if !running.matches(target, None) {
-            return Err("Actuator test belongs to a different device".into());
+        if !running.matches(target, test_id) {
+            return Err("Actuator test belongs to a different device or test".into());
+        }
+        if let (Some(test), Some(deadline)) = (&mut running.timed, deadline) {
+            test.deadline = deadline;
         }
         running.target = message;
         running.updated_at = now;
@@ -250,14 +264,12 @@ impl MavlinkAdapter {
         let error = if !self.actuator_target_ready(target, now) {
             Some("Actuator test stopped: device armed or heartbeat lost")
         } else if running.timed.is_none()
-            && now.saturating_sub(running.updated_at) >= VIEW_TIMEOUT_MS
+            && now.saturating_sub(running.updated_at) >= u64::from(FRAME_TIMEOUT_MS)
         {
             Some("Actuator test view stopped updating")
         } else {
             let last_ack = running.acknowledged_at.unwrap_or(running.started_at);
-            let missing_ack = (running.timed.is_none() || running.acknowledged_at.is_none())
-                && now.saturating_sub(last_ack) >= ACK_TIMEOUT_MS;
-            missing_ack.then_some(MISSING_ACK)
+            (now.saturating_sub(last_ack) >= ACK_TIMEOUT_MS).then_some(MISSING_ACK)
         };
         let expired = running
             .timed
@@ -267,7 +279,7 @@ impl MavlinkAdapter {
             output
                 .pending_tx
                 .extend(self.actuator_test.stop(error.map(str::to_string)));
-        } else if running.timed.is_none() && now >= running.next_send {
+        } else if now >= running.next_send {
             let running = self.actuator_test.running.as_mut().unwrap();
             running.next_send = now + SEND_INTERVAL_MS;
             let data = running.target.clone();

@@ -1,7 +1,7 @@
 import type { SessionConfig } from '../../models/session';
 import type { SessionState } from '../../store/session/types';
 import { useSessionStore } from '../../store/useSessionStore';
-import type { AutomationArguments, AutomationTool, AutomationToolDefinition } from './types';
+import type { AutomationArguments, AutomationEffect, AutomationScope, AutomationTool } from './types';
 
 export const identifier = { type: 'string', minLength: 1, maxLength: 512 };
 export const pathProperty = { type: 'string', minLength: 1, maxLength: 4096, pattern: '^[^\\u0000]+$' };
@@ -11,10 +11,10 @@ export const sessionProperties = { sessionId: identifier, generation: generation
 export const sessionRequired = ['sessionId', 'generation'] as const;
 
 export function applicationTool(
-  name: string, scope: NonNullable<AutomationToolDefinition['scope']>, description: string,
+  name: string, scope: AutomationScope, effect: AutomationEffect, description: string,
   properties: Record<string, unknown>, required: readonly string[], run: AutomationTool['run'],
 ): AutomationTool {
-  return { name, scope, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, run };
+  return { name, scope, effect, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, run };
 }
 
 export function stringArg(args: AutomationArguments, key: string): string {

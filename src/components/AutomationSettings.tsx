@@ -1,13 +1,12 @@
-import { open } from '@tauri-apps/plugin-dialog';
-import { Clipboard, FolderOpen } from 'lucide-react';
+import { Clipboard } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  decideAutomationPermissionRequest, getAutomationStatus, grantAutomationClient, onAutomationPermissionRequested,
-  reviewAutomationPermissionRequest, revokeAutomationClient, startAutomationServer, stopAutomationServer, updateAutomationClient,
+  decideAutomationPermissionRequest, getAutomationStatus, grantAutomationClient, onAutomationAccessChanged,
+  onAutomationPermissionRequested, revokeAutomationClient, startAutomationServer, stopAutomationServer, updateAutomationClient,
 } from '../services/automation/bridge';
 import {
   AUTOMATION_SCOPES, type AutomationClient, type AutomationClientOptions, type AutomationPermissionRequest,
-  type AutomationPermissionReview, type AutomationScope, type AutomationStatus,
+  type AutomationScope, type AutomationStatus,
 } from '../services/automation/types';
 import { showToast } from '../store/useToastStore';
 import Button from './ui/Button';
@@ -18,6 +17,8 @@ const scopeLabels: Record<AutomationScope, string> = {
   connection: 'Connections',
   device_read: 'Device information and log download',
   device_maintenance: 'Device maintenance and control',
+  lan_transfer: 'LAN Transfer',
+  access: 'AI access management',
 };
 const inputClass = 'min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-200 outline-none focus:border-emerald-600';
 
@@ -27,9 +28,8 @@ function displayError(caught: unknown): string {
 
 type Perform = (action: () => Promise<void>) => Promise<void>;
 
-function CredentialForm({ client, defaultDirectory, busy, perform, onSave, onCancel }: {
+function CredentialForm({ client, busy, perform, onSave, onCancel }: {
   client?: AutomationClient;
-  defaultDirectory?: string | null;
   busy: boolean;
   perform: Perform;
   onSave: (options: AutomationClientOptions) => Promise<void>;
@@ -37,19 +37,12 @@ function CredentialForm({ client, defaultDirectory, busy, perform, onSave, onCan
 }) {
   const [name, setName] = useState(client?.name ?? '');
   const [scopes, setScopes] = useState<AutomationScope[]>(() => [...(client?.scopes ?? AUTOMATION_SCOPES)]);
-  const [folderSelection, setFolderSelection] = useState(client?.directories);
-  const directories = folderSelection ?? (defaultDirectory ? [defaultDirectory] : []);
   const canSave = !busy && name.trim().length > 0 && (client !== undefined || scopes.length > 0);
-
-  async function addDirectory() {
-    const path = await open({ directory: true, multiple: false, title: 'Allow access to a folder' });
-    if (path && !directories.includes(path)) setFolderSelection([...directories, path]);
-  }
 
   return (
     <form className="grid gap-3" aria-label={client ? `Edit ${client.name}` : 'New MCP credential'} onSubmit={event => {
       event.preventDefault();
-      if (canSave) void perform(() => onSave({ name: name.trim(), scopes, directories }));
+      if (canSave) void perform(() => onSave({ name: name.trim(), scopes }));
     }}>
       <label className="grid gap-1">
         <span>Client name</span>
@@ -69,24 +62,6 @@ function CredentialForm({ client, defaultDirectory, busy, perform, onSave, onCan
           </label>
         ))}
       </fieldset>
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>Allowed folders</span>
-          <Button size="sm" disabled={busy} icon={<FolderOpen size={13} />}
-            onClick={() => void perform(addDirectory)}>Choose folder</Button>
-        </div>
-        {directories.length > 0 && (
-          <ul className="space-y-1">
-            {[...new Set(directories)].map(path => (
-              <li key={path} className="flex items-center justify-between gap-2">
-                <bdi dir="ltr" className="min-w-0 break-all text-xs text-slate-400">{path}</bdi>
-                <Button size="sm" variant="ghost" disabled={busy}
-                  onClick={() => setFolderSelection(directories.filter(value => value !== path))}>Remove</Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" variant="primary" disabled={!canSave}>
           {client ? 'Save changes' : 'Authorize client'}
@@ -97,38 +72,22 @@ function CredentialForm({ client, defaultDirectory, busy, perform, onSave, onCan
   );
 }
 
-function PermissionChange({ request, client, review, busy, onReview, onDecision }: {
+function PermissionChange({ request, client, busy, onDecision }: {
   request: AutomationPermissionRequest;
   client: AutomationClient;
-  review?: AutomationPermissionReview;
   busy: boolean;
-  onReview: () => void;
   onDecision: (approved: boolean) => void;
 }) {
-  const resultingAccess = review ?? request;
   return (
     <li className="grid gap-2 px-3 py-2">
       <p className="break-words font-medium text-slate-200">{client.name}</p>
       {request.reason && <p className="whitespace-pre-wrap break-words text-xs text-slate-400">{request.reason}</p>}
-      <div className="grid gap-1 text-xs text-slate-400">
-        <div>
-          <p className="font-medium text-slate-300">Permissions after approval</p>
-          <p>{resultingAccess.scopes.map(scope => scopeLabels[scope]).join(', ') || 'None selected'}</p>
-        </div>
-        <div>
-          <p className="font-medium text-slate-300">{review ? 'Authorized folders after approval' : 'Requested folders'}</p>
-          {resultingAccess.directories.length === 0 && <p>No folders</p>}
-          {[...new Set(resultingAccess.directories)].map(path => (
-            <bdi key={path} dir="ltr" className="block break-all">{path}</bdi>
-          ))}
-        </div>
+      <div className="text-xs text-slate-400">
+        <p className="font-medium text-slate-300">Permissions after approval</p>
+        <p>{request.scopes.map(scope => scopeLabels[scope]).join(', ') || 'None selected'}</p>
       </div>
       <div className="flex flex-wrap gap-2">
-        {review ? (
-          <Button size="sm" variant="primary" disabled={busy} onClick={() => onDecision(true)}>Approve</Button>
-        ) : (
-          <Button size="sm" disabled={busy} onClick={onReview}>Review</Button>
-        )}
+        <Button size="sm" variant="primary" disabled={busy} onClick={() => onDecision(true)}>Approve</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => onDecision(false)}>Deny</Button>
       </div>
     </li>
@@ -141,7 +100,6 @@ export default function AutomationSettings() {
   const [busy, setBusy] = useState(false);
   const [newFormVersion, setNewFormVersion] = useState(0);
   const [editing, setEditing] = useState<AutomationClient | null>(null);
-  const [review, setReview] = useState<AutomationPermissionReview>();
   const [grant, setGrant] = useState<{ client: AutomationClient; token: string; } | null>(null);
   const refreshVersion = useRef(0);
 
@@ -153,20 +111,21 @@ export default function AutomationSettings() {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const unlisten: Array<() => void> = [];
     function refresh() {
       if (!disposed) void refreshStatus().catch(caught => {
         if (!disposed) setError(displayError(caught));
       });
     }
-    void onAutomationPermissionRequested(refresh).then(cleanup => {
-      if (disposed) cleanup();
-      else { unlisten = cleanup; refresh(); }
+    // MCP clients with the access scope also change credentials and decide requests.
+    void Promise.all([onAutomationPermissionRequested(refresh), onAutomationAccessChanged(refresh)]).then(cleanups => {
+      if (disposed) cleanups.forEach(cleanup => cleanup());
+      else { unlisten.push(...cleanups); refresh(); }
     }, refresh);
     return () => {
       disposed = true;
       refreshVersion.current += 1;
-      unlisten?.();
+      unlisten.forEach(cleanup => cleanup());
     };
   }, [refreshStatus]);
 
@@ -190,7 +149,6 @@ export default function AutomationSettings() {
 
   async function decide(request: AutomationPermissionRequest, approved: boolean) {
     await decideAutomationPermissionRequest(request.id, approved);
-    if (review?.id === request.id) setReview(undefined);
     if (approved && editing?.id === request.clientId) setEditing(null);
     await refreshStatus();
     showToast({ tone: 'success', title: approved ? 'MCP permission request approved' : 'MCP permission request denied' });
@@ -216,7 +174,6 @@ export default function AutomationSettings() {
             await stopAutomationServer();
             setGrant(null);
             setEditing(null);
-            setReview(undefined);
             await refreshStatus();
           })}>Stop MCP</Button>
         ) : (
@@ -241,9 +198,7 @@ export default function AutomationSettings() {
                 {status.permissionRequests.map(request => {
                   const client = status.clients.find(item => item.id === request.clientId);
                   if (!client) return null;
-                  return <PermissionChange key={request.id} request={request} client={client}
-                    review={review?.id === request.id ? review : undefined} busy={busy}
-                    onReview={() => void perform(async () => setReview(await reviewAutomationPermissionRequest(request.id)))}
+                  return <PermissionChange key={request.id} request={request} client={client} busy={busy}
                     onDecision={approved => void perform(() => decide(request, approved))} />;
                 })}
               </ul>
@@ -266,9 +221,6 @@ export default function AutomationSettings() {
                   <div className="min-w-0 flex-1">
                     <div className="break-words font-medium text-slate-200">{client.name}</div>
                     <p className="mt-0.5 text-xs text-slate-500">{client.scopes.map(scope => scopeLabels[scope]).join(', ') || 'No permissions selected'}</p>
-                    {[...new Set(client.directories)].map(path => (
-                      <bdi key={path} dir="ltr" className="mt-0.5 block break-all text-xs text-slate-500">{path}</bdi>
-                    ))}
                   </div>
                   <div className="flex gap-1">
                     <Button size="sm" disabled={busy} onClick={() => setEditing(client)}>Edit</Button>
@@ -285,13 +237,13 @@ export default function AutomationSettings() {
 
           {issuedClient && (
             <div className="space-y-2 rounded-lg border border-emerald-800/60 p-3">
-              <p className="text-xs">Copy the configuration for {issuedClient.name}. The credential remains valid until you revoke it.</p>
+              <p className="text-xs">Copy the configuration for {issuedClient.name}. The credential remains valid until you revoke it. The client receives usage instructions from uav-gcs when it connects.</p>
               <Button size="sm" icon={<Clipboard size={13} />} disabled={busy}
                 onClick={() => void perform(copyConfiguration)}>Copy configuration</Button>
             </div>
           )}
 
-          <CredentialForm key={newFormVersion} defaultDirectory={status.defaultDirectory} busy={busy}
+          <CredentialForm key={newFormVersion} busy={busy}
             perform={perform} onSave={addClient} />
         </>
       )}

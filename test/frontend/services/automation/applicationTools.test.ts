@@ -3,16 +3,16 @@ import { DerivedEngine } from '@src/components/session/analysis/derivedEngine';
 import type { AnalysisRequest } from '@src/components/session/analysis/analysis.worker';
 import { SpatialPlayback } from '@src/components/session/plot3d/SpatialPlayback';
 import type { ChannelSample, DecodedMessage, RawFrameEvent, SessionConfig } from '@src/models/session';
-import { useDeviceHandoffStore } from '@src/services/automation/deviceHandoffs';
 import { getTaskStatus } from '@src/services/automation/jobs';
-import { executeTool, revokeTasks } from '@src/services/automation/runtime';
-import type { AutomationNavigation, AutomationScope } from '@src/services/automation/types';
+import { executeTool, revokeClientTasks, toolDefinitions } from '@src/services/automation/runtime';
+import { AUTOMATION_SCOPES, type AutomationNavigation, type AutomationScope } from '@src/services/automation/types';
 import { connectSession, updateSession } from '@src/services/sessionActions';
 import { registerSpatialPlayback } from '@src/services/spatialPlayback';
 import { settleConfirmation, useConfirmDialogStore } from '@src/store/useConfirmDialogStore';
 import { useSessionStore } from '@src/store/useSessionStore';
 import { parserDescriptors } from '../../fixtures/sessionContracts.generated';
 import { sampleBatches } from '../../fixtures/channelSamples';
+import guide from '../../../../md/mcp-guide.md?raw';
 
 const desktop = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async original => ({
@@ -54,19 +54,18 @@ const sample = (timestampMs: number, value: number, channelKey = 'pose.x'): Chan
 
 beforeEach(() => {
   useSessionStore.setState(useSessionStore.getInitialState(), true);
-  useDeviceHandoffStore.setState(useDeviceHandoffStore.getInitialState(), true);
   useSessionStore.getState().setParserDescriptors(parserDescriptors);
   grantedScopes = scopes;
   desktop.invoke.mockReset().mockImplementation((command: string) => {
     if (command === 'mcp_status') return Promise.resolve({ endpoint: 'http://127.0.0.1:40200',
-      clients: [{ id: clientId, name: clientName, scopes: grantedScopes, directories: ['/approved'] }] });
+      clients: [{ id: clientId, name: clientName, scopes: grantedScopes }] });
     throw new Error(`Unexpected native command ${command}`);
   });
 });
 
 afterEach(() => {
   settleConfirmation(false);
-  revokeTasks(clientId);
+  revokeClientTasks(clientId);
   vi.unstubAllGlobals();
 });
 
@@ -116,16 +115,6 @@ describe('MCP application tools', () => {
     await expect(run('workspace_select', { section: 'live', ...target })).resolves.toEqual({ section: 'live', sessionId: target.sessionId });
     expect(useSessionStore.getState().activePanelBySession[target.sessionId]).toBe('protocol');
     await expect(run('workspace_select_vehicle_panel', { ...target, panelId: 'mavlink-sdlogs' })).rejects.toThrow('MCP client access ended');
-  });
-
-  it('keeps Terminal input gated before showing a session or explicitly opening the view', async () => {
-    armFlightSession(config.transport, { id: 'terminal' });
-    grantedScopes = ['workspace'];
-    await run('workspace_select', { section: 'live', ...target });
-    expect(useDeviceHandoffStore.getState().terminalReviewBySession[target.sessionId]).toBeDefined();
-    useDeviceHandoffStore.setState({ terminalReviewBySession: {} });
-    await run('workspace_select_panel', { ...target, panelId: 'terminal' });
-    expect(useDeviceHandoffStore.getState().terminalReviewBySession[target.sessionId]).toBeDefined();
   });
 
   it('pages bounded raw data using retained offsets and applies explicit peer filtering', async () => {
@@ -254,7 +243,7 @@ describe('MCP application tools', () => {
     const native = desktop.invoke.getMockImplementation();
     const chunks: string[] = [];
     desktop.invoke.mockImplementation((command: string, args: { chunk?: string }) => {
-      if (command === 'mcp_validate_path') return Promise.resolve('/approved/output.jsonl');
+      if (command === 'mcp_resolve_path') return Promise.resolve('/approved/output.jsonl');
       if (command === 'inspect_document_path') return Promise.resolve({ exists: false, isFile: false });
       if (command === 'begin_message_export') return Promise.resolve(1);
       if (command === 'append_document_write' && args.chunk) { chunks.push(args.chunk); return Promise.resolve(); }
@@ -266,21 +255,21 @@ describe('MCP application tools', () => {
     expect(JSON.parse(chunks.join(''))).toMatchObject({ peerId: 'sim', messageKey: 'data/sim' });
   });
 
-  it('enforces file grants and writes an authorized output without a dialog', async () => {
+  it('rejects unresolvable paths and writes an output without a dialog', async () => {
     armFlightSession();
     const native = desktop.invoke.getMockImplementation();
     let finishBegin: (id: number) => void;
     const begin = new Promise<number>(resolve => { finishBegin = resolve; });
     desktop.invoke.mockImplementation((command: string, args: { path?: string }) => {
-      if (command === 'mcp_validate_path') return args.path?.startsWith('/approved/')
-        ? Promise.resolve(args.path) : Promise.reject(new Error('Path not granted'));
+      if (command === 'mcp_resolve_path') return args.path?.startsWith('/approved/')
+        ? Promise.resolve(args.path) : Promise.reject(new Error('The file does not exist.'));
       if (command === 'begin_session_archive_write') return begin;
       if (command === 'append_document_write') return Promise.resolve();
       if (command === 'finish_document_write') return Promise.resolve({ path: '/approved/existing.ugs', bytesWritten: 1 });
       return native?.(command, args);
     });
-    const openId = await start('document_open', { path: '/private/secret.hlg' });
-    await vi.waitFor(() => expect(getTaskStatus(clientId, openId)).toMatchObject({ state: 'failed', error: 'Path not granted' }));
+    const openId = await start('document_open', { path: '/missing/flight.hlg' });
+    await vi.waitFor(() => expect(getTaskStatus(clientId, openId)).toMatchObject({ state: 'failed', error: 'The file does not exist.' }));
     expect(desktop.invoke).not.toHaveBeenCalledWith('inspect_document_path', expect.anything());
     const saveId = await start('document_save', { ...target, path: '/approved/existing.ugs' });
     await vi.waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('begin_session_archive_write', { path: '/approved/existing.ugs' }));
@@ -296,7 +285,7 @@ describe('MCP application tools', () => {
   it('cancels an in-progress native document load and removes its session', async () => {
     const native = desktop.invoke.getMockImplementation();
     desktop.invoke.mockImplementation((command: string, args: unknown) => {
-      if (command === 'mcp_validate_path') return Promise.resolve('/approved/cancel.hlg');
+      if (command === 'mcp_resolve_path') return Promise.resolve('/approved/cancel.hlg');
       if (command === 'inspect_document_path') return Promise.resolve({ exists: true, isFile: true });
       if (['create_session', 'connect_session', 'disconnect_session', 'remove_session'].includes(command)) return Promise.resolve();
       return native?.(command, args);
@@ -312,14 +301,14 @@ describe('MCP application tools', () => {
     expect(useSessionStore.getState().sessionOrder).toEqual([]);
   });
 
-  it('unloads and reloads an authorized source log without removing its workspace session', async () => {
+  it('unloads and reloads a source log without removing its workspace session', async () => {
     const path = '/approved/replay.hlg';
     armFlightSession({ kind: 'file', path, readOnly: true }, { id: 'hlg' });
     const state = useSessionStore.getState();
     state.applySessionStatus({ sessionId: target.sessionId, status: 'ready' });
     const native = desktop.invoke.getMockImplementation();
     desktop.invoke.mockImplementation((command: string, args: unknown) => {
-      if (command === 'mcp_validate_path') return Promise.resolve(path);
+      if (command === 'mcp_resolve_path') return Promise.resolve(path);
       if (command === 'connect_session') {
         useSessionStore.setState({ sessionGenerationById: { [target.sessionId]: target.generation + 1 } });
         state.applySessionStatus({ sessionId: target.sessionId, status: 'ready' });
@@ -334,8 +323,50 @@ describe('MCP application tools', () => {
     await vi.waitFor(() => expect(getTaskStatus(clientId, loaded)).toMatchObject({ state: 'succeeded', result: {
       sessionId: target.sessionId, status: 'ready', generation: target.generation + 1,
     } }));
-    expect(desktop.invoke).toHaveBeenCalledWith('mcp_validate_path', { clientId, path, access: 'read' });
+    expect(desktop.invoke).toHaveBeenCalledWith('mcp_resolve_path', { path, access: 'read' });
     expect(desktop.invoke).toHaveBeenCalledWith('connect_session', { sessionId: target.sessionId, documentPath: path });
     expect(desktop.invoke).not.toHaveBeenCalledWith('remove_session', expect.anything());
+  });
+});
+
+describe('MCP tool catalog', () => {
+  const tool = (name: string) => {
+    const definition = toolDefinitions.find(item => item.name === name);
+    if (!definition) throw new Error(`Missing tool ${name}`);
+    return definition;
+  };
+
+  it('describes each tool effect with MCP annotations', () => {
+    expect(new Set(toolDefinitions.map(item => item.name)).size).toBe(toolDefinitions.length);
+    for (const definition of toolDefinitions) {
+      expect(definition).not.toHaveProperty('run');
+      expect(definition).not.toHaveProperty('effect');
+      expect(definition.annotations.readOnlyHint || definition.annotations.destructiveHint !== undefined).toBe(true);
+    }
+    expect(tool('session_list').annotations).toEqual({ readOnlyHint: true, openWorldHint: false });
+    expect(tool('device_parameters').annotations).toEqual({ readOnlyHint: true, openWorldHint: true });
+    expect(tool('plot_layout').annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(tool('device_firmware_update').annotations).toEqual({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
+    expect(tool('lan_send_message').annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    expect(tool('task_cancel').annotations).toMatchObject({ destructiveHint: true, idempotentHint: true });
+  });
+
+  it('offers direct operator tools instead of staged drafts', () => {
+    const names = toolDefinitions.map(item => item.name);
+    expect(names).toEqual(expect.arrayContaining(['device_px4_shell_run', 'device_px4_shell_send', 'device_actuator_test_update', 'lan_browser_share']));
+    expect(names.filter(name => name.endsWith('_prepare'))).toEqual([]);
+  });
+});
+
+describe('MCP usage guide', () => {
+  const native = ['guide', 'client_request_permissions', 'access_client_list', 'access_client_create',
+    'access_client_update', 'access_client_revoke', 'access_request_decide'];
+
+  it('names only tools that exist', () => {
+    const names = new Set([...toolDefinitions.map(tool => tool.name), ...native]);
+    const scopes = new Set<string>(AUTOMATION_SCOPES);
+    const mentioned = [...guide.matchAll(/`([a-z]+(?:_[a-z0-9]+)+)`/g)].map(match => match[1]).filter(name => !scopes.has(name));
+    expect(mentioned.length).toBeGreaterThan(40);
+    expect(mentioned.filter(name => !names.has(name))).toEqual([]);
   });
 });

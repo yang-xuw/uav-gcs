@@ -5,7 +5,7 @@ import { useAppPreferencesStore } from '../../store/useAppPreferencesStore';
 import { showToast } from '../../store/useToastStore';
 import { initializeConnectionProfiles } from '../connectionProfiles';
 import type {
-  AutomationCall, AutomationClient, AutomationClientOptions, AutomationNavigation, AutomationPermissionReview, AutomationStatus,
+  AutomationCall, AutomationClient, AutomationClientOptions, AutomationNavigation, AutomationStatus,
 } from './types';
 
 let bridgeReady: Promise<void> | undefined;
@@ -69,10 +69,6 @@ export function updateAutomationClient(client: AutomationClient): Promise<Automa
   return invoke('mcp_update_client', { ...client });
 }
 
-export function reviewAutomationPermissionRequest(id: string): Promise<AutomationPermissionReview> {
-  return invoke('mcp_review_permission_request', { id });
-}
-
 export function decideAutomationPermissionRequest(id: string, approved: boolean): Promise<AutomationStatus> {
   return invoke('mcp_decide_permission_request', { id, approved });
 }
@@ -83,6 +79,11 @@ function listenInMainWindow<T>(event: string, receive: (payload: T) => void) {
 
 export function onAutomationPermissionRequested(receive: (request: { clientName: string; }) => void) {
   return listenInMainWindow('mcp-permission-requested', receive);
+}
+
+/** An MCP client with the access scope changed credentials or decided a request. */
+export function onAutomationAccessChanged(receive: () => void) {
+  return listenInMainWindow('mcp-access-changed', receive);
 }
 
 function errorMessage(caught: unknown): string {
@@ -122,7 +123,7 @@ export function attachAutomationBridge(navigation: AutomationNavigation): (() =>
     for (const call of calls.values()) {
       if (clientId === undefined || call.clientId === clientId) call.controller.abort();
     }
-    if (runtime) void runtime.then(module => module.revokeTasks(clientId), () => {});
+    if (runtime) void runtime.then(module => module.revokeClientTasks(clientId), () => {});
   }
 
   function register<T>(event: string, receive: (payload: T) => void): Promise<void> {

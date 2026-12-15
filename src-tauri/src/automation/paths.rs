@@ -1,11 +1,9 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-pub(super) const MAX_DIRECTORIES: usize = 16;
-pub(super) const MAX_PATH_BYTES: usize = 4096;
-const OUTSIDE_GRANT: &str = "The path is outside this MCP client's authorized directories.";
+const MAX_PATH_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,92 +12,13 @@ pub(crate) enum Access {
     Write,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
-pub(super) struct AuthorizedDirectory {
-    chosen: PathBuf,
-    pub(super) canonical: PathBuf,
-}
-
-pub(super) fn validate_directory_paths(paths: &[String]) -> Result<(), String> {
-    if paths.len() > MAX_DIRECTORIES {
-        return Err("Too many MCP directories.".into());
-    }
-    for path in paths {
-        checked_path(Path::new(path))?;
-    }
-    Ok(())
-}
-
-pub(super) fn authorize_directories(
-    paths: Vec<String>,
-    existing: &[AuthorizedDirectory],
-) -> Result<Vec<AuthorizedDirectory>, String> {
-    validate_directory_paths(&paths)?;
-    let mut authorized = Vec::new();
-    for path in paths {
-        let chosen = PathBuf::from(path);
-        let mut retained = false;
-        for directory in existing
-            .iter()
-            .filter(|root| root.chosen == chosen || root.canonical == chosen)
-        {
-            retained = true;
-            if !authorized.contains(directory) {
-                authorized.push(directory.clone());
-            }
-        }
-        if retained {
-            continue;
-        }
-        let canonical = fs::canonicalize(&chosen)
-            .map_err(|_| "An authorized MCP directory could not be opened.")?;
-        if !canonical.is_dir() || canonical.to_str().is_none() {
-            return Err("An authorized MCP path must be a directory with a UTF-8 path.".into());
-        }
-        let directory = AuthorizedDirectory { chosen, canonical };
-        if !authorized.contains(&directory) {
-            authorized.push(directory);
-        }
-    }
-    if authorized.len() > MAX_DIRECTORIES {
-        return Err("Too many MCP directories.".into());
-    }
-    Ok(authorized)
-}
-
-pub(super) fn directory_names(directories: &[AuthorizedDirectory]) -> Vec<String> {
-    let mut names = Vec::new();
-    for directory in directories {
-        let name = directory.canonical.to_string_lossy();
-        if !names.iter().any(|existing| existing == &name) {
-            names.push(name.into_owned());
-        }
-    }
-    names
-}
-
-pub(super) fn resolve_path(
-    roots: &[AuthorizedDirectory],
-    path: &Path,
-    access: Access,
-) -> Result<PathBuf, String> {
+/// Resolves an absolute path chosen by an MCP client. Reads must name an existing regular file;
+/// writes may name a new file or replace a regular file in an existing directory.
+pub(super) fn resolve_path(path: &Path, access: Access) -> Result<PathBuf, String> {
     checked_path(path)?;
-    // Check lexical ancestry before probing the filesystem. Resolve the suffix from the
-    // directory captured at grant time if the user selected it through a symlink.
-    let candidate = roots.iter().find_map(|root| {
-        path.strip_prefix(&root.chosen)
-            .or_else(|_| path.strip_prefix(&root.canonical))
-            .ok()
-            .filter(|relative| !relative.as_os_str().is_empty())
-            .map(|relative| root.canonical.join(relative))
-    });
-    let candidate = candidate.ok_or(OUTSIDE_GRANT)?;
-    let name = candidate.file_name().ok_or("A file path is required.")?;
-    let parent = fs::canonicalize(candidate.parent().ok_or(OUTSIDE_GRANT)?)
+    let name = path.file_name().ok_or("A file path is required.")?;
+    let parent = fs::canonicalize(path.parent().ok_or("A file path is required.")?)
         .map_err(|_| "The parent directory does not exist or could not be opened.")?;
-    if !roots.iter().any(|root| parent.starts_with(&root.canonical)) {
-        return Err(OUTSIDE_GRANT.into());
-    }
     if !parent.is_dir() {
         return Err("The parent path must be a directory.".into());
     }
@@ -108,9 +27,6 @@ pub(super) fn resolve_path(
     match access {
         Access::Read => {
             let target = fs::canonicalize(&path).map_err(|_| "The file could not be opened.")?;
-            if !roots.iter().any(|root| target.starts_with(&root.canonical)) {
-                return Err(OUTSIDE_GRANT.into());
-            }
             if !target.is_file() {
                 return Err("The path must refer to a regular file.".into());
             }
@@ -129,24 +45,33 @@ fn checked_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().len() > MAX_PATH_BYTES
         || !path.is_absolute()
         || path.as_os_str().as_encoded_bytes().contains(&0)
-        || path.components().any(|part| match part {
-            Component::ParentDir => true,
-            #[cfg(windows)]
-            Component::Prefix(prefix) => !matches!(
-                prefix.kind(),
-                std::path::Prefix::Disk(_)
-                    | std::path::Prefix::UNC(_, _)
-                    | std::path::Prefix::VerbatimDisk(_)
-                    | std::path::Prefix::VerbatimUNC(_, _)
-            ),
-            #[cfg(windows)]
-            Component::Normal(name) => !safe_windows_component(name),
-            _ => false,
-        })
+        || !safe_components(path)
     {
-        return Err("An absolute MCP file path without parent traversal is required.".into());
+        return Err("An absolute file path is required.".into());
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn safe_components(_path: &Path) -> bool {
+    true
+}
+
+/// Device names and alternate data streams would redirect a file write on Windows.
+#[cfg(windows)]
+fn safe_components(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    path.components().all(|part| match part {
+        Component::Prefix(prefix) => matches!(
+            prefix.kind(),
+            Prefix::Disk(_)
+                | Prefix::UNC(_, _)
+                | Prefix::VerbatimDisk(_)
+                | Prefix::VerbatimUNC(_, _)
+        ),
+        Component::Normal(name) => safe_windows_component(name),
+        _ => true,
+    })
 }
 
 #[cfg(windows)]

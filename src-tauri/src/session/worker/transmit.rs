@@ -163,15 +163,17 @@ impl SessionWorker {
             let repeat: ConsoleRepeat = serde_json::from_value(payload)
                 .map_err(|error| format!("Invalid Console repeat request: {error}"))?;
             let target = self.console_target(request.peer_id, &repeat.write)?;
+            // Count 0 repeats until stopped, as in the Console panel.
             if repeat.run_id == 0
-                || !(2..=REPEAT_SEND_MAX_COUNT).contains(&repeat.count)
+                || repeat.count == 1
+                || repeat.count > REPEAT_SEND_MAX_COUNT
                 || !(1..=REPEAT_SEND_MAX_INTERVAL_MS).contains(&repeat.interval_ms)
             {
                 return Err("Invalid Console repeat run, count or interval".into());
             }
             return self.start_repeat_send(
                 repeat.write.bytes,
-                Some(repeat.count),
+                (repeat.count > 0).then_some(repeat.count),
                 Duration::from_millis(repeat.interval_ms),
                 repeat.run_id,
                 Some(target),

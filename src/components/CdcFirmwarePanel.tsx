@@ -3,14 +3,12 @@ import { CheckCircle2, RefreshCw, Upload, Usb } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CdcPackageInfo } from '../models/cdcFirmware';
 import type { SerialPortInfo } from '../models/session';
-import { consumeFirmwareDraft, useDeviceHandoffStore } from '../services/automation/deviceHandoffs';
 import { inspectCdcFirmwarePackage, startCdcDetection, stopCdcDetection } from '../services/CdcFirmwareBridge';
 import { listSerialPorts } from '../services/SessionBridge';
 import { useCdcFirmwareTask } from '../services/useCdcFirmwareTask';
 import { requestConfirmation } from '../store/useConfirmDialogStore';
 import { FirmwareProgress, FirmwareTaskBadge, FirmwareTaskLog } from './firmware/FirmwareTask';
 import { cdcStageView, firmwareLabelClass, firmwareSectionClass } from './firmware/firmwareStages';
-import OperatorDraftReview from './session/shared/OperatorDraftReview';
 import Button from './ui/Button';
 import PageHeader from './ui/PageHeader';
 
@@ -28,8 +26,6 @@ export default function CdcFirmwarePanel({ active, blocked, onRunningChange }: {
   const [port, setPort] = useState('');
   const sourcePort = port.startsWith(followPrefix) ? port.slice(followPrefix.length) : undefined;
   const [path, setPath] = useState<string | null>(null);
-  const staged = useDeviceHandoffStore(state => state.firmwareDrafts.cdc);
-  const [stagedSelection, setStagedSelection] = useState(false);
   const [packageInfo, setPackageInfo] = useState<CdcPackageInfo | null>(null);
   const [readingPackage, setReadingPackage] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -75,32 +71,11 @@ export default function CdcFirmwarePanel({ active, blocked, onRunningChange }: {
     try {
       const selected = await open({ filters: [{ name: 'FWPK firmware package', extensions: ['pkg'] }], multiple: false });
       if (!mounted.current || !selected) return;
-      setStagedSelection(false);
       setPath(selected); setPackageInfo(null);
       const info = await inspectCdcFirmwarePackage(selected);
       if (mounted.current) setPackageInfo(info);
     } catch (error) { if (mounted.current) setLocalError(String(error)); }
     finally { if (mounted.current) setReadingPackage(false); }
-  };
-
-  const loadStagedPackage = async () => {
-    if (!staged || staged.kind !== 'cdc' || busy || readingPackage || blocked) return;
-    setLocalError(null);
-    setReadingPackage(true);
-    try {
-      const info = await inspectCdcFirmwarePackage(staged.path);
-      if (!mounted.current) return;
-      if (JSON.stringify(info) !== JSON.stringify(staged.packageInfo)) throw new Error('The staged firmware package changed. Inspect it again.');
-      if (!consumeFirmwareDraft(staged)) return;
-      setPath(staged.path);
-      setPackageInfo(info);
-      setPort(staged.port ?? '');
-      setStagedSelection(true);
-    } catch (error) {
-      if (mounted.current) setLocalError(String(error));
-    } finally {
-      if (mounted.current) setReadingPackage(false);
-    }
   };
 
   const start = async (action: 'update' | 'abort' | 'reboot') => {
@@ -124,9 +99,6 @@ export default function CdcFirmwarePanel({ active, blocked, onRunningChange }: {
       <main className="mx-auto flex w-full max-w-5xl flex-col gap-4">
         <section className={sectionClass}>
           <label htmlFor="cdc-package" className={firmwareLabelClass}>Firmware package</label>
-          {staged?.kind === 'cdc' && <OperatorDraftReview clientName={staged.clientName} text={JSON.stringify(staged.path)}
-            detail={`Version ${staged.packageInfo.firmwareVersion} · ${staged.port ?? 'Auto detect bootloader'}`} action="Use staged package"
-            disabled={busy || readingPackage || blocked} onApply={() => void loadStagedPackage()} onDismiss={() => consumeFirmwareDraft(staged)} />}
           <div className="flex items-center gap-2">
             <input id="cdc-package" value={path ?? ''} readOnly placeholder="Select a .pkg firmware package" className={`${inputClass} font-mono`} />
             <Button onClick={() => void browse()} disabled={busy || readingPackage}>{readingPackage ? 'Validating…' : 'Browse'}</Button>
@@ -198,7 +170,7 @@ export default function CdcFirmwarePanel({ active, blocked, onRunningChange }: {
           {snapshot.running ? <Button variant="danger" onClick={() => void task.cancel()} disabled={task.pending || snapshot.cancelRequested || snapshot.committed}>
             {snapshot.cancelRequested ? 'Cancelling…' : 'Cancel'}
           </Button> : <Button variant="primary" icon={<Upload size={16} />}
-            onClick={event => { if (!stagedSelection || event.nativeEvent.isTrusted) void start('update'); }}
+            onClick={() => void start('update')}
             disabled={disabled || !packageInfo}>Start update</Button>}
           {!busy && !device && <span className="text-xs text-slate-500">Start the update, then reset or reconnect the device.</span>}
         </div>

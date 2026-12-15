@@ -159,6 +159,7 @@ export const logTools: AutomationTool[] = [
     name: 'device_log_catalog',
     description: 'Read cached vehicle log entries and current transfer status for one live MAVLink target.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema(pagingProperties),
     run(args) {
       const identity = deviceIdentity(args);
@@ -173,6 +174,7 @@ export const logTools: AutomationTool[] = [
     name: 'device_log_refresh',
     description: 'Request a fresh vehicle log catalog using the native MAVLink LOG or Hammer FTP flow.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema(pagingProperties),
     run(args, context) {
       const identity = deviceIdentity(args);
@@ -184,6 +186,7 @@ export const logTools: AutomationTool[] = [
     name: 'device_log_download',
     description: 'Download one exact vehicle log from the current catalog into the app log directory. Poll for the confirmed transfer state and local path.',
     scope: 'device_read',
+    effect: 'additive',
     inputSchema: deviceSchema(logProperties, logFields),
     run(args, context) {
       const identity = deviceIdentity(args);
@@ -195,6 +198,7 @@ export const logTools: AutomationTool[] = [
     name: 'device_log_download_stop',
     description: 'Stop downloading a specified vehicle log on the exact connected device. Read the active logId with device_log_catalog.',
     scope: 'device_read',
+    effect: 'idempotent',
     inputSchema: deviceSchema({ logId: logProperties.logId }, ['logId']),
     async run(args, context) {
       const identity = deviceIdentity(args);
@@ -212,6 +216,7 @@ export const logTools: AutomationTool[] = [
     name: 'device_log_delete',
     description: 'Permanently delete explicitly selected vehicle logs using their exact current catalog identity.',
     scope: 'device_maintenance',
+    effect: 'destructive-idempotent',
     inputSchema: deviceSchema({ logs: { type: 'array', minItems: 1, maxItems: MAX_DELETE_LOGS,
       items: { type: 'object', properties: logProperties, required: logFields, additionalProperties: false } } }, ['logs']),
     run(args, context) {

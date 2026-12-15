@@ -1,5 +1,4 @@
 import type { RemoteLogDownloadProgress, RemoteLogEntry, SessionPeerInfo } from '@src/models/session';
-import { revokeDeviceHandoffs, useDeviceHandoffStore } from '@src/services/automation/deviceHandoffs';
 import { deviceTools } from '@src/services/automation/deviceTools';
 import { cancelTask, getTaskStatus, revokeClientTasks, startAutomationTask } from '@src/services/automation/jobs';
 import type { AutomationArguments, AutomationContext } from '@src/services/automation/types';
@@ -36,7 +35,7 @@ const context: AutomationContext = {
   selectSection: vi.fn(),
   selectTool: vi.fn(),
   openSettings: vi.fn(),
-  authorizePath: async path => path,
+  resolvePath: async path => path,
   startTask: (label, work) => startAutomationTask(client, label, work, checkClient),
 };
 
@@ -90,7 +89,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  revokeDeviceHandoffs();
   revokeClientTasks();
   if (useConfirmDialogStore.getState().current) settleConfirmation(false);
 });
@@ -218,7 +216,7 @@ describe('device identity and transactions', () => {
   });
 });
 
-describe('vehicle logs and operator drafts', () => {
+describe('vehicle logs', () => {
   beforeEach(() => useSessionStore.getState().applyRemoteLogCatalog({ sessionId: 's', entries: [log] }));
 
   it('rejects deletion when the selected file no longer matches the current catalog', async () => {
@@ -250,17 +248,5 @@ describe('vehicle logs and operator drafts', () => {
     expect(bridge.cancelMavlinkRemoteLogDownload).toHaveBeenCalledWith('s', undefined, { ...target, logId: log.logId });
     useSessionStore.getState().applyRemoteLogDownloadProgress([{ ...transfer, state: 'cancelled', localPath: '/tmp/log.partial.ulg' }]);
     await vi.waitFor(() => expect(status(id)).toMatchObject({ state: 'cancelled', result: { localPath: '/tmp/log.partial.ulg' } }));
-  });
-
-  it('stages a console draft without passing bytes to IPC and removes it when the client is revoked', () => {
-    const staged = call('device_raw_transmission_prepare', { sessionId: 's', generation: 8,
-      mode: 'hex', payload: '0a B1', repeatCount: 2, intervalMs: 250 });
-    expect(staged).toMatchObject({ state: 'awaiting_operator' });
-    expect(useSessionStore.getState().activePanelBySession.s).toBe('io');
-    expect(useDeviceHandoffStore.getState().sessionDrafts['raw:s']).toMatchObject({ payload: '0a B1', repeatCount: 2, intervalMs: 250 });
-    expect(bridge.sendSessionProtocolCommand).not.toHaveBeenCalled();
-    expect(useSessionStore.getState().repeatSendBySession.s).toBeUndefined();
-    revokeDeviceHandoffs(client.id);
-    expect(useDeviceHandoffStore.getState().sessionDrafts['raw:s']).toBeUndefined();
   });
 });

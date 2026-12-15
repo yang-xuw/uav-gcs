@@ -110,8 +110,8 @@ function applyPoseBindings(args: AutomationArguments, messages: PlotMessageOptio
   return next;
 }
 
-export const spatialPlotTool = applicationTool('plot_spatial_config', 'workspace',
-  'Configure a 3D chart, load an authorized geometry profile or play/pause the displayed chart. Send playback separately from configuration. Use plot_analysis for a linked timeline.',
+export const spatialPlotTool = applicationTool('plot_spatial_config', 'workspace', 'idempotent',
+  'Configure a 3D chart, load a geometry profile file or play/pause the displayed chart. Send playback separately from configuration. Use plot_analysis for a linked timeline.',
   { ...sessionProperties, chartId: identifier, position: nullable(positionProperty), attitude: nullable(attitudeProperty),
     desiredPosition: nullable(positionProperty), desiredAttitude: nullable(attitudeProperty), camera: nullable(cameraProperty),
     timeSeconds: nullable({ type: 'number' }), speed: speedProperty, followLive: { type: 'boolean' },
@@ -160,7 +160,7 @@ export const spatialPlotTool = applicationTool('plot_spatial_config', 'workspace
       const requestedPath = stringArg(args, 'geometryProfile');
       requireExtension(requestedPath, ['json']);
       return context.startTask('Load 3D vehicle model', async task => {
-        const path = await context.authorizePath(requestedPath, 'read');
+        const path = await context.resolvePath(requestedPath, 'read');
         requireExtension(path, ['json']);
         const geometry = geometryFileSnapshot(await readParameterProfileFile(path), path.split(/[\\/]/).pop() ?? path);
         task.signal.throwIfAborted();

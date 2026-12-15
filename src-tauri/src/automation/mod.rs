@@ -3,8 +3,8 @@ mod http;
 mod paths;
 
 use bridge::{
-    register_catalog, Bridge, BridgeEvent, Client, GrantedClient, PermissionRequest,
-    PermissionReview, Scope, ScopedTool, ToolDefinition,
+    register_catalog, Bridge, BridgeEvent, Client, GrantedClient, PermissionRequest, Scope,
+    ScopedTool, ToolDefinition,
 };
 use paths::Access;
 use serde::Serialize;
@@ -28,7 +28,6 @@ struct Lifecycle {
 
 struct Running {
     endpoint: String,
-    default_directory: Option<String>,
     bridge: Arc<Bridge>,
     listener: tauri::async_runtime::JoinHandle<()>,
 }
@@ -38,7 +37,6 @@ struct Running {
 pub(crate) struct Status {
     endpoint: Option<String>,
     clients: Vec<Client>,
-    default_directory: Option<String>,
     permission_requests: Vec<PermissionRequest>,
 }
 
@@ -49,7 +47,6 @@ impl Lifecycle {
                 let (clients, permission_requests) = running.bridge.access_status();
                 Status {
                     endpoint: Some(running.endpoint.clone()),
-                    default_directory: running.default_directory.clone(),
                     clients,
                     permission_requests,
                 }
@@ -57,7 +54,6 @@ impl Lifecycle {
             None => Status {
                 endpoint: None,
                 clients: Vec::new(),
-                default_directory: None,
                 permission_requests: Vec::new(),
             },
         }
@@ -138,9 +134,6 @@ pub(crate) async fn mcp_start(
         .app_data_dir()
         .map_err(|error| format!("Could not resolve the MCP client grant directory: {error}"))?
         .join("mcp-client-grants");
-    let default_directory = crate::documents::ensure_app_document_directories(window.app_handle())
-        .ok()
-        .and_then(|path| path.into_os_string().into_string().ok());
     let bridge = Arc::new(Bridge::new(catalog, Some(grants_file), move |event| {
         emit(&window, event)
     })?);
@@ -148,7 +141,6 @@ pub(crate) async fn mcp_start(
     let listener = tauri::async_runtime::spawn(http::serve(listener, authority, bridge.clone()));
     lifecycle.running = Some(Running {
         endpoint,
-        default_directory,
         bridge,
         listener,
     });
@@ -182,11 +174,10 @@ pub(crate) async fn mcp_grant_client(
     state: State<'_, Automation>,
     name: String,
     scopes: Vec<Scope>,
-    directories: Vec<String>,
 ) -> Result<GrantedClient, String> {
     main_window(&window)?;
     let bridge = state.active()?;
-    tauri::async_runtime::spawn_blocking(move || bridge.grant(name, scopes, directories))
+    tauri::async_runtime::spawn_blocking(move || bridge.grant(name, scopes))
         .await
         .map_err(|_| "Could not grant MCP client access.")?
 }
@@ -213,29 +204,13 @@ pub(crate) async fn mcp_update_client(
     revision: u64,
     name: String,
     scopes: Vec<Scope>,
-    directories: Vec<String>,
 ) -> Result<Status, String> {
     main_window(&window)?;
     let bridge = state.active()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        bridge.update_client(&id, revision, name, scopes, directories)
-    })
-    .await
-    .map_err(|_| "Could not update the MCP credential.")??;
-    Ok(state.lifecycle().status())
-}
-
-#[tauri::command]
-pub(crate) async fn mcp_review_permission_request(
-    window: WebviewWindow,
-    state: State<'_, Automation>,
-    id: String,
-) -> Result<PermissionReview, String> {
-    main_window(&window)?;
-    let bridge = state.active()?;
-    tauri::async_runtime::spawn_blocking(move || bridge.review_permission_request(&id))
+    tauri::async_runtime::spawn_blocking(move || bridge.update_client(&id, revision, name, scopes))
         .await
-        .map_err(|_| "Could not review the MCP permission request.")?
+        .map_err(|_| "Could not update the MCP credential.")??;
+    Ok(state.lifecycle().status())
 }
 
 #[tauri::command]
@@ -254,20 +229,20 @@ pub(crate) async fn mcp_decide_permission_request(
 }
 
 #[tauri::command]
-pub(crate) async fn mcp_validate_path(
+pub(crate) async fn mcp_resolve_path(
     window: WebviewWindow,
-    state: State<'_, Automation>,
-    client_id: String,
     path: String,
     access: Access,
 ) -> Result<String, String> {
     main_window(&window)?;
-    let bridge = state.active()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        bridge.validate_path(&client_id, Path::new(&path), access)
-    })
-    .await
-    .map_err(|_| "Could not validate the MCP file path.")?
+    let resolved =
+        tauri::async_runtime::spawn_blocking(move || paths::resolve_path(Path::new(&path), access))
+            .await
+            .map_err(|_| "Could not resolve the MCP file path.")??;
+    resolved
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "The file path is not UTF-8.".into())
 }
 
 #[tauri::command]
@@ -321,6 +296,7 @@ fn emit(window: &WebviewWindow, event: BridgeEvent) -> Result<(), String> {
             "mcp-permission-requested",
             PermissionRequested { client_name },
         ),
+        BridgeEvent::AccessChanged => window.emit_to(target, "mcp-access-changed", ()),
         BridgeEvent::Stopped => window.emit_to(target, "mcp-stopped", ()),
     }
     .map_err(|_| "Could not reach the MCP window.".into())

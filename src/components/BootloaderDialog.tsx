@@ -1,7 +1,7 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { RefreshCw, Upload } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { consumeFirmwareDraft, reportPx4Bootloader, useDeviceHandoffStore } from '../services/automation/deviceHandoffs';
+import { reportPx4Bootloader } from '../services/automation/deviceViews';
 import {
   cancelBootloaderFlash,
   flashBootloaderFirmware,
@@ -18,7 +18,6 @@ import { appendAppLog } from '../store/useAppLogStore';
 import { showToast } from '../store/useToastStore';
 import { FirmwareProgress, FirmwareTaskBadge, FirmwareTaskLog } from './firmware/FirmwareTask';
 import { firmwareLabelClass, firmwareSectionClass, px4StageView } from './firmware/firmwareStages';
-import OperatorDraftReview from './session/shared/OperatorDraftReview';
 import Button from './ui/Button';
 import PageHeader from './ui/PageHeader';
 
@@ -72,8 +71,6 @@ export default function BootloaderPanel({
   // until the operator asks for it, so the tool does not hold the new USB port.
   const [scanPaused, setScanPaused] = useState(false);
   const [filePath, setFilePath] = useState<string | null>(null);
-  const staged = useDeviceHandoffStore(state => state.firmwareDrafts.px4);
-  const [stagedSelection, setStagedSelection] = useState<{ port: string | null; } | null>(null);
   const [status, setStatus] = useState<FlashStatus | null>(null);
   const latestStatus = useRef<FlashStatus | null>(null);
   const [starting, setStarting] = useState(false);
@@ -83,8 +80,6 @@ export default function BootloaderPanel({
   const bootloaderLogListenerReadyRef = useRef<Promise<void>>(Promise.resolve());
   const running = Boolean(status?.running);
   const busy = running || starting;
-  const expectedPort = stagedSelection?.port;
-  const portMismatch = Boolean(expectedPort && deviceInfo?.port !== expectedPort);
 
   useEffect(() => {
     reportPx4Bootloader(deviceInfo);
@@ -205,24 +200,15 @@ export default function BootloaderPanel({
       filters: [{ name: 'Firmware', extensions: ['bin'] }],
       multiple: false,
     });
-    if (selected) {
-      setStagedSelection(null);
-      setFilePath(selected);
-    }
-  };
-
-  const loadStagedImage = () => {
-    if (!staged || busy || blocked || !consumeFirmwareDraft(staged)) return;
-    setFilePath(staged.path);
-    setStagedSelection({ port: staged.port });
+    if (selected) setFilePath(selected);
   };
 
   const handleStartFlash = async () => {
-    if (!filePath || busy || blocked || portMismatch) return;
+    if (!filePath || busy || blocked) return;
     setError(null);
     setStarting(true);
     try {
-      await flashBootloaderFirmware(expectedPort ?? deviceInfo?.port ?? null, filePath);
+      await flashBootloaderFirmware(deviceInfo?.port ?? null, filePath);
     } catch (failure) {
       const message = errorMessage(failure);
       setError(message);
@@ -259,9 +245,6 @@ export default function BootloaderPanel({
         <main className="mx-auto flex w-full max-w-5xl flex-col gap-4">
           <section className={firmwareSectionClass}>
             <label htmlFor="px4-image" className={firmwareLabelClass}>Firmware image</label>
-            {staged && <OperatorDraftReview clientName={staged.clientName} text={JSON.stringify(staged.path)}
-              detail={staged.port ?? 'Detect the next PX4 bootloader'} action="Use staged image"
-              disabled={busy || blocked} onApply={loadStagedImage} onDismiss={() => consumeFirmwareDraft(staged)} />}
             <div className="flex items-center gap-2">
               <input id="px4-image" value={filePath ?? ''} readOnly placeholder="Select a .bin firmware image" className={inputClass} />
               <Button onClick={() => void handleBrowse()} disabled={busy}>Browse</Button>
@@ -286,7 +269,6 @@ export default function BootloaderPanel({
                 <RefreshCw size={14} className="ml-auto animate-spin text-slate-600" />
               </div>
             )}
-            {portMismatch && <p role="status" className="mt-2 text-xs text-amber-400">Waiting for the staged bootloader port {expectedPort}.</p>}
             {scanNotice && <p role="status" className="mt-2 text-xs text-amber-400">{scanNotice}</p>}
           </section>
 
@@ -299,8 +281,8 @@ export default function BootloaderPanel({
               </Button>
             ) : (
               <Button variant="primary" icon={<Upload size={16} />}
-                onClick={event => { if (!stagedSelection || event.nativeEvent.isTrusted) void handleStartFlash(); }}
-                disabled={!filePath || blocked || portMismatch}>Start update</Button>
+                onClick={() => void handleStartFlash()}
+                disabled={!filePath || blocked}>Start update</Button>
             )}
             {!busy && !deviceInfo && <span className="text-xs text-slate-500">Start the update, then connect the flight controller in bootloader mode.</span>}
           </div>

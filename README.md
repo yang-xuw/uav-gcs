@@ -262,31 +262,15 @@ CDC 升级先选择固件包，等待长度、包头／正文 CRC32 和正文 SH
 
 uav-gcs 默认在 `http://127.0.0.1:32123/mcp` 启动本机 MCP 服务。在 **Settings → AI access** 输入客户端名称并选择权限，点击 **Authorize client**，再使用 **Copy configuration** 将 URL 和 Authorization 标头复制到支持 Streamable HTTP 的本机 MCP 客户端。客户端只需配对一次，凭证在撤销前可跨重启使用。**Stop MCP** 同时关闭后续自动启动，**Start MCP** 可重新开启。
 
-新凭证默认勾选五项权限，并授权 **Settings → About → Documents** 所示的 uav-gcs 数据目录。这个目录存放下载的飞控日志和会话归档。授权前可以调整权限或移除目录，额外目录通过 **Choose folder** 添加。已有凭证的 **Edit** 可以修改名称、权限和目录。保存后，客户端用原令牌即可按新权限调用。
+新凭证默认勾选全部七项权限，授权前可以调整。已有凭证的 **Edit** 可以修改名称和权限，保存后客户端用原令牌即可按新权限调用。文件类工具接受任意绝对路径，不需要授权文件夹。升级前持有全部五项旧权限的凭证会自动获得新增的 **LAN Transfer** 和 **AI access management**。
 
-MCP 客户端通过 `client_request_permissions` 申请修改自己的权限。传入 `scopes` 或 `directories` 时，该字段为期望的完整列表。省略的字段沿用现有设置，`reason` 可填写申请原因。在 **Settings → AI access → Permission requests** 点击 **Review** 查看生效后的权限和目录，然后选择 **Approve** 或 **Deny**。每个凭证在 MCP 运行期间保留最近一项申请。客户端可以用返回的 `request.id` 作为 `requestId` 再调用该工具查询结果。无参数调用读取当前授权和最近的申请，批准后可用 `tools/list` 刷新工具列表。
+MCP 客户端通过 `client_request_permissions` 申请修改自己的权限，`scopes` 为期望的完整列表，`reason` 可填写申请原因。在 **Settings → AI access → Permission requests** 选择 **Approve** 或 **Deny**；具备 **AI access management** 权限的客户端也可以用 `access_request_decide` 处理。每个凭证在 MCP 运行期间保留最近一项申请。客户端可以用返回的 `request.id` 作为 `requestId` 再调用该工具查询结果。无参数调用读取当前授权和最近的申请，批准后可用 `tools/list` 刷新工具列表。
 
-授权后，AI 可直接管理连接、文档和分析工作区，读取或导出数据，以及删除当前目录中明确选定的飞控日志。具备 **Device maintenance and control** 权限的客户端也可写入飞控参数、导入 Hammer 参数文件、修改 Hammer 配置和设置消息频率。应用校验通过后直接提交设备操作。
+授权后，AI 可直接管理连接、文档和分析工作区，读取或导出数据，以及删除当前目录中明确选定的飞控日志。具备 **Device maintenance and control** 权限的客户端也可写入飞控参数、导入 Hammer 参数文件、修改 Hammer 配置、设置消息频率，操作 Terminal、Console 和 PX4 Shell，进行执行器测试和固件维护。应用校验通过后直接提交设备操作，不需要在桌面端确认。
 
-| MCP 工具 | 操作 |
-| --- | --- |
-| `session_link_health` | 读取接收速率、MAVLink 收包、估计丢包、序号跳变及复位次数。用 `includeOverview` 读取同一会话或 peer 的飞行概览。 |
-| `device_terminal_send` | 向在线 Terminal 会话写入 UTF-8 文本或发送 `interrupt`、`escape`、`tab`、`enter`。 |
-| `device_raw_transmission_send`、`device_raw_transmission_stop` | 在 Raw 或 Line CSV Console 上发送文本或十六进制数据，支持单次、有限次数重复和停止。用 `device_raw_transmission_status` 取得当前 `runId`。 |
-| `device_px4_shell_diagnostics` | 在指定 PX4 上读取版本、内存、任务、Commander 或传感器状态。诊断结束后释放临时 Shell。 |
-| `device_parameter_refresh_stop`、`device_log_download_stop` | 停止指定设备上当前的参数读取或飞控日志下载。分别从 `device_parameters` 和 `device_log_catalog` 取得请求 ID 或日志 ID。 |
-| `device_actuator_test_start` | 对上锁且配置完整的 Hammer 飞控发起一次 1–3000 毫秒的执行器测试。明确选择电机或舵机编号及目标值。飞控超时会停止测试，任务结果报告测试期间的设备应答。 |
-| `device_firmware_update` | PX4 提供 `.bin`、`port` 和 `boardId`。CDC 提供 `.pkg`，并选择固定 `port`、运行时 `sourcePort` 或 `device_list` 返回的 USB 直连 Hammer `target`。 |
-| `device_firmware_maintenance` | CDC 的 `inspect` 支持同样的端口选择。中止传输或重启使用固定端口及状态修订号。取消进行中的升级使用原生 `taskId`。 |
-| `session_buffer_clear`、`session_raw_retention`、`diagnostics_clear` | 按会话及 peer 清理 Console、Messages 或 Events 的缓存，设置 Console 帧数上限，或清理应用诊断。 |
-| `document_set_loaded`、`document_forget_recent`、`document_discard_recovery` | 在同一会话卸载或重载源日志，移除 Recent 项，或删除授权目录中的指定恢复快照。 |
-| `plot_spatial_config`、`channel_samples` | 播放或暂停可见的独立 3D 图，从授权的参数文件导入三维模型，读取指定计算曲线的逐点采样值。 |
+AI 客户端使用说明由 uav-gcs 自己提供：连接时，服务器的初始化应答带有概要说明，支持该字段的客户端会自动把它交给模型；`guide` 工具返回完整说明，涵盖会话代次与目标、后台任务、文件路径，以及日志、绘图、飞控设备、固件、局域网传输和权限管理的操作流程。给别人配置时，只需发送 **Copy configuration** 复制的内容。说明的源文件是 [md/mcp-guide.md](md/mcp-guide.md)，构建时编入应用。
 
-用 `session_list` 获取当前会话代次，用 `device_list` 获取 MAVLink 目标。TCP Server 和 UDP 的 Terminal 和 Console 写入需要从 `session_peers` 取得 `peerId` 和 `connectedAtMs`，将后者传为 `peerConnectedAtMs`。通过 `workspace_open_firmware` 启动 PX4 探测，再用 `device_firmware_inspect` 读取端口和板卡 ID，也可用 `serial_port_list` 列出当前串口。
-
-跟踪运行中的 CDC 设备时，等 `task_status` 的 `progress.stage` 为 `waiting` 再复位。状态中的 `sourcePortName` 是起始串口，`portName` 是通过 FWUP 握手确认的端口。
-
-长操作返回任务 ID。用 `task_status` 查询进度、应答和取消可用性，用 `task_cancel` 请求停止本客户端的任务。**Tools → Diagnostics** 在 Info 级别显示 MCP 调用和任务结果。无限重复发送、任意 PX4 Shell 输入和系统剪贴板由桌面控件提供。
+**Tools → Diagnostics** 在 Info 级别显示 MCP 调用和任务结果。每个工具附带 MCP 注解，说明它是否只读、是否破坏性、是否幂等，以及是否作用于设备或其他电脑。系统剪贴板仍由桌面控件提供。
 
 ## 从哪里读代码
 

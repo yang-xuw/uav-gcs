@@ -186,8 +186,17 @@ fn rejects_armed_devices_and_invalid_values_and_clears_on_disconnect() {
     assert!(adapter.build_tx(command("update", 0.1)).is_err());
 }
 
-fn timed_command(action: &str, test_id: &str, duration_ms: Option<u16>) -> ProtocolTxRequest {
-    let mut request = command(action, 0.1);
+fn timed_command(action: &str, test_id: &str, duration_ms: Option<u32>) -> ProtocolTxRequest {
+    timed_values(action, test_id, duration_ms, 0.1)
+}
+
+fn timed_values(
+    action: &str,
+    test_id: &str,
+    duration_ms: Option<u32>,
+    value: f32,
+) -> ProtocolTxRequest {
+    let mut request = command(action, value);
     let payload = request.payload.as_mut().unwrap();
     payload["testId"] = json!(test_id);
     if let Some(duration_ms) = duration_ms {
@@ -197,21 +206,52 @@ fn timed_command(action: &str, test_id: &str, duration_ms: Option<u16>) -> Proto
 }
 
 #[test]
-fn timed_test_expires_without_refreshing_the_device_timeout() {
+fn timed_test_refreshes_short_frames_until_its_deadline() {
     let mut adapter = device();
     let frames = adapter
-        .build_tx(timed_command("start", "timed-test", Some(750)))
+        .build_tx(timed_command("start", "timed-test", Some(900)))
         .unwrap();
-    assert_eq!(decode(&frames[0]).timeout_ms, 750);
+    assert_eq!(decode(&frames[0]).timeout_ms, 500);
     let now = adapter.actuator_test.running.as_ref().unwrap().updated_at;
     ack(&mut adapter, 2, HOST_SYSTEM, 0);
-    assert!(adapter.on_idle(now + 500).pending_tx.is_empty());
-    let stop = adapter.on_idle(now + 750).pending_tx;
+    let resent = adapter.on_idle(now + 50).pending_tx;
+    assert_eq!(decode(&resent[0]).timeout_ms, 500);
+    assert_eq!(decode(&resent[0]).motor_value[0], 0.1);
+    let stop = adapter.on_idle(now + 900).pending_tx;
     assert_eq!(decode(&stop[0]).timeout_ms, 0);
     assert!(adapter
         .build_tx(timed_command("verify", "timed-test", None))
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn timed_test_accepts_long_durations_and_updates_by_its_own_id() {
+    let mut adapter = device();
+    adapter
+        .build_tx(timed_command("start", "timed-test", Some(600_000)))
+        .unwrap();
+    let started = adapter.actuator_test.running.as_ref().unwrap().started_at;
+    assert!(adapter
+        .build_tx(timed_values("update", "another-test", None, 0.3))
+        .is_err());
+    assert!(adapter.build_tx(command("update", 0.3)).is_err());
+    assert!(adapter
+        .build_tx(timed_values("update", "timed-test", Some(0), 0.3))
+        .is_err());
+    assert!(adapter
+        .build_tx(timed_values("update", "timed-test", Some(2000), 0.3))
+        .unwrap()
+        .is_empty());
+    let running = adapter.actuator_test.running.as_ref().unwrap();
+    assert_eq!(running.target.motor_value[0], 0.3);
+    assert!(running.timed.as_ref().unwrap().deadline >= started + 2000);
+    ack(&mut adapter, 2, HOST_SYSTEM, 0);
+    assert_eq!(
+        decode(&adapter.on_idle(started + 600).pending_tx[0]).motor_value[0],
+        0.3
+    );
+    assert!(adapter.actuator_test.active());
 }
 
 #[test]

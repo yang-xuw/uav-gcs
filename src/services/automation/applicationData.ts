@@ -23,7 +23,7 @@ import {
   sessionRequired, sessionTimestampBasis, stringArg,
 } from './applicationArguments';
 import { calculateDerivedSamples } from './applicationDerived';
-import { writeAuthorizedOutput } from './applicationFiles';
+import { writeAutomationOutput } from './applicationFiles';
 import type { AutomationArguments, AutomationTool } from './types';
 
 const recordProperties = { ...sessionProperties, peerId: peerProperty, ...pageProperties };
@@ -113,7 +113,7 @@ function logSnapshot(target: ApplicationTarget, args: AutomationArguments) {
 }
 
 export const applicationData: AutomationTool[] = [
-  applicationTool('session_buffer_clear', 'data', 'Clear retained Console RX or TX, Messages, or Events in the chosen session and peer scope. Source log files are preserved.',
+  applicationTool('session_buffer_clear', 'data', 'destructive-idempotent', 'Clear retained Console RX or TX, Messages, or Events in the chosen session and peer scope. Source log files are preserved.',
     { ...sessionProperties, peerId: peerProperty, buffer: { enum: sessionBuffers } }, [...sessionRequired, 'peerId', 'buffer'], args => {
       const { state, sessionId, generation, config } = readSessionTarget(args);
       const peerId = peerArg(args);
@@ -127,7 +127,7 @@ export const applicationData: AutomationTool[] = [
       return { sessionId, generation, peerId, buffer, cleared: true };
     }),
 
-  applicationTool('session_raw_retention', 'data', 'Read or set the live Console frame limit. Use null to rely on the global memory budget.',
+  applicationTool('session_raw_retention', 'data', 'destructive-idempotent', 'Read or set the live Console frame limit. Use null to rely on the global memory budget.',
     { ...sessionProperties, maxFrames: { anyOf: [{ type: 'integer', minimum: MIN_RAW_FRAMES, maximum: MAX_RAW_FRAMES }, { type: 'null' }] } },
     sessionRequired, args => {
       const { state, sessionId, generation, config } = readSessionTarget(args);
@@ -136,7 +136,7 @@ export const applicationData: AutomationTool[] = [
       return { sessionId, generation, maxFrames: sessionBufferLimits(useSessionStore.getState().sessionsById[sessionId]).rawFrames };
     }),
 
-  applicationTool('session_data_counts', 'data', 'Count retained frames, decoded data, channels, events and parameter snapshots, and report cache evictions.',
+  applicationTool('session_data_counts', 'data', 'read', 'Count retained frames, decoded data, channels, events and parameter snapshots, and report cache evictions.',
     sessionProperties, sessionRequired, args => {
       const { state, sessionId, generation } = readSessionTarget(args);
       const groups = Object.values(state.decodedGroupsBySession[sessionId] ?? {});
@@ -152,7 +152,7 @@ export const applicationData: AutomationTool[] = [
         cache: state.cacheUsageBySession[sessionId] ?? null };
     }),
 
-  applicationTool('raw_frames', 'data', 'Read a page of retained RX/TX frames and optional bounded Text or Hex payloads. Offsets refer to the current retained buffer before filtering.',
+  applicationTool('raw_frames', 'data', 'read', 'Read a page of retained RX/TX frames and optional bounded Text or Hex payloads. Offsets refer to the current retained buffer before filtering.',
     { ...recordProperties, ...timeProperties, direction: { enum: ['rx', 'tx'] }, payload: { enum: ['none', 'text', 'hex'] },
       payloadCharacters: { type: 'integer', minimum: 1, maximum: 4096 }, payloadOffset: offsetProperty }, sessionRequired, args => {
       const { sessionId, generation, state, config } = readSessionTarget(args);
@@ -174,7 +174,7 @@ export const applicationData: AutomationTool[] = [
       return { sessionId, generation, peerId, timestampUnit: 'ms', timestampBasis: sessionTimestampBasis(config), payload, ...page };
     }),
 
-  applicationTool('session_events', 'data', 'Read bounded retained Events entries for one session, with peer, level and time filters.',
+  applicationTool('session_events', 'data', 'read', 'Read bounded retained Events entries for one session, with peer, level and time filters.',
     { ...recordProperties, ...timeProperties, level: { enum: ['info', 'warn', 'error'] } }, sessionRequired, args => {
       const { sessionId, generation, state, config } = readSessionTarget(args);
       const peerId = peerArg(args);
@@ -186,7 +186,7 @@ export const applicationData: AutomationTool[] = [
       return { sessionId, generation, peerId, timestampUnit: 'ms', timestampBasis: config.transport.kind === 'file' ? 'recorded' : 'unix', ...page };
     }),
 
-  applicationTool('message_groups', 'data', 'List decoded message keys, source identities, observed counts and latest timestamps, optionally filtered by peer or search text.',
+  applicationTool('message_groups', 'data', 'read', 'List decoded message keys, source identities, observed counts and latest timestamps, optionally filtered by peer or search text.',
     { ...recordProperties, query: { type: 'string', maxLength: 256 } }, sessionRequired, args => {
       const target = readSessionTarget(args);
       const peerId = peerArg(args);
@@ -197,7 +197,7 @@ export const applicationData: AutomationTool[] = [
         timestampUnit: 'ms', timestampBasis: sessionTimestampBasis(target.config), ...page };
     }),
 
-  applicationTool('message_history', 'data', 'Page through retained live or UGS message history in receive order. Offsets refer to the retained history before filtering. Use message_query with historyIndex for fields.',
+  applicationTool('message_history', 'data', 'read', 'Page through retained live or UGS message history in receive order. Offsets refer to the retained history before filtering. Use message_query with historyIndex for fields.',
     { ...recordProperties, ...timeProperties, messageKey: identifier }, sessionRequired, args => {
       const target = readSessionTarget(args);
       const { sessionId, generation, state, config } = target;
@@ -214,7 +214,7 @@ export const applicationData: AutomationTool[] = [
         timestampUnit: 'ms', timestampBasis: sessionTimestampBasis(config), ...page };
     }),
 
-  applicationTool('message_query', 'data', 'Read decoded fields for one message. Choose the latest snapshot, a retained historyIndex, or a native log recordIndex or source timestampUs. Offset and limit page fields.',
+  applicationTool('message_query', 'data', 'read', 'Read decoded fields for one message. Choose the latest snapshot, a retained historyIndex, or a native log recordIndex or source timestampUs. Offset and limit page fields.',
     { ...recordProperties, messageKey: identifier, historyIndex: offsetProperty, recordIndex: offsetProperty, timestampUs: offsetProperty },
     [...sessionRequired, 'messageKey'], async (args, context) => {
       const target = readSessionTarget(args);
@@ -262,7 +262,7 @@ export const applicationData: AutomationTool[] = [
         message: messageDetails(result.message, args) };
     }),
 
-  applicationTool('message_export', 'data', 'Export all selected records or one message type to JSON, JSON Lines or CSV in an approved directory.',
+  applicationTool('message_export', 'data', 'destructive-idempotent', 'Export all selected records or one message type as JSON, JSON Lines or CSV to an absolute path.',
     { ...sessionProperties, peerId: peerProperty, messageKey: identifier, path: pathProperty, format: { enum: historyFormats } },
     [...sessionRequired, 'path', 'format'], (args, context) => {
       const target = readSessionTarget(args);
@@ -276,7 +276,7 @@ export const applicationData: AutomationTool[] = [
       const selection = captureMessageExportSelection(state, sessionId, Object.values(groups), peerId, fileHistory);
       const format = enumArg(args, 'format', historyFormats);
       const requestedPath = stringArg(args, 'path');
-      return context.startTask('Export decoded messages', task => writeAuthorizedOutput(context, task, requestedPath, [format], async path => {
+      return context.startTask('Export decoded messages', task => writeAutomationOutput(context, task, requestedPath, [format], async path => {
         currentSessionTarget(target);
         const result = await exportMessages(selection, key, format, {
           path, signal: task.signal, onProgress: written => task.update({ written }), beforeCommit: () => task.setCancellable(false),
@@ -287,7 +287,7 @@ export const applicationData: AutomationTool[] = [
       }));
     }),
 
-  applicationTool('channel_list', 'data', 'List numeric channels with units, message IDs, source identities and retained sample counts.',
+  applicationTool('channel_list', 'data', 'read', 'List numeric channels with units, message IDs, source identities and retained sample counts.',
     { ...recordProperties, query: { type: 'string', maxLength: 256 } }, sessionRequired, args => {
       const { sessionId, generation, config, state } = readSessionTarget(args);
       const peerId = peerArg(args);
@@ -310,7 +310,7 @@ export const applicationData: AutomationTool[] = [
       return { sessionId, generation, peerId, timestampUnit: 'ms', timestampBasis: sessionTimestampBasis(config), ...page };
     }),
 
-  applicationTool('channel_samples', 'data', 'Read a bounded page of samples for a numeric channel or calculated curve. A calculated curve returns a task. Time filters use the stated millisecond clock.',
+  applicationTool('channel_samples', 'data', 'read', 'Read a bounded page of samples for a numeric channel or calculated curve. A calculated curve returns a task. Time filters use the stated millisecond clock.',
     { ...recordProperties, ...timeProperties, channelKey: identifier }, [...sessionRequired, 'channelKey'], (args, context) => {
       const target = readSessionTarget(args);
       const { sessionId, generation, state, config } = target;
@@ -344,7 +344,7 @@ export const applicationData: AutomationTool[] = [
         unit: descriptor?.unit ?? null, timestampUnit: 'ms', timestampBasis: sessionTimestampBasis(config), ...page };
     }),
 
-  applicationTool('log_parameters_list', 'data', 'List the recorded parameter snapshots in a HLG or UGS session.',
+  applicationTool('log_parameters_list', 'data', 'read', 'List the recorded parameter snapshots in a HLG or UGS session.',
     { ...sessionProperties, ...pageProperties }, sessionRequired, args => {
       const { sessionId, generation, state } = readSessionTarget(args);
       const page = arrayPage(state.logParameterSnapshotsBySession[sessionId] ?? [], args);
@@ -353,7 +353,7 @@ export const applicationData: AutomationTool[] = [
       })) };
     }),
 
-  applicationTool('log_parameters_query', 'data', 'Read parameter values and types from a recorded snapshot. Values use the original HLG representation.',
+  applicationTool('log_parameters_query', 'data', 'read', 'Read parameter values and types from a recorded snapshot. Values use the original HLG representation.',
     { ...sessionProperties, ...pageProperties, snapshotId: identifier, parameterId: { type: 'integer', minimum: 1, maximum: 65534 } },
     [...sessionRequired, 'snapshotId'], args => {
       const target = readSessionTarget(args);
@@ -365,12 +365,12 @@ export const applicationData: AutomationTool[] = [
         timestampUs: snapshot.timestampUs, timestampUnit: 'us', timestampBasis: 'source', ...page };
     }),
 
-  applicationTool('log_parameters_export', 'data', 'Save a recorded HLG or UGS parameter snapshot as a JSON parameter profile in an approved directory.',
+  applicationTool('log_parameters_export', 'data', 'destructive-idempotent', 'Save a recorded HLG or UGS parameter snapshot as a JSON parameter profile to an absolute path.',
     { ...sessionProperties, snapshotId: identifier, path: pathProperty }, [...sessionRequired, 'snapshotId', 'path'], (args, context) => {
       const target = readSessionTarget(args);
       const snapshot = logSnapshot(target, args);
       const requestedPath = stringArg(args, 'path');
-      return context.startTask('Export recorded parameters', task => writeAuthorizedOutput(context, task, requestedPath, ['json'], async path => {
+      return context.startTask('Export recorded parameters', task => writeAutomationOutput(context, task, requestedPath, ['json'], async path => {
         currentSessionTarget(target);
         task.setCancellable(false);
         await writeLogParameters(path, snapshot);

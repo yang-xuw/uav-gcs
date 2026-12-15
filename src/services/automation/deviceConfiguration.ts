@@ -148,6 +148,7 @@ export const configurationTools: AutomationTool[] = [
     name: 'device_configuration',
     description: 'Read confirmed Hammer Actuator, Radio, or Tuning field definitions and values. Values use the units of the underlying device parameters.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema({ area: areaSchema, ...pagingProperties }, ['area']),
     run(args) {
       const { offset, limit } = pageInputs(args);
@@ -158,6 +159,7 @@ export const configurationTools: AutomationTool[] = [
     name: 'device_actuator_geometry',
     description: 'Read the active Hammer motor geometry in FLU coordinates. Use snapshot format for a source-tagged model that can be applied with plot_spatial_config.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema({ format: { type: 'string', enum: ['geometry', 'snapshot'] } }),
     run(args) {
       const target = deviceIdentity(args);
@@ -174,6 +176,7 @@ export const configurationTools: AutomationTool[] = [
     name: 'device_configuration_preview',
     description: 'Validate named Hammer configuration edits using current definitions, values, and hardware capabilities. Values use device parameter units.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema({ area: areaSchema, changes: changesSchema, ...pagingProperties }, ['area', 'changes']),
     run(args) {
       const { batch, issues } = planConfiguration(deviceIdentity(args), configurationArea(args.area), configurationChanges(args.changes));
@@ -186,6 +189,7 @@ export const configurationTools: AutomationTool[] = [
     name: 'device_configuration_apply',
     description: 'Apply a Hammer Actuator, Radio, or Tuning batch. The application validates the complete baseline and verifies the device readback.',
     scope: 'device_maintenance',
+    effect: 'destructive-idempotent',
     inputSchema: deviceSchema({ area: areaSchema, changes: changesSchema }, ['area', 'changes']),
     run(args, context) {
       const identity = deviceIdentity(args);

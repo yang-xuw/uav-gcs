@@ -37,6 +37,7 @@ export const rateTools: AutomationTool[] = [
     name: 'device_message_streams',
     description: 'List observed streams eligible for message-rate control and their last requested interval status.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema(pagingProperties),
     run(args) {
       const identity = deviceIdentity(args);
@@ -58,6 +59,7 @@ export const rateTools: AutomationTool[] = [
     name: 'device_message_rate_set',
     description: 'Change the rate of a currently observed MAVLink message. The result reports device acceptance, rejection, or missing acknowledgement.',
     scope: 'device_maintenance',
+    effect: 'destructive-idempotent',
     inputSchema: deviceSchema({
       messageKey: { type: 'string', minLength: 1 },
       mode: { type: 'string', enum: ['rate', 'disable', 'default'] },

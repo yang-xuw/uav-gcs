@@ -12,7 +12,6 @@ import {
   applicationTool, type ApplicationTarget, booleanArg, enumArg, generationProperty, identifier, numberArg,
   readSessionTarget, sessionProperties, sessionRequired, stringArg,
 } from './applicationArguments';
-import { requireTerminalReview } from './deviceHandoffs';
 import type { AutomationArguments, AutomationContext, AutomationTool } from './types';
 
 const sections = ['live', 'logs', 'tools'] as const;
@@ -45,7 +44,6 @@ function panelInventory(target: ApplicationTarget) {
 function selectResource(context: AutomationContext, target: ApplicationTarget, panel: SessionPanelDescriptor) {
   const { sessionId, config } = target;
   const state = useSessionStore.getState();
-  if (panel.id === 'terminal' && config.transport.kind !== 'file') requireTerminalReview(sessionId);
   panel.preload();
   if (panel.kind === 'dynamic') {
     const dynamic = VEHICLE_TOOLS.find(tool => tool.id === panel.id);
@@ -62,7 +60,6 @@ function selectResource(context: AutomationContext, target: ApplicationTarget, p
 export function selectPassiveSessionPanel(state: ApplicationTarget['state'], sessionId: string): void {
   const config = state.sessionsById[sessionId];
   if (!config || config.transport.kind === 'file') return;
-  if (config.parser.id === 'terminal') requireTerminalReview(sessionId);
   const activeId = state.activePanelBySession[sessionId];
   if (!activeId || SESSION_PANEL_REGISTRY[activeId]?.kind !== 'dynamic') return;
   const fallback = getAvailableBaseSessionPanels(getPanelContext({ config, state }))[0];
@@ -107,16 +104,16 @@ function preferencesPatch(args: AutomationArguments): Partial<AppPreferences> {
 }
 
 export const applicationWorkspace: AutomationTool[] = [
-  applicationTool('workspace_select', 'workspace', 'Show Live, Logs or Tools. Optionally select a session by ID and generation, or open Tools overview or Diagnostics.',
+  applicationTool('workspace_select', 'workspace', 'idempotent', 'Show Live, Logs or Tools. Optionally select a session by ID and generation, or open Tools overview or Diagnostics.',
     { section: { enum: sections }, sessionId: identifier, generation: generationProperty, tool: { enum: ['overview', 'diagnostics'] } },
     ['section'], workspaceSelect),
 
-  applicationTool('workspace_open_settings', 'workspace', 'Open the application Settings dialog.', {}, [], (_args, context) => {
+  applicationTool('workspace_open_settings', 'workspace', 'idempotent', 'Open the application Settings dialog.', {}, [], (_args, context) => {
     context.openSettings();
     return { opened: true };
   }),
 
-  applicationTool('workspace_panels', 'workspace', 'List the available and open base and vehicle panels for one session.',
+  applicationTool('workspace_panels', 'workspace', 'read', 'List the available and open base and vehicle panels for one session.',
     sessionProperties, sessionRequired, args => {
       const target = readSessionTarget(args);
       const { base, dynamic, opened, activePanel } = panelInventory(target);
@@ -127,7 +124,7 @@ export const applicationWorkspace: AutomationTool[] = [
         ] };
     }),
 
-  applicationTool('workspace_select_panel', 'workspace', 'Open an available session panel such as Console, Messages, Plots, Log Parameters, Overview or Events.',
+  applicationTool('workspace_select_panel', 'workspace', 'idempotent', 'Open an available session panel such as Console, Messages, Plots, Log Parameters, Overview or Events.',
     { ...sessionProperties, panelId: { enum: ['terminal', 'io', 'decoded', 'plot', 'log-params', 'protocol', 'logs'] } },
     [...sessionRequired, 'panelId'], (args, context) => {
       const target = readSessionTarget(args);
@@ -137,7 +134,7 @@ export const applicationWorkspace: AutomationTool[] = [
       return { sessionId: target.sessionId, generation: target.generation, panelId: panel.id };
     }),
 
-  applicationTool('workspace_select_vehicle_panel', 'device_read', 'Open an available vehicle parameters, logs, actuator, radio or tuning panel. Connected views require an explicit unambiguous device and may request telemetry.',
+  applicationTool('workspace_select_vehicle_panel', 'device_read', 'idempotent', 'Open an available vehicle parameters, logs, actuator, radio or tuning panel. Connected views require an explicit unambiguous device and may request telemetry.',
     { ...sessionProperties, panelId: { enum: VEHICLE_TOOLS.filter(tool => tool.id !== 'mavlink-shell').map(tool => tool.id) },
       systemId: { type: 'integer', minimum: 1, maximum: 255 }, componentId: { type: 'integer', minimum: 1, maximum: 255 },
       peerId: { anyOf: [identifier, { type: 'null' }] } },
@@ -161,7 +158,7 @@ export const applicationWorkspace: AutomationTool[] = [
       return { sessionId: target.sessionId, generation: target.generation, panelId: tool.id };
     }),
 
-  applicationTool('workspace_close_vehicle_panel', 'workspace', 'Close an open vehicle panel and return to the default view if it was active.',
+  applicationTool('workspace_close_vehicle_panel', 'workspace', 'idempotent', 'Close an open vehicle panel and return to the default view if it was active.',
     { ...sessionProperties, panelId: { enum: VEHICLE_TOOLS.map(tool => tool.id) } },
     [...sessionRequired, 'panelId'], args => {
       const target = readSessionTarget(args);
@@ -175,17 +172,17 @@ export const applicationWorkspace: AutomationTool[] = [
       return { sessionId, generation, panelId: nextPanel };
     }),
 
-  applicationTool('workspace_open_firmware', 'device_read', 'Open the requested firmware tool. While visible, each tool scans serial ports for its bootloader; a CDC bootloader found this way stays in upgrade mode until updated or rebooted.',
+  applicationTool('workspace_open_firmware', 'device_read', 'idempotent', 'Open the requested firmware tool. While visible, each tool scans serial ports for its bootloader; a CDC bootloader found this way stays in upgrade mode until updated or rebooted.',
     { tool: { enum: ['firmware', 'cdc-firmware'] } }, ['tool'], (args, context) => {
       const tool = enumArg(args, 'tool', ['firmware', 'cdc-firmware']);
       context.selectTool(tool);
       return { section: 'tools', tool };
     }),
 
-  applicationTool('app_preferences_get', 'workspace', 'Read the general application, diagnostics and Plot 3D preferences.',
+  applicationTool('app_preferences_get', 'workspace', 'read', 'Read the general application, diagnostics and Plot 3D preferences.',
     {}, [], () => ({ ...useAppPreferencesStore.getState().preferences })),
 
-  applicationTool('app_preferences_update', 'workspace', 'Change general application preferences. Omitted preferences keep their current values.',
+  applicationTool('app_preferences_update', 'workspace', 'idempotent', 'Change general application preferences. Omitted preferences keep their current values.',
     { theme: { enum: themes }, restoreWorkspace: { type: 'boolean' }, autoRecoveryEnabled: { type: 'boolean' },
       sidebarCollapsed: { type: 'boolean' }, sidebarWidth: { type: 'integer', minimum: MIN_SIDEBAR_WIDTH, maximum: MAX_SIDEBAR_WIDTH },
       plot3DWorldFrame: { enum: worldFrames }, plot3DBodyFrame: { enum: bodyFrames }, plot3DRotationDirection: { enum: rotationDirections },

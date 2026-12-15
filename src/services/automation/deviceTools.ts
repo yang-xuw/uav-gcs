@@ -6,7 +6,7 @@ import { logTools } from './deviceLogs';
 import { operatorTools } from './deviceOperatorTools';
 import { parameterTools } from './deviceParameters';
 import { rateTools } from './deviceRates';
-import { shellDiagnostics } from './deviceShellDiagnostics';
+import { shellTools } from './deviceShell';
 import { pageInputs, pageOf, pagingProperties, sessionVehicleTargets, stringInput, toolSchema } from './deviceTarget';
 import type { AutomationTool } from './types';
 
@@ -15,6 +15,7 @@ export const deviceTools: AutomationTool[] = [
     name: 'device_list',
     description: 'Discover identified MAVLink devices on live connections. Pass the returned target fields to the device tools.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: toolSchema({ sessionId: { type: 'string', minLength: 1 }, ...pagingProperties }),
     run(args) {
       const state = useSessionStore.getState();
@@ -46,6 +47,6 @@ export const deviceTools: AutomationTool[] = [
   ...rateTools,
   ...logTools,
   ...operatorTools,
-  shellDiagnostics,
+  ...shellTools,
   ...firmwareTools,
 ];

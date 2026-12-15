@@ -1,6 +1,6 @@
 import type { ProtocolCommandRequest, SessionConfig, SessionPeerInfo } from '@src/models/session';
 import { getTaskStatus } from '@src/services/automation/jobs';
-import { executeTool, revokeTasks } from '@src/services/automation/runtime';
+import { executeTool, revokeClientTasks } from '@src/services/automation/runtime';
 import type { AutomationNavigation, AutomationScope } from '@src/services/automation/types';
 import type { FlashStatus } from '@src/services/TauriBridge';
 import { useConfirmDialogStore } from '@src/store/useConfirmDialogStore';
@@ -64,8 +64,8 @@ beforeEach(() => {
   native.invoke.mockReset().mockImplementation(async (command: string, args: { path: string; taskId: string; portName: string | null; sourcePort?: string; }) => {
     switch (command) {
       case 'mcp_status': return { endpoint: 'http://127.0.0.1:32123/mcp', clients: [{ id: clientId, name: clientName, scopes }] };
-      case 'mcp_validate_path': {
-        if (!args.path.startsWith('/permitted/')) throw new Error('The firmware path is outside the grant.');
+      case 'mcp_resolve_path': {
+        if (!args.path.startsWith('/firmware/')) throw new Error('The file does not exist.');
         return args.path;
       }
       case 'send_session_protocol_command': return;
@@ -89,7 +89,7 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => revokeTasks(clientId));
+afterEach(() => revokeClientTasks(clientId));
 
 describe('direct device tools', () => {
   it('sends terminal bytes to the named live peer and rejects a previous peer incarnation', async () => {
@@ -121,6 +121,29 @@ describe('direct device tools', () => {
     expect(useConfirmDialogStore.getState().current).toBeNull();
   });
 
+  it('keeps a continuous test running, changes its targets and extends it until cancelled', async () => {
+    loadActuators();
+    const requests = () => native.invoke.mock.calls.filter(([command]) => command === 'send_session_protocol_command').map(([, { request }]) => request);
+    const taskId = await start('device_actuator_test_start', { ...actuatorTarget, durationMs: 60_000, motors: [{ index: 1, percent: 5 }] });
+    await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({ progress: { state: 'sending', durationMs: 60_000 } }));
+    await expect(run('device_actuator_test_update', { ...actuatorTarget, taskId: 'other', durationMs: 1000 })).rejects.toThrow('taskId');
+    await expect(run('device_actuator_test_update', { ...actuatorTarget, taskId, servos: [{ index: 2, angleDegrees: 30 }], durationMs: 120_000 }))
+      .resolves.toMatchObject({ taskId, remainingMs: expect.any(Number) });
+    const update = requests().find(request => request.commandId === 'mavlink.actuator-test.update');
+    expect(update?.payload).toMatchObject({ testId: taskId, motorMask: 0, servoMask: 2, durationMs: 120_000 });
+    expect(update?.payload.servoAngle[1]).toBeCloseTo(Math.PI / 6);
+    expect(await run('device_actuator_test_status', actuatorTarget)).toMatchObject({
+      tests: [{ taskId, servoMask: 2, remainingMs: expect.any(Number) }], panel: { visible: false },
+    });
+    await run('device_actuator_test_update', { ...actuatorTarget, taskId });
+    expect(requests().filter(request => request.commandId === 'mavlink.actuator-test.update').at(-1)?.payload)
+      .toMatchObject({ testId: taskId, servoMask: 2 });
+    await run('task_cancel', { taskId });
+    await vi.waitFor(() => expect(getTaskStatus(clientId, taskId).state).toBe('cancelled'));
+    expect(requests().at(-1)).toMatchObject({ commandId: 'mavlink.actuator-test.stop', payload: { testId: taskId } });
+    expect(await run('device_actuator_test_status', actuatorTarget)).toMatchObject({ tests: [] });
+  });
+
   it('blocks armed actuator tests and stops a cancelled disarmed test by ID', async () => {
     loadActuators(true);
     const args = { ...actuatorTarget, durationMs: 3000, motors: [{ index: 1, percent: 5 }] };
@@ -130,7 +153,7 @@ describe('direct device tools', () => {
 
     useSessionStore.getState().applyDecodedMessages([radioHeartbeat(actuatorTarget.sessionId)]);
     const taskId = await start('device_actuator_test_start', args);
-    await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({ progress: { state: 'sent' } }));
+    await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({ progress: { state: 'sending' } }));
     await run('task_cancel', { taskId });
     await vi.waitFor(() => expect(getTaskStatus(clientId, taskId).state).toBe('cancelled'));
     expect(native.invoke).toHaveBeenCalledWith('send_session_protocol_command', { request: expect.objectContaining({
@@ -142,7 +165,7 @@ describe('direct device tools', () => {
 describe('firmware update tools', () => {
   it('starts tracking the selected Hammer before reset and reports the actual CDC port in task status', async () => {
     loadActuators(false, 'COM69');
-    const path = '/permitted/hammer.pkg';
+    const path = '/firmware/hammer.pkg';
     const taskId = await start('device_firmware_update', { family: 'cdc', target: actuatorTarget, path });
     await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({
       progress: { stage: 'waiting', sourcePortName: 'COM69', portName: null },
@@ -182,10 +205,10 @@ describe('firmware update tools', () => {
     }));
   });
   it('starts a PX4 update for the authorized image and board, then cancels only that task', async () => {
-    const path = '/permitted/px4.bin';
+    const path = '/firmware/px4.bin';
     const taskId = await start('device_firmware_update', { family: 'px4', port: 'COM7', boardId: 9, path });
     await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({ cancellable: true, progress: { stage: 'programming' } }));
-    expect(native.invoke).toHaveBeenCalledWith('mcp_validate_path', { clientId, path, access: 'read' });
+    expect(native.invoke).toHaveBeenCalledWith('mcp_resolve_path', { path, access: 'read' });
     expect(native.invoke).toHaveBeenCalledWith('flash_bootloader_firmware', { portName: 'COM7', filePath: path, expectedBoardId: 9, taskId });
     expect(navigation.selectTool).not.toHaveBeenCalled();
     await run('task_cancel', { taskId });
@@ -194,7 +217,7 @@ describe('firmware update tools', () => {
   });
 
   it('reports a verified CDC commit with a missing reboot acknowledgement', async () => {
-    const path = '/permitted/hammer.pkg';
+    const path = '/firmware/hammer.pkg';
     const taskId = await start('device_firmware_update', { family: 'cdc', port: 'COM12', path });
     await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({ progress: { stage: 'transferring' } }));
     expect(native.invoke).toHaveBeenCalledWith('start_cdc_firmware_task', { action: 'update', portName: 'COM12', filePath: path, taskId });
@@ -203,12 +226,12 @@ describe('firmware update tools', () => {
     expect(useConfirmDialogStore.getState().current).toBeNull();
   });
 
-  it('rejects missing maintenance permission and files outside the client grant', async () => {
-    const args = { family: 'cdc', port: 'COM12', path: '/elsewhere/hammer.pkg' };
+  it('rejects missing maintenance permission and files that cannot be resolved', async () => {
+    const args = { family: 'cdc', port: 'COM12', path: '/missing/hammer.pkg' };
     scopes = ['device_read'];
     await expect(run('device_firmware_update', args)).rejects.toThrow('MCP client access ended');
     scopes = defaultScopes;
-    await expect(run('device_firmware_update', args)).rejects.toThrow('outside the grant');
+    await expect(run('device_firmware_update', args)).rejects.toThrow('does not exist');
     expect(native.invoke).not.toHaveBeenCalledWith('start_cdc_firmware_task', expect.anything());
   });
 });
@@ -261,7 +284,33 @@ describe('Console and PX4 diagnostics', () => {
     } });
   });
 
-  it('waits for a PX4 prompt, collects diagnostic output from its shell ID, and closes the shell', async () => {
+  it('repeats without a count until stopped and reports the stop as its result', async () => {
+    const { sessionId, generation } = { sessionId: 'console', generation: 4 };
+    const store = connect({ id: sessionId, name: 'Console', parser: { id: 'raw' },
+      transport: { kind: 'serial', port: 'test', baudRate: 115200 } }, generation);
+    const previous = native.invoke.getMockImplementation();
+    let runId = 0;
+    native.invoke.mockImplementation(async (command: string, args: { request: ProtocolCommandRequest; }) => {
+      if (command !== 'send_session_protocol_command') return previous?.(command, args);
+      const request = args.request;
+      if (request.commandId === 'console.repeat.start') {
+        runId = Number(request.payload?.runId);
+        store.applySessionRepeatSend({ sessionId, runId, status: 'progress', sentCount: 5 });
+      } else if (request.commandId === 'console.repeat.stop' && request.payload?.runId === runId) {
+        store.applySessionRepeatSend({ sessionId, runId, status: 'stopped', sentCount: 9 });
+      }
+    });
+    const taskId = await start('device_raw_transmission_send', { sessionId, generation, mode: 'text', payload: 'ping', repeatCount: 0, intervalMs: 50 });
+    await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({ progress: { status: 'progress', sentCount: 5 } }));
+    expect(native.invoke).toHaveBeenCalledWith('send_session_protocol_command', { request: expect.objectContaining({
+      commandId: 'console.repeat.start', payload: expect.objectContaining({ count: 0, intervalMs: 50 }),
+    }) });
+    await expect(run('device_raw_transmission_status', { sessionId, generation })).resolves.toMatchObject({ repeat: { runId } });
+    await run('device_raw_transmission_stop', { sessionId, generation, runId });
+    await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({ state: 'succeeded', result: { status: 'stopped', sentCount: 9 } }));
+  });
+
+  it('waits for a PX4 prompt, collects command output from its shell ID, and closes the shell', async () => {
     const { sessionId, generation } = actuatorTarget;
     const store = connect({ id: sessionId, name: 'PX4', parser: { id: 'mavlink' },
       transport: { kind: 'serial', port: 'test', baudRate: 115200 } }, generation);
@@ -279,8 +328,8 @@ describe('Console and PX4 diagnostics', () => {
       if (args.request.commandId === 'mavlink.shell.open') emit(1, '\r\nnsh> ');
       if (args.request.commandId === 'mavlink.shell.write') emit(2, 'ver all\r\nPX4 simulated version\r\nnsh> ');
     });
-    await expect(run('device_px4_shell_diagnostics', { ...actuatorTarget, diagnostic: 'arbitrary' })).rejects.toThrow('Invalid tool arguments');
-    const taskId = await start('device_px4_shell_diagnostics', { ...actuatorTarget, diagnostic: 'version' });
+    await expect(run('device_px4_shell_run', { ...actuatorTarget, command: 'ver all\nreboot' })).rejects.toThrow('single NSH command');
+    const taskId = await start('device_px4_shell_run', { ...actuatorTarget, command: 'ver all' });
     await vi.waitFor(() => expect(getTaskStatus(clientId, taskId)).toMatchObject({ state: 'succeeded', result: {
       command: 'ver all', text: expect.stringContaining('PX4 simulated version'), truncated: false,
     } }));

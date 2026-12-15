@@ -1,14 +1,16 @@
+mod access;
+mod guide;
 mod permissions;
 
-use super::paths::{
-    authorize_directories, directory_names, resolve_path, Access, AuthorizedDirectory,
-};
+use access::{access_tools, AccessTool};
+pub(super) use guide::server_instructions;
+use guide::{guide_result, guide_tool, GUIDE_TOOL};
+pub(super) use permissions::PermissionRequest;
 use permissions::{
     permission_request_tool, validate_client_name, validate_scopes, PermissionChange,
     PERMISSION_TOOL,
 };
-pub(super) use permissions::{PermissionRequest, PermissionReview};
-use rmcp::model::{CallToolResult, ContentBlock, JsonObject, RequestId, Tool};
+use rmcp::model::{CallToolResult, ContentBlock, JsonObject, RequestId, Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -25,9 +27,6 @@ use tokio_util::sync::CancellationToken;
 pub(super) const MAX_RESULT_BYTES: usize = 256 * 1024;
 // An object is sent as structured content and as JSON text, which escapes quotes and slashes.
 pub(super) const MAX_RESPONSE_BYTES: usize = MAX_RESULT_BYTES * 3 + 16 * 1024;
-const MAX_TOOLS: usize = 97;
-const MAX_CATALOG_BYTES: usize = 192 * 1024;
-const MAX_TOOL_DEFINITION_BYTES: usize = 16 * 1024;
 const MAX_CLIENTS: usize = 32;
 const MAX_GRANT_STORE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CALLS: usize = 8;
@@ -42,7 +41,29 @@ pub(crate) enum Scope {
     Connection,
     DeviceRead,
     DeviceMaintenance,
+    LanTransfer,
+    Access,
 }
+
+pub(super) const SCOPES: [Scope; 7] = [
+    Scope::Workspace,
+    Scope::Data,
+    Scope::Connection,
+    Scope::DeviceRead,
+    Scope::DeviceMaintenance,
+    Scope::LanTransfer,
+    Scope::Access,
+];
+
+/// Grants saved before LAN Transfer and access management existed hold only these scopes.
+const LEGACY_SCOPES: [Scope; 5] = [
+    Scope::Workspace,
+    Scope::Data,
+    Scope::Connection,
+    Scope::DeviceRead,
+    Scope::DeviceMaintenance,
+];
+const SCOPE_REVISION: u8 = 1;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,6 +71,8 @@ pub(crate) struct ToolDefinition {
     name: String,
     description: String,
     scope: Option<Scope>,
+    #[serde(default)]
+    annotations: Option<ToolAnnotations>,
     input_schema: JsonObject,
 }
 
@@ -62,17 +85,20 @@ pub(super) struct ScopedTool {
 pub(super) fn register_catalog(
     definitions: Vec<ToolDefinition>,
 ) -> Result<Arc<[ScopedTool]>, String> {
-    if definitions.is_empty() || definitions.len() >= MAX_TOOLS {
-        return Err("The MCP tool catalog size is invalid.".into());
+    if definitions.is_empty() {
+        return Err("The MCP tool catalog is empty.".into());
     }
     let mut names = HashSet::new();
-    let mut catalog_bytes = 0;
-    let mut catalog = Vec::with_capacity(definitions.len() + 1);
-    for definition in definitions.into_iter().chain([permission_request_tool()]) {
+    let mut catalog = Vec::new();
+    let native = [guide_tool(), permission_request_tool()]
+        .into_iter()
+        .chain(access_tools());
+    for definition in definitions.into_iter().chain(native) {
         let ToolDefinition {
             name,
             description,
             scope,
+            annotations,
             input_schema,
         } = definition;
         if name.is_empty()
@@ -82,27 +108,30 @@ pub(super) fn register_catalog(
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
             || !names.insert(name.clone())
         {
-            return Err("An MCP tool name is invalid or duplicated.".into());
+            return Err(format!(
+                "The MCP tool name {name:?} is invalid or duplicated."
+            ));
         }
         if scope.is_none()
             && !matches!(
                 name.as_str(),
-                "task_status" | "task_cancel" | PERMISSION_TOOL
+                "task_status" | "task_cancel" | PERMISSION_TOOL | GUIDE_TOOL
             )
         {
-            return Err("An MCP tool is missing its required scope.".into());
+            return Err(format!(
+                "The MCP tool {name} is missing its required scope."
+            ));
         }
         if description.trim().is_empty()
-            || description.len() > 4096
             || input_schema.get("type").and_then(Value::as_str) != Some("object")
         {
-            return Err("An MCP tool description or input schema is invalid.".into());
+            return Err(format!(
+                "The MCP tool {name} has an invalid description or input schema."
+            ));
         }
-        let tool = Tool::new(name, description, input_schema);
-        catalog_bytes += encoded_size(&tool, MAX_TOOL_DEFINITION_BYTES)
-            .ok_or("An MCP tool definition exceeds the size limit.")?;
-        if catalog_bytes > MAX_CATALOG_BYTES {
-            return Err("The MCP tool catalog exceeds the size limit.".into());
+        let mut tool = Tool::new(name, description, input_schema);
+        if let Some(annotations) = annotations {
+            tool = tool.with_annotations(annotations);
         }
         catalog.push(ScopedTool { tool, scope });
     }
@@ -114,7 +143,6 @@ pub(crate) struct Client {
     pub(super) id: String,
     name: String,
     scopes: Vec<Scope>,
-    directories: Vec<String>,
     #[serde(default)]
     revision: u64,
 }
@@ -135,9 +163,25 @@ pub(super) struct Caller {
 struct ClientGrant {
     client: Client,
     key_hash: [u8; 32],
-    directories: Vec<AuthorizedDirectory>,
+    #[serde(default)]
+    scope_revision: u8,
     #[serde(skip)]
     revoked: CancellationToken,
+}
+
+impl ClientGrant {
+    /// Grants that held every scope before a new one was added receive it once.
+    fn upgrade_scopes(&mut self) -> bool {
+        if self.scope_revision >= SCOPE_REVISION {
+            return false;
+        }
+        self.scope_revision = SCOPE_REVISION;
+        let scopes = &mut self.client.scopes;
+        if LEGACY_SCOPES.iter().all(|scope| scopes.contains(scope)) {
+            scopes.extend(SCOPES.iter().filter(|scope| !LEGACY_SCOPES.contains(scope)));
+        }
+        true
+    }
 }
 
 fn load_grants(path: &Path) -> Result<Vec<ClientGrant>, String> {
@@ -178,6 +222,7 @@ pub(super) enum BridgeEvent {
     ClientRevoked(String),
     ClientAccessReduced(String),
     PermissionRequested(String),
+    AccessChanged,
     Stopped,
 }
 
@@ -213,10 +258,12 @@ impl Bridge {
             .map(load_grants)
             .transpose()?
             .unwrap_or_default();
+        let mut upgraded = false;
         for grant in &mut clients {
             grant.revoked = stopped.child_token();
+            upgraded |= grant.upgrade_scopes();
         }
-        Ok(Self {
+        let bridge = Self {
             stopped,
             catalog,
             state: Mutex::new(ClientState {
@@ -226,7 +273,11 @@ impl Bridge {
             }),
             grants_file,
             emit: Box::new(emit),
-        })
+        };
+        if upgraded {
+            bridge.persist_grants(bridge.state().clients.iter())?;
+        }
+        Ok(bridge)
     }
 
     fn persist_grants<'a>(
@@ -258,23 +309,16 @@ impl Bridge {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(super) fn grant(
-        &self,
-        name: String,
-        scopes: Vec<Scope>,
-        directories: Vec<String>,
-    ) -> Result<GrantedClient, String> {
+    pub(super) fn grant(&self, name: String, scopes: Vec<Scope>) -> Result<GrantedClient, String> {
         let name = validate_client_name(&name)?;
         validate_scopes(&scopes)?;
         if scopes.is_empty() {
             return Err("Select one or more MCP scopes.".into());
         }
-        let directories = authorize_directories(directories, &[])?;
         let client = Client {
             id: super::random_hex::<16>()?,
             name: name.into(),
             scopes,
-            directories: directory_names(&directories),
             revision: 0,
         };
         let token = super::random_hex::<32>()?;
@@ -289,7 +333,7 @@ impl Bridge {
         let grant = ClientGrant {
             client: client.clone(),
             key_hash,
-            directories,
+            scope_revision: SCOPE_REVISION,
             revoked: self.stopped.child_token(),
         };
         self.persist_grants(state.clients.iter().chain(std::iter::once(&grant)))?;
@@ -334,13 +378,8 @@ impl Bridge {
         name: String,
         arguments: JsonObject,
     ) -> Result<CallToolResult, String> {
-        if name == PERMISSION_TOOL {
-            return self.handle_permission_request(client_id, arguments);
-        }
-        let (sender, receiver) = oneshot::channel();
-        let id = super::random_hex::<16>()?;
         {
-            let mut state = self.state();
+            let state = self.state();
             let client = active_client(&state, client_id)?;
             if !self
                 .catalog
@@ -349,6 +388,21 @@ impl Bridge {
             {
                 return Err("This MCP tool is unavailable to the client.".into());
             }
+        }
+        if name == GUIDE_TOOL {
+            return Ok(guide_result());
+        }
+        if name == PERMISSION_TOOL {
+            return self.handle_permission_request(client_id, arguments);
+        }
+        if let Some(tool) = AccessTool::named(&name) {
+            return self.handle_access_tool(tool, client_id, arguments);
+        }
+        let (sender, receiver) = oneshot::channel();
+        let id = super::random_hex::<16>()?;
+        {
+            let mut state = self.state();
+            let client = active_client(&state, client_id)?;
             let mut client_calls = state
                 .pending
                 .values()
@@ -445,27 +499,6 @@ impl Bridge {
         state.pending.clear();
         state.permission_changes.clear();
         let _ = (self.emit)(BridgeEvent::Stopped);
-    }
-
-    pub(super) fn validate_path(
-        &self,
-        id: &str,
-        path: &Path,
-        access: Access,
-    ) -> Result<String, String> {
-        let (directories, revoked) = {
-            let state = self.state();
-            let client = active_client(&state, id)?;
-            (client.directories.clone(), client.revoked.clone())
-        };
-        let canonical = resolve_path(&directories, path, access)?;
-        if revoked.is_cancelled() {
-            return Err("The MCP client's access ended.".into());
-        }
-        canonical
-            .into_os_string()
-            .into_string()
-            .map_err(|_| "The file path is not UTF-8.".into())
     }
 }
 

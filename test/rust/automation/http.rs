@@ -20,7 +20,8 @@ fn bridge_with_grants(
 ) -> (Arc<Bridge>, UnboundedReceiver<BridgeEvent>) {
     let catalog = register_catalog(serde_json::from_value(json!([
         {"name":"workspace_status", "description":"Read workspace state", "scope":"workspace", "inputSchema":{"type":"object"}},
-        {"name":"data_read", "description":"Read a record", "scope":"data", "inputSchema":{"type":"object"}},
+        {"name":"data_read", "description":"Read a record", "scope":"data", "inputSchema":{"type":"object"},
+         "annotations":{"readOnlyHint":true, "openWorldHint":false}},
         {"name":"task_status", "description":"Read a client's task state", "inputSchema":{"type":"object"}},
     ])).unwrap()).unwrap();
     let (sender, events) = mpsc::unbounded_channel();
@@ -36,7 +37,7 @@ fn bridge_with_grants(
 }
 
 fn grant(bridge: &Bridge, name: &str, scope: Scope) -> GrantedClient {
-    bridge.grant(name.into(), vec![scope], vec![]).unwrap()
+    bridge.grant(name.into(), vec![scope]).unwrap()
 }
 
 struct GrantDirectory(PathBuf);
@@ -62,15 +63,9 @@ impl Drop for GrantDirectory {
 fn grants_survive_restart_and_revocations_survive_the_next_restart() {
     let directory = GrantDirectory::new();
     let grants_path = directory.0.join("grants");
-    let log_path = directory.0.join("test.ulg");
-    fs::write(&log_path, "log").unwrap();
     let (first, _) = bridge_with_grants(Some(grants_path.clone()));
     let client = first
-        .grant(
-            "Persistent client".into(),
-            vec![Scope::Data],
-            vec![directory.0.to_string_lossy().into_owned()],
-        )
+        .grant("Persistent client".into(), vec![Scope::Data])
         .unwrap();
     assert!(!fs::read_to_string(&grants_path)
         .unwrap()
@@ -84,20 +79,62 @@ fn grants_survive_restart_and_revocations_survive_the_next_restart() {
     let tools = restarted.list_tools(&caller.id).unwrap();
     assert!(tools.iter().any(|tool| tool.name == "data_read"));
     assert!(!tools.iter().any(|tool| tool.name == "workspace_status"));
-    let authorized = restarted
-        .validate_path(
-            &caller.id,
-            &log_path,
-            crate::automation::paths::Access::Read,
-        )
-        .unwrap();
-    assert_eq!(
-        PathBuf::from(authorized),
-        fs::canonicalize(&log_path).unwrap()
-    );
     restarted.revoke(&caller.id).unwrap();
     let (after_revocation, _) = bridge_with_grants(Some(grants_path));
     assert!(after_revocation.authenticate(&client.token).is_none());
+}
+
+#[test]
+fn grants_with_every_earlier_scope_receive_new_scopes_once() {
+    let directory = GrantDirectory::new();
+    let grants_path = directory.0.join("grants");
+    let legacy = |id: &str, scopes: Value| {
+        json!({
+            "client": {"id": id, "name": id, "scopes": scopes, "directories": ["/logs"], "revision": 2},
+            "key_hash": vec![0; 32],
+            "directories": [{"chosen": "/logs", "canonical": "/logs"}],
+        })
+    };
+    let all = json!([
+        "workspace",
+        "data",
+        "connection",
+        "device_read",
+        "device_maintenance"
+    ]);
+    fs::write(
+        &grants_path,
+        json!([legacy("full", all), legacy("reader", json!(["data"]))]).to_string(),
+    )
+    .unwrap();
+
+    let (bridge, _) = bridge_with_grants(Some(grants_path.clone()));
+    let scopes = |bridge: &Bridge| {
+        let (clients, _) = bridge.access_status();
+        serde_json::to_value(clients).unwrap()
+    };
+    let upgraded = scopes(&bridge);
+    assert_eq!(
+        upgraded[0]["scopes"],
+        json!([
+            "workspace",
+            "data",
+            "connection",
+            "device_read",
+            "device_maintenance",
+            "lan_transfer",
+            "access"
+        ])
+    );
+    assert_eq!(upgraded[1]["scopes"], json!(["data"]));
+    assert!(upgraded[0].get("directories").is_none());
+
+    bridge
+        .update_client("full", 2, "full".into(), vec![Scope::Data])
+        .unwrap();
+    bridge.stop();
+    let (restarted, _) = bridge_with_grants(Some(grants_path));
+    assert_eq!(scopes(&restarted)[0]["scopes"], json!(["data"]));
 }
 
 fn post(token: Option<&str>, body: Value) -> Request<Full<Bytes>> {
@@ -135,12 +172,7 @@ async fn request_permissions(http: &LocalHttp, grant: &GrantedClient, arguments:
 }
 
 #[tokio::test]
-async fn a_credential_requests_its_own_permissions_and_the_desktop_applies_only_reviewed_changes() {
-    use crate::automation::paths::Access;
-
-    let directory = GrantDirectory::new();
-    let log = directory.0.join("test.ulg");
-    fs::write(&log, "log").unwrap();
+async fn a_credential_requests_its_own_permissions_and_the_desktop_decides() {
     let (bridge, mut events) = bridge();
     let requester = grant(&bridge, "Requester", Scope::Workspace);
     let other = grant(&bridge, "Other", Scope::Workspace);
@@ -158,7 +190,7 @@ async fn a_credential_requests_its_own_permissions_and_the_desktop_applies_only_
     .await;
     assert!(unexpected_client.get("error").is_some());
 
-    let args = json!({"scopes": ["workspace", "data"], "directories": [directory.0], "reason": "Analyze a log"});
+    let args = json!({"scopes": ["workspace", "data"], "reason": "Analyze a log"});
     let result = request_permissions(&http, &requester, args.clone()).await;
     let request = &result["result"]["structuredContent"]["request"];
     assert_eq!(request["state"], "pending");
@@ -185,21 +217,12 @@ async fn a_credential_requests_its_own_permissions_and_the_desktop_applies_only_
     .await
     .get("error")
     .is_some());
-    assert!(bridge.decide_permission_request(id, true).is_err());
-    assert!(bridge
-        .validate_path(&requester.client.id, &log, Access::Read)
-        .is_err());
     assert!(!bridge
         .list_tools(&requester.client.id)
         .unwrap()
         .iter()
         .any(|tool| tool.name == "data_read"));
 
-    let review = serde_json::to_value(bridge.review_permission_request(id).unwrap()).unwrap();
-    assert_eq!(
-        review["directories"],
-        json!([fs::canonicalize(&directory.0).unwrap()])
-    );
     bridge.decide_permission_request(id, true).unwrap();
     let approved = request_permissions(&http, &requester, json!({"requestId": id})).await;
     let approved = &approved["result"]["structuredContent"];
@@ -207,9 +230,6 @@ async fn a_credential_requests_its_own_permissions_and_the_desktop_applies_only_
     assert_eq!(approved["client"]["id"], requester.client.id);
     assert_eq!(approved["client"]["scopes"], json!(["workspace", "data"]));
     assert_eq!(approved["client"]["revision"], 1);
-    assert!(bridge
-        .validate_path(&requester.client.id, &log, Access::Read)
-        .is_ok());
     assert!(bridge
         .list_tools(&requester.client.id)
         .unwrap()
@@ -221,8 +241,7 @@ async fn a_credential_requests_its_own_permissions_and_the_desktop_applies_only_
         .iter()
         .any(|tool| tool.name == "data_read"));
 
-    let result =
-        request_permissions(&http, &requester, json!({"scopes": [], "directories": []})).await;
+    let result = request_permissions(&http, &requester, json!({"scopes": []})).await;
     let denied_id = result["result"]["structuredContent"]["request"]["id"]
         .as_str()
         .unwrap();
@@ -240,20 +259,10 @@ async fn a_credential_requests_its_own_permissions_and_the_desktop_applies_only_
 
 #[tokio::test]
 async fn reducing_permissions_keeps_the_bearer_credential_and_supersedes_pending_requests() {
-    use crate::automation::paths::Access;
-
     let directory = GrantDirectory::new();
     let grants_path = directory.0.join("grants");
-    let log = directory.0.join("test.ulg");
-    fs::write(&log, "log").unwrap();
     let (bridge, mut events) = bridge_with_grants(Some(grants_path.clone()));
-    let client = bridge
-        .grant(
-            "Original".into(),
-            vec![Scope::Data],
-            vec![directory.0.to_str().unwrap().into()],
-        )
-        .unwrap();
+    let client = bridge.grant("Original".into(), vec![Scope::Data]).unwrap();
     let http = Arc::new(LocalHttp::new(AUTHORITY.into(), bridge.clone()));
     let proposal =
         request_permissions(&http, &client, json!({"scopes": ["data", "workspace"]})).await;
@@ -264,7 +273,6 @@ async fn reducing_permissions_keeps_the_bearer_credential_and_supersedes_pending
         next_event(&mut events).await,
         BridgeEvent::PermissionRequested(_)
     ));
-    bridge.review_permission_request(proposal_id).unwrap();
     let call = tokio::spawn({
         let http = http.clone();
         let request = post(
@@ -277,7 +285,7 @@ async fn reducing_permissions_keeps_the_bearer_credential_and_supersedes_pending
     });
     let original_call = get_call(&mut events).await;
     bridge
-        .update_client(&client.client.id, 0, "Renamed".into(), vec![], vec![])
+        .update_client(&client.client.id, 0, "Renamed".into(), vec![])
         .unwrap();
     assert!(
         matches!(next_event(&mut events).await, BridgeEvent::ClientAccessReduced(id) if id == client.client.id)
@@ -286,13 +294,7 @@ async fn reducing_permissions_keeps_the_bearer_credential_and_supersedes_pending
     bridge.finish(&original_call.id, Some(json!({"test": "late"})), None);
     assert!(bridge.decide_permission_request(proposal_id, true).is_err());
     assert!(bridge
-        .update_client(
-            &client.client.id,
-            0,
-            "Stale".into(),
-            vec![Scope::Data],
-            vec![]
-        )
+        .update_client(&client.client.id, 0, "Stale".into(), vec![Scope::Data])
         .is_err());
     let result = request_permissions(&http, &client, json!({"requestId": proposal_id})).await;
     assert_eq!(
@@ -308,9 +310,6 @@ async fn reducing_permissions_keeps_the_bearer_credential_and_supersedes_pending
     let (restarted, _) = bridge_with_grants(Some(grants_path));
     let caller = restarted.authenticate(&client.token).unwrap();
     assert_eq!(caller.id, client.client.id);
-    assert!(restarted
-        .validate_path(&caller.id, &log, Access::Read)
-        .is_err());
     let after_restart = restarted.list_tools(&caller.id).unwrap();
     assert!(after_restart
         .iter()
@@ -323,47 +322,110 @@ async fn reducing_permissions_keeps_the_bearer_credential_and_supersedes_pending
     assert!(requests.is_empty());
 }
 
-#[cfg(unix)]
+async fn call(http: &LocalHttp, grant: &GrantedClient, name: &str, arguments: Value) -> Value {
+    response_json(
+        http.handle(post(
+            Some(&grant.token),
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            }),
+        ))
+        .await,
+    )
+    .await
+}
+
 #[tokio::test]
-async fn a_folder_approval_uses_the_directory_shown_during_review() {
-    use crate::automation::paths::Access;
-    use std::os::unix::fs::symlink;
-
-    let directory = GrantDirectory::new();
-    let selected = directory.0.join("selected");
-    let other = directory.0.join("other");
-    let alias = directory.0.join("alias");
-    for part in [&selected, &other] {
-        fs::create_dir(part).unwrap();
-        fs::write(part.join("log.ulg"), "log").unwrap();
-    }
-    symlink(&selected, &alias).unwrap();
-    let (bridge, _) = bridge();
-    let client = grant(&bridge, "Folder reader", Scope::Data);
+async fn an_access_client_manages_credentials_and_decides_requests() {
+    let (bridge, mut events) = bridge();
+    let admin = grant(&bridge, "Admin", Scope::Access);
+    let reader = grant(&bridge, "Reader", Scope::Data);
     let http = LocalHttp::new(AUTHORITY.into(), bridge.clone());
-    let result = request_permissions(&http, &client, json!({"directories": [&alias]})).await;
-    let id = result["result"]["structuredContent"]["request"]["id"]
-        .as_str()
+
+    let listed = response_json(
+        http.handle(post(
+            Some(&admin.token),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        ))
+        .await,
+    )
+    .await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let list_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "access_client_list")
         .unwrap();
-    let review = serde_json::to_value(bridge.review_permission_request(id).unwrap()).unwrap();
+    assert_eq!(list_tool["annotations"]["readOnlyHint"], true);
+    assert!(!tools.iter().any(|tool| tool["name"] == "data_read"));
+    assert!(call(&http, &reader, "access_client_list", json!({}))
+        .await
+        .get("error")
+        .is_some());
+
+    let created = call(
+        &http,
+        &admin,
+        "access_client_create",
+        json!({"name": "Helper"}),
+    )
+    .await;
+    let created = &created["result"]["structuredContent"];
+    assert_eq!(created["client"]["scopes"].as_array().unwrap().len(), 7);
+    let helper_token = created["token"].as_str().unwrap();
+    let helper_id = created["client"]["id"].as_str().unwrap().to_owned();
+    assert!(bridge.authenticate(helper_token).is_some());
+    assert!(matches!(
+        next_event(&mut events).await,
+        BridgeEvent::AccessChanged
+    ));
+
+    let updated = call(
+        &http,
+        &admin,
+        "access_client_update",
+        json!({"clientId": helper_id, "scopes": ["data"]}),
+    )
+    .await;
     assert_eq!(
-        review["directories"],
-        json!([fs::canonicalize(&selected).unwrap()])
+        updated["result"]["structuredContent"]["client"]["scopes"],
+        json!(["data"])
     );
 
-    fs::remove_file(&alias).unwrap();
-    symlink(&other, &alias).unwrap();
-    bridge.decide_permission_request(id, true).unwrap();
-    let file = bridge
-        .validate_path(&client.client.id, &alias.join("log.ulg"), Access::Read)
-        .unwrap();
-    assert_eq!(
-        PathBuf::from(file),
-        fs::canonicalize(selected.join("log.ulg")).unwrap()
-    );
+    let request =
+        request_permissions(&http, &reader, json!({"scopes": ["data", "workspace"]})).await;
+    let request_id = request["result"]["structuredContent"]["request"]["id"].clone();
+    let decided = call(
+        &http,
+        &admin,
+        "access_request_decide",
+        json!({"requestId": request_id, "approved": true}),
+    )
+    .await;
+    assert_eq!(decided["result"]["structuredContent"]["approved"], true);
     assert!(bridge
-        .validate_path(&client.client.id, &other.join("log.ulg"), Access::Read)
-        .is_err());
+        .list_tools(&reader.client.id)
+        .unwrap()
+        .iter()
+        .any(|tool| tool.name == "workspace_status"));
+
+    let revoked = call(
+        &http,
+        &admin,
+        "access_client_revoke",
+        json!({"clientId": helper_id}),
+    )
+    .await;
+    assert_eq!(revoked["result"]["structuredContent"]["revoked"], true);
+    assert!(bridge.authenticate(helper_token).is_none());
+    let missing = call(
+        &http,
+        &admin,
+        "access_client_revoke",
+        json!({"clientId": helper_id}),
+    )
+    .await;
+    assert_eq!(missing["result"]["isError"], true);
 }
 
 async fn get_call(events: &mut UnboundedReceiver<BridgeEvent>) -> ToolCall {
@@ -493,6 +555,43 @@ async fn supports_current_protocol_metadata_and_rejects_invalid_version_headers(
 }
 
 #[tokio::test]
+async fn every_credential_receives_the_usage_guide() {
+    let (bridge, mut events) = bridge();
+    let reader = grant(&bridge, "Reader", Scope::Data);
+    let http = LocalHttp::new(AUTHORITY.into(), bridge.clone());
+    let initialized = response_json(
+        http.handle(post(
+            Some(&reader.token),
+            json!({
+                "jsonrpc":"2.0", "id":1, "method":"initialize",
+                "params":{"protocolVersion":"2025-11-25", "clientInfo":{"name":"test","version":"1"},"capabilities":{}}
+            }),
+        ))
+        .await,
+    )
+    .await;
+    let instructions = initialized["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.starts_with("uav-gcs is a desktop ground control station"));
+    assert!(instructions.contains("`guide`"));
+    assert!(!instructions.contains("\n## "));
+    // Some clients truncate long server instructions.
+    assert!(instructions.len() < 2048);
+
+    let guide = response_json(
+        http.handle(post(
+            Some(&reader.token),
+            json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"guide", "arguments":{}}}),
+        ))
+        .await,
+    )
+    .await;
+    let text = guide["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(instructions));
+    assert!(text.contains("## Hammer actuator tests"));
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn negotiates_legacy_versions_and_filters_discovery_and_calls_by_scope() {
     let (bridge, mut events) = bridge();
     let allowed = grant(&bridge, "workspace client", Scope::Workspace);
@@ -545,10 +644,11 @@ async fn negotiates_legacy_versions_and_filters_discovery_and_calls_by_scope() {
     )
     .await;
     let tools = result["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 4);
     assert_eq!(tools[0]["name"], "workspace_status");
     assert_eq!(tools[1]["name"], "task_status");
-    assert_eq!(tools[2]["name"], "client_request_permissions");
+    assert_eq!(tools[2]["name"], "guide");
+    assert_eq!(tools[3]["name"], "client_request_permissions");
     assert_eq!(tools[0]["inputSchema"], json!({"type":"object"}));
 
     let withheld = || {

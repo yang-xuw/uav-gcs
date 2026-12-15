@@ -9,9 +9,6 @@ import { servoLogicalRange } from '../mavlink/hammer/actuators/kinematics';
 import { actuatorTestValues } from '../mavlink/hammer/actuators/testing';
 import { validateActuators } from '../mavlink/hammer/actuators/validation';
 import { readProfileDevice } from '../mavlink/hammer/parameters/profileActions';
-import {
-  sameDeviceIdentity, sessionDraft, stageSessionDraft, useDeviceHandoffStore, type ActuatorDraft, type RawDraft,
-} from './deviceHandoffs';
 import { hammerDeviceContext } from './deviceParameters';
 import { trackDeviceOperation } from './deviceProgress';
 import {
@@ -19,14 +16,17 @@ import {
   requireDevice, requireDeviceHeartbeat, requireLivePeer, requireLiveSession, requireMavlinkConnection,
   sessionTargetProperties, stringInput, toolSchema, type DeviceIdentity, type LivePeerIdentity, type LiveSessionIdentity,
 } from './deviceTarget';
+import { sameDeviceIdentity, useDeviceViewStore } from './deviceViews';
 import { finishIncompleteTask, waitForDelay } from './jobs';
-import type { AutomationContext, AutomationTaskContext, AutomationTool } from './types';
+import type { AutomationTaskContext, AutomationTool } from './types';
 
 const sessionFields = ['sessionId', 'generation'];
 const maxOutputFrames = 100;
 const frameLimit = { type: 'integer', minimum: 1, maximum: maxOutputFrames, default: 30 };
-const stagedText = { type: 'string', minLength: 1, maxLength: 4096 };
-const MAX_ACTUATOR_TEST_DURATION_MS = 3000;
+const terminalTextSchema = { type: 'string', minLength: 1, maxLength: 4096 };
+// The native duration is an unsigned 32-bit millisecond count.
+const MAX_ACTUATOR_TEST_DURATION_MS = 0xffffffff;
+const ACTUATOR_VERIFY_INTERVAL_MS = 1000;
 const textEncoder = new TextEncoder();
 const terminalKeys = { interrupt: 0x03, escape: 0x1b, tab: 0x09, enter: 0x0d } as const;
 const consolePayloadProperties = {
@@ -35,23 +35,6 @@ const consolePayloadProperties = {
   ending: { type: 'string', enum: ['none', 'lf', 'crlf'], default: 'none' },
   intervalMs: { type: 'integer', minimum: 1, maximum: 100000, default: 100 },
 };
-
-function draftOwner(context: AutomationContext) {
-  context.signal.throwIfAborted();
-  return { id: crypto.randomUUID(), clientId: context.clientId, clientName: context.clientName };
-}
-
-function chooseSessionPanel(
-  identity: LiveSessionIdentity, context: AutomationContext, panel: 'terminal' | 'io' | 'mavlink-shell' | 'mavlink-actuator',
-  target?: DeviceIdentity,
-) {
-  const state = useSessionStore.getState();
-  if (target) state.setSelectedPeer(identity.sessionId, target.peerId ?? null);
-  if (panel === 'terminal' || panel === 'io') state.setSessionActivePanel(identity.sessionId, panel);
-  else state.openSessionDynamicPanel(identity.sessionId, panel);
-  context.selectSection('live');
-  state.setActiveSession(identity.sessionId);
-}
 
 function terminalText(input: unknown) {
   if (typeof input !== 'string' || !input.length || input.length > 4096) {
@@ -93,12 +76,12 @@ function terminalFrames(identity: LiveSessionIdentity, peerId: string | undefine
   return { frames: page.items.reverse(), responseLimited: page.nextOffset !== null };
 }
 
-function rawMode(input: unknown): RawDraft['mode'] {
+function rawMode(input: unknown): 'text' | 'hex' {
   if (input !== 'text' && input !== 'hex') throw new Error('Select text or hex.');
   return input;
 }
 
-function lineEnding(input: unknown): RawDraft['ending'] {
+function lineEnding(input: unknown): 'none' | 'lf' | 'crlf' {
   if (input !== 'none' && input !== 'lf' && input !== 'crlf') throw new Error('Select none, lf, or crlf.');
   return input;
 }
@@ -134,7 +117,8 @@ async function runConsoleRepeat(
     if (currentRun()) await stopRepeatTransmission(identity, runId).catch(() => {});
     throw error;
   });
-  if (result.status === 'stopped') finishIncompleteTask('cancelled', result);
+  // A repeat without a count runs until it is stopped, which is its normal end.
+  if (result.status === 'stopped' && count !== 0) finishIncompleteTask('cancelled', result);
   if (result.status === 'error') finishIncompleteTask(result.sentCount > 0 ? 'partial' : 'failed', result, result.message);
   return result;
 }
@@ -164,7 +148,7 @@ function actuatorTargetSchema(field: string, value: Record<string, unknown>) {
 
 function actuatorTestPlan(identity: DeviceIdentity, motorValues: unknown, servoValues: unknown) {
   requireDevice(identity, undefined, 'actuator');
-  if (Object.values(useDeviceHandoffStore.getState().actuatorViews).some(view => view.sending)) {
+  if (Object.values(useDeviceViewStore.getState().actuatorViews).some(view => view.sending)) {
     throw new Error('Stop the current actuator test first.');
   }
   const { params } = readProfileDevice(hammerDeviceContext(identity));
@@ -187,17 +171,6 @@ function actuatorTestPlan(identity: DeviceIdentity, motorValues: unknown, servoV
   return { params, snapshot, config, motors, servos };
 }
 
-function prepareActuators(identity: DeviceIdentity, motorValues: unknown, servoValues: unknown, context: AutomationContext) {
-  const { snapshot, config, motors, servos } = actuatorTestPlan(identity, motorValues, servoValues);
-  const draft: ActuatorDraft = {
-    ...draftOwner(context), kind: 'actuator', identity, motors, servos,
-    configurationSignature: `${snapshot.signature}\n${JSON.stringify(snapshot.values)}`,
-  };
-  stageSessionDraft(draft);
-  chooseSessionPanel(identity, context, 'mavlink-actuator', identity);
-  return { draftId: draft.id, state: 'awaiting_operator', motorCount: config.motors.length, servoCount: config.servos.length };
-}
-
 function liveActuatorValues(identity: DeviceIdentity, plan: ReturnType<typeof actuatorTestPlan>) {
   const { sessionId, generation } = identity;
   const key = parameterSourceKey(identity);
@@ -215,35 +188,57 @@ function liveActuatorValues(identity: DeviceIdentity, plan: ReturnType<typeof ac
   return actuatorTestValues({ ...config, motors: selectedMotors, servos: selectedServos }, motors, servos);
 }
 
-async function runActuatorTest(identity: DeviceIdentity, task: AutomationTaskContext, values: ActuatorTestValues, durationMs: number) {
+interface RunningActuatorTest {
+  clientId: string;
+  identity: DeviceIdentity;
+  values: ActuatorTestValues;
+  deadline: number;
+}
+
+/** MCP actuator tests by task ID; the native worker resends their targets until the deadline. */
+const actuatorTests = new Map<string, RunningActuatorTest>();
+
+function actuatorCommand(identity: DeviceIdentity, testId: string, action: 'start' | 'update' | 'verify' | 'stop', payload = {}) {
   const { sessionId, generation, peerId, peerConnectedAtMs, systemId, componentId } = identity;
-  const command = (action: 'start' | 'verify' | 'stop') => {
-    requireMavlinkConnection(identity);
-    return sendSessionProtocolCommand({ sessionId, generation, peerId, commandId: `mavlink.actuator-test.${action}`,
-      payload: { systemId, componentId, peerConnectedAtMs, testId: task.taskId,
-        ...(action === 'start' ? { ...values, durationMs } : {}) } });
-  };
+  requireMavlinkConnection(identity);
+  return sendSessionProtocolCommand({ sessionId, generation, peerId, commandId: `mavlink.actuator-test.${action}`,
+    payload: { systemId, componentId, peerConnectedAtMs, testId, ...payload } });
+}
+
+async function runActuatorTest(
+  identity: DeviceIdentity, task: AutomationTaskContext, values: ActuatorTestValues, durationMs: number, clientId: string,
+) {
+  const startedAt = Date.now();
+  const test: RunningActuatorTest = { clientId, identity, values, deadline: startedAt + durationMs };
+  const summary = () => ({ durationMs: Date.now() - startedAt });
   task.signal.throwIfAborted();
+  actuatorTests.set(task.taskId, test);
   try {
-    await command('start');
-    task.update({ state: 'sent', durationMs });
-    await waitForDelay(durationMs, task.signal);
+    await actuatorCommand(identity, task.taskId, 'start', { ...values, durationMs });
+    task.update({ state: 'sending', durationMs });
+    // The native worker stops on its own deadline or a missing acknowledgement; verify detects either.
+    while (Date.now() < test.deadline) {
+      await waitForDelay(Math.min(test.deadline - Date.now(), ACTUATOR_VERIFY_INTERVAL_MS), task.signal);
+      if (Date.now() - startedAt > 1_100) await actuatorCommand(identity, task.taskId, 'verify');
+    }
     task.signal.throwIfAborted();
-    await command('verify');
+    await actuatorCommand(identity, task.taskId, 'verify');
     task.signal.throwIfAborted();
-    return { state: 'acknowledged', durationMs };
+    return { state: 'acknowledged', durationMs: test.deadline - startedAt };
   } catch (error) {
     try {
-      await command('stop');
+      await actuatorCommand(identity, task.taskId, 'stop');
     } catch (stopError) {
-      finishIncompleteTask('unconfirmed', { state: 'stop_unconfirmed', durationMs }, String(stopError));
+      finishIncompleteTask('unconfirmed', { state: 'stop_unconfirmed', ...summary() }, String(stopError));
     }
     task.signal.throwIfAborted();
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes('acknowledgement') || message.includes('result is unavailable')) {
-      finishIncompleteTask('unconfirmed', { state: 'unconfirmed', durationMs }, message);
+      finishIncompleteTask('unconfirmed', { state: 'unconfirmed', ...summary() }, message);
     }
     throw error;
+  } finally {
+    actuatorTests.delete(task.taskId);
   }
 }
 
@@ -252,7 +247,8 @@ export const operatorTools: AutomationTool[] = [
     name: 'device_terminal_send',
     description: 'Send UTF-8 text or one Terminal control key to a connected target. Specify exactly one of text or key. Text can include line endings. Returns the bytes written.',
     scope: 'device_maintenance',
-    inputSchema: toolSchema({ ...sessionTargetProperties, ...peerTargetProperties, text: stagedText, key: { type: 'string', enum: Object.keys(terminalKeys) } }, sessionFields),
+    effect: 'destructive',
+    inputSchema: toolSchema({ ...sessionTargetProperties, ...peerTargetProperties, text: terminalTextSchema, key: { type: 'string', enum: Object.keys(terminalKeys) } }, sessionFields),
     async run(args, context) {
       const identity = livePeerIdentity(args);
       if (requireLivePeer(identity).parser.id !== 'terminal') throw new Error('Select a live Terminal session.');
@@ -274,6 +270,7 @@ export const operatorTools: AutomationTool[] = [
     name: 'device_terminal_read',
     description: 'Read recent cached RX frames from a live Terminal session, optionally filtered to a connected peer.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: toolSchema({ ...sessionTargetProperties, peerId: { type: 'string', minLength: 1 }, limit: frameLimit }, sessionFields),
     run(args) {
       const identity = liveSessionIdentity(args);
@@ -283,34 +280,21 @@ export const operatorTools: AutomationTool[] = [
     },
   },
   {
-    name: 'device_terminal_prepare',
-    description: 'Show a text draft in the live Terminal for a local operator to review and send. Preparing text does not transmit bytes.',
-    scope: 'device_maintenance',
-    inputSchema: toolSchema({ ...sessionTargetProperties, text: stagedText }, [...sessionFields, 'text']),
-    run(args, context) {
-      const identity = liveSessionIdentity(args);
-      terminalSession(identity);
-      const draft = { ...draftOwner(context), kind: 'terminal' as const, identity, text: terminalText(args.text) };
-      stageSessionDraft(draft);
-      chooseSessionPanel(identity, context, 'terminal');
-      return { draftId: draft.id, state: 'awaiting_operator' };
-    },
-  },
-  {
     name: 'device_raw_transmission_send',
-    description: 'Write Text or Hex to an explicit Raw or Line CSV Console target. Finite repeats use the native scheduler and report the confirmed count through task_status.',
+    description: 'Write Text or Hex to an explicit Raw or Line CSV Console target. repeatCount above 1 repeats through the native scheduler; 0 repeats until device_raw_transmission_stop or task_cancel. task_status reports the confirmed count.',
     scope: 'device_maintenance',
+    effect: 'destructive',
     inputSchema: toolSchema({ ...sessionTargetProperties, ...peerTargetProperties, ...consolePayloadProperties,
-      repeatCount: { type: 'integer', minimum: 1, maximum: 100000, default: 1 } }, [...sessionFields, 'mode', 'payload']),
+      repeatCount: { type: 'integer', minimum: 0, maximum: 100000, default: 1 } }, [...sessionFields, 'mode', 'payload']),
     async run(args, context) {
       const identity = livePeerIdentity(args);
       requireRawConsoleTarget(identity);
       if (typeof args.payload !== 'string') throw new Error('Provide a text or hex payload.');
       const bytes = consolePayloadBytes(rawMode(args.mode), args.payload, lineEnding(args.ending ?? 'none'));
       if (!bytes.length) throw new Error('Provide bytes or a line ending to send.');
-      const count = integerInput(args.repeatCount ?? 1, 'repeatCount', 1, 100000);
+      const count = integerInput(args.repeatCount ?? 1, 'repeatCount', 0, 100000);
       const intervalMs = integerInput(args.intervalMs ?? 100, 'intervalMs', 1, 100000);
-      if (count > 1) return context.startTask('Repeat Console transmission', task => runConsoleRepeat(identity, task, bytes, count, intervalMs));
+      if (count !== 1) return context.startTask('Repeat Console transmission', task => runConsoleRepeat(identity, task, bytes, count, intervalMs));
       const { sessionId, generation, peerId, peerConnectedAtMs } = identity;
       context.signal.throwIfAborted();
       await sendSessionProtocolCommand({ sessionId, generation, peerId, commandId: 'console.write', payload: { bytes, peerConnectedAtMs } });
@@ -321,6 +305,7 @@ export const operatorTools: AutomationTool[] = [
     name: 'device_raw_transmission_stop',
     description: 'Stop a running Console repeat by its current session generation and runId from device_raw_transmission_status.',
     scope: 'device_maintenance',
+    effect: 'idempotent',
     inputSchema: toolSchema({ ...sessionTargetProperties, runId: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER } }, [...sessionFields, 'runId']),
     async run(args, context) {
       const identity = liveSessionIdentity(args);
@@ -335,81 +320,22 @@ export const operatorTools: AutomationTool[] = [
     },
   },
   {
-    name: 'device_raw_transmission_prepare',
-    description: 'Stage a text or hex payload and optional repeat settings for review in Console. The operator loads the draft and starts sending locally.',
-    scope: 'device_maintenance',
-    inputSchema: toolSchema({ ...sessionTargetProperties, mode: { type: 'string', enum: ['text', 'hex'] },
-      payload: { type: 'string', maxLength: 8192 }, ending: { type: 'string', enum: ['none', 'lf', 'crlf'], default: 'none' },
-      repeatCount: { type: 'integer', minimum: 0, maximum: 100000, default: 1 },
-      intervalMs: { type: 'integer', minimum: 1, maximum: 100000, default: 100 } }, [...sessionFields, 'mode', 'payload']),
-    run(args, context) {
-      const identity = liveSessionIdentity(args);
-      requireConsoleSession(identity);
-      const mode = rawMode(args.mode);
-      const ending = lineEnding(args.ending ?? 'none');
-      if (typeof args.payload !== 'string' || args.payload.length > 8192) throw new Error('Supply a payload of up to 8192 characters.');
-      if (mode === 'hex' && !/^(?:[a-fA-F0-9]{2})*$/.test(args.payload.replace(/\s/g, ''))) {
-        throw new Error('Supply complete hexadecimal byte pairs.');
-      }
-      if ((mode === 'hex' ? !args.payload.trim() : !args.payload) && ending === 'none') throw new Error('Provide a payload or line ending.');
-      const draft: RawDraft = {
-        ...draftOwner(context), kind: 'raw', identity, mode, ending, payload: args.payload,
-        repeatCount: integerInput(args.repeatCount ?? 1, 'repeatCount', 0, 100000),
-        intervalMs: integerInput(args.intervalMs ?? 100, 'intervalMs', 1, 100000),
-      };
-      stageSessionDraft(draft);
-      chooseSessionPanel(identity, context, 'io');
-      return { draftId: draft.id, state: 'awaiting_operator', repeat: useSessionStore.getState().repeatSendBySession[identity.sessionId] ?? null };
-    },
-  },
-  {
     name: 'device_raw_transmission_status',
-    description: 'Read current local repeat transmission progress and whether this client has a queued Console draft.',
+    description: 'Read the running Console repeat transmission, including its runId and confirmed count.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: toolSchema(sessionTargetProperties, sessionFields),
-    run(args, context) {
+    run(args) {
       const identity = liveSessionIdentity(args);
       requireConsoleSession(identity);
-      const draft = sessionDraft(useDeviceHandoffStore.getState(), 'raw', identity.sessionId, identity.generation);
-      return { repeat: useSessionStore.getState().repeatSendBySession[identity.sessionId] ?? null,
-        pendingDraft: draft?.clientId === context.clientId };
-    },
-  },
-  {
-    name: 'device_px4_shell_prepare',
-    description: 'Show the PX4 Shell for an explicit device with an optional text draft. Opening a new shell and sending staged text require local operator action.',
-    scope: 'device_maintenance',
-    inputSchema: deviceSchema({ text: stagedText }),
-    run(args, context) {
-      const identity = deviceIdentity(args);
-      requireDevice(identity, undefined, 'shell');
-      const draft = { ...draftOwner(context), kind: 'shell' as const, identity, text: args.text === undefined ? null : terminalText(args.text) };
-      stageSessionDraft(draft);
-      chooseSessionPanel(identity, context, 'mavlink-shell', identity);
-      return { draftId: draft.id, state: 'awaiting_operator' };
-    },
-  },
-  {
-    name: 'device_px4_shell_output',
-    description: 'Read recent cached bytes and status of the PX4 Shell opened locally for the exact device.',
-    scope: 'device_read',
-    inputSchema: deviceSchema({ limit: frameLimit }),
-    run(args) {
-      const identity = deviceIdentity(args);
-      requireDevice(identity, undefined, 'shell');
-      const view = useDeviceHandoffStore.getState().shellViews[identity.sessionId];
-      if (!view || !sameDeviceIdentity(view.identity, identity)) return { opened: false, error: null, chunks: [], text: '' };
-      const limit = integerInput(args.limit ?? 30, 'limit', 1, maxOutputFrames);
-      const chunks = (useSessionStore.getState().mavlinkShellOutputBySession[identity.sessionId] ?? [])
-        .filter(chunk => chunk.shellId === view.shellId).slice(-limit);
-      const text = new TextDecoder().decode(Uint8Array.from(chunks.flatMap(chunk => chunk.data)));
-      return { opened: view.opened, error: view.error, chunks, text };
+      return { repeat: useSessionStore.getState().repeatSendBySession[identity.sessionId] ?? null };
     },
   },
   {
     name: 'device_actuator_test_start',
-    description: 'Run a single time-limited Hammer actuator test on a disarmed device. Select outputs by 1-based index. Poll the task for the flight controller acknowledgement.',
+    description: 'Drive Hammer motors and servos on a disarmed device for durationMs, resending targets at 20 Hz like the Actuator panel. Select outputs by 1-based index. Change targets or extend the test with device_actuator_test_update and stop it with task_cancel. The task fails as soon as the flight controller stops acknowledging.',
     scope: 'device_maintenance',
+    effect: 'destructive',
     inputSchema: deviceSchema({
       motors: actuatorTargetSchema('percent', { type: 'number', minimum: 0, maximum: 100 }),
       servos: actuatorTargetSchema('angleDegrees', { type: 'number' }),
@@ -422,37 +348,57 @@ export const operatorTools: AutomationTool[] = [
         await task.checkAccess();
         requireDeviceHeartbeat(identity, true);
         const plan = actuatorTestPlan(identity, args.motors, args.servos);
-        return runActuatorTest(identity, task, liveActuatorValues(identity, plan), durationMs);
+        return runActuatorTest(identity, task, liveActuatorValues(identity, plan), durationMs, context.clientId);
       });
     },
   },
   {
-    name: 'device_actuator_test_prepare',
-    description: 'Stage local Hammer actuator preview values using 1-based actuator indexes. Loading the preview and sending test values are local operator actions.',
+    name: 'device_actuator_test_update',
+    description: 'Change your running actuator test. Motors and servos form the complete new target set: outputs you omit stop. Omit both to keep the current targets. durationMs restarts the remaining time from now.',
     scope: 'device_maintenance',
+    effect: 'destructive-idempotent',
     inputSchema: deviceSchema({
+      taskId: { type: 'string', minLength: 1, maxLength: 128 },
       motors: actuatorTargetSchema('percent', { type: 'number', minimum: 0, maximum: 100 }),
       servos: actuatorTargetSchema('angleDegrees', { type: 'number' }),
-    }),
-    run(args, context) {
-      return prepareActuators(deviceIdentity(args), args.motors, args.servos, context);
+      durationMs: { type: 'integer', minimum: 1, maximum: MAX_ACTUATOR_TEST_DURATION_MS },
+    }, ['taskId']),
+    async run(args, context) {
+      const identity = deviceIdentity(args);
+      const taskId = stringInput(args.taskId, 'taskId', 128);
+      const test = actuatorTests.get(taskId);
+      if (!test || test.clientId !== context.clientId || !sameDeviceIdentity(test.identity, identity)) {
+        throw new Error('None of your running actuator tests on this device has this taskId.');
+      }
+      const durationMs = args.durationMs === undefined ? undefined : integerInput(args.durationMs, 'durationMs', 1, MAX_ACTUATOR_TEST_DURATION_MS);
+      let values = test.values;
+      if (args.motors !== undefined || args.servos !== undefined) {
+        requireDeviceHeartbeat(identity, true);
+        values = liveActuatorValues(identity, actuatorTestPlan(identity, args.motors, args.servos));
+      }
+      context.signal.throwIfAborted();
+      await actuatorCommand(identity, taskId, 'update', { ...values, ...(durationMs === undefined ? {} : { durationMs }) });
+      test.values = values;
+      if (durationMs !== undefined) test.deadline = Date.now() + durationMs;
+      return { taskId, remainingMs: Math.max(0, test.deadline - Date.now()) };
     },
   },
   {
     name: 'device_actuator_test_status',
-    description: 'Read the state of the live Hammer Actuator test view, including local sending and any block or error.',
+    description: 'Read the Hammer actuator tests on this device: tests you started through MCP and the Actuator panel test view.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema(),
-    run(args) {
+    run(args, context) {
       const identity = deviceIdentity(args);
       requireDevice(identity, undefined, 'actuator');
-      const store = useDeviceHandoffStore.getState();
-      const view = store.actuatorViews[identity.sessionId];
-      const staged = store.sessionDrafts[`actuator:${identity.sessionId}`];
-      const pendingPreview = staged?.kind === 'actuator' && sameDeviceIdentity(staged.identity, identity);
-      if (!view || !sameDeviceIdentity(view.identity, identity)) return { visible: false, sending: false, pendingPreview };
-      return { visible: true, sending: view.sending, blocked: view.blocked || null, error: view.error || null,
-        pendingPreview, source: parameterSourceKey(view.identity) };
+      const now = Date.now();
+      const tests = [...actuatorTests].filter(([, test]) => test.clientId === context.clientId && sameDeviceIdentity(test.identity, identity))
+        .map(([taskId, test]) => ({ taskId, remainingMs: Math.max(0, test.deadline - now), ...test.values }));
+      const view = useDeviceViewStore.getState().actuatorViews[identity.sessionId];
+      if (!view || !sameDeviceIdentity(view.identity, identity)) return { tests, panel: { visible: false, sending: false } };
+      return { tests, panel: { visible: true, sending: view.sending, blocked: view.blocked || null, error: view.error || null,
+        source: parameterSourceKey(view.identity) } };
     },
   },
 ];

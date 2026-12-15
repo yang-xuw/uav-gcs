@@ -150,19 +150,27 @@ Messages 的 `useMessageContextMenu` 直接捕获当前展示的 `DecodedMessage
 
 ## AI 接入
 
-Rust 在当前 Tauri 进程内通过 `127.0.0.1:32123` 提供 Streamable HTTP 服务。**AI access** 管理服务的启停、客户端凭证、功能权限和文件夹授权。客户端授权和凭证哈希随应用数据原子保存，撤销后立即取消该客户端的请求并更新持久记录。原生入口检查请求来源和权限，将应用工具调用发往主 WebView。WebView 用登记的 schema 校验参数，文件输入和输出在 Rust 解析路径并检查所授权的目录。
+Rust 在当前 Tauri 进程内通过 `127.0.0.1:32123` 提供 Streamable HTTP 服务。**AI access** 管理服务的启停、客户端凭证和功能权限，不授权文件夹。客户端授权和凭证哈希随应用数据原子保存，撤销后立即取消该客户端的请求并更新持久记录。授权记录带 `scope_revision`：加载时，持有此前全部权限的凭证一次性获得之后新增的权限。原生入口检查请求来源和权限，将应用工具调用发往主 WebView。WebView 用登记的 schema 校验参数，文件输入和输出经 Rust `mcp_resolve_path` 规范化：路径必须是绝对路径，读取的目标须为普通文件，写入的父目录须已存在，且不经符号链接写出。
 
-Rust 原生登记和处理 `client_request_permissions`，供当前凭证查询权限及申请变更。每个有效凭证在运行期间保留最新一项申请。主窗口的设置页审核时解析申请目录并固定审核结果，批准后用原 ID 和令牌哈希原子保存新授权。手动编辑按凭证修订号保存，改动生效后结束原来待处理的申请。移除权限或目录会取消该凭证的在途请求及可取消任务。
+使用说明 `md/mcp-guide.md` 由 `include_str!` 编入原生服务：第一个二级标题之前的概要作为初始化应答的 `instructions`，客户端连接时即交给模型；无需权限的原生工具 `guide` 返回全文。说明与工具目录分开维护，前端测试检查其中提到的工具名都存在。
 
-`services/automation/` 调用应用服务和 Zustand 查询。工作区和图表动作写入当前会话，设备操作带会话、连接代次及目标地址并进入现有 IPC 与 worker。工具按功能授权，设备是否支持该动作由当前会话能力和运行状态决定。主窗口异步注册监听器并恢复连接配置后，按本地启动设置加载工具定义并启动 MCP，首次默认启用。
+Rust 原生登记和处理 `client_request_permissions` 及 `access_client_list`、`access_client_create`、`access_client_update`、`access_client_revoke`、`access_request_decide`。前者供当前凭证查询权限及申请变更，每个有效凭证在运行期间保留最新一项申请。后者需要 `access` 权限，与设置页共用保存逻辑，成功后发出 `mcp-access-changed`，设置页随之刷新。批准申请时用原 ID 和令牌哈希原子保存所申请的权限。编辑按凭证修订号保存，改动生效后结束原来待处理的申请。移除权限会取消该凭证的在途请求及可取消任务。
 
-MCP 发起的长操作持有独立任务 ID，结果和取消请求按客户端关联。参数、配置和消息频率写入在提交前重新校验客户端授权、设备目标和适用的基线数据，校验通过即提交。任务状态读取既有设备进度，保留部分完成和未确认结果。停止服务或撤销客户端会取消可取消的任务并清除待接收草稿。已提交的不可取消事务由原业务流程完成。
+`services/automation/` 调用应用服务和 Zustand 查询。工作区和图表动作写入当前会话，设备操作带会话、连接代次及目标地址并进入现有 IPC 与 worker。工具按功能授权，设备是否支持该动作由当前会话能力和运行状态决定。工具目录不设数量上限。每个工具声明作用类型（`read`、`additive`、`idempotent`、`destructive`、`destructive-idempotent`），`runtime.ts` 将其转换为 MCP 工具注解 `readOnlyHint`、`destructiveHint` 和 `idempotentHint`；作用于设备或其他电脑的权限（连接、设备、局域网传输）另标 `openWorldHint`。主窗口异步注册监听器并恢复连接配置后，按本地启动设置加载工具定义并启动 MCP，首次默认启用。
 
-Terminal 与 Console 写入经会话 worker 完成。多客户端连接核对 peer ID 和连接时间。Raw 和 Line CSV 的有限重复发送共用桌面端的调度和事件，worker 在每次写入前核对目标，停止按代次和 run ID 匹配。参数读取按请求 ID 停止，车辆日志下载按当前目标与日志 ID 停止。PX4 内置诊断复用 NSH 适配器，临时 Shell 独占当前链路的 Shell 入口，到期自动释放。Hammer 限时测试使用已有执行器协议发送一次目标，在飞控和 worker 都设置截止时间。worker 记录该设备的 ACK，取消按任务 ID 匹配并发送停止命令。
+MCP 发起的长操作持有独立任务 ID，结果和取消请求按客户端关联。参数、配置和消息频率写入在提交前重新校验客户端授权、设备目标和适用的基线数据，校验通过即提交。任务状态读取既有设备进度，保留部分完成和未确认结果。停止服务或撤销客户端会取消可取消的任务。已提交的不可取消事务由原业务流程完成。
+
+Terminal 与 Console 写入经会话 worker 完成，不经桌面端确认。多客户端连接核对 peer ID 和连接时间。Raw 和 Line CSV 的重复发送共用桌面端的调度和事件，次数为 0 时持续发送直到停止；worker 在每次写入前核对目标，停止按代次和 run ID 匹配。参数读取按请求 ID 停止，车辆日志下载按当前目标与日志 ID 停止。
+
+`device_px4_shell_run` 执行一条 NSH 命令并等待提示符返回。该设备的 PX4 Shell 页签已打开时，命令经同一 Shell ID 和串行队列写入页签，操作员能看到输入与输出；否则打开独占当前链路 Shell 入口的临时 Shell，结束后关闭，原生租约 30 秒到期自动释放。`device_px4_shell_send` 在 `deviceViews` 记录目标设备，打开或复用 Shell 页签后直接写入。
+
+Hammer 执行器测试使用已有执行器协议，以任务 ID 作为测试 ID。worker 以 20 Hz 重发目标，每帧带 500 ms 飞控超时，到截止时间停止；`device_actuator_test_update` 替换目标或顺延截止时间。worker 记录该设备的 ACK，出现拒绝、ACK 中断 1 秒或失去上锁心跳时停止；取消按任务 ID 匹配并发送停止命令。
 
 MCP 和本地面板共用固件升级的原生 worker。PX4 在指定端口擦除前核对板卡 ID。CDC 可在复位前捕获运行时 USB 串口，监听设备重新枚举并验证 FWUP 握手，获取实际 bootloader 端口后再执行包和设备校验。Windows 从 USB 父设备读取连接位置。原生进度同时记录源端口和握手确认后的端口；识别 bootloader 只依据 FWUP 握手，不依据 USB VID/PID。CDC 单独中止传输或重启时，以状态修订号和后续握手校验目标。原生进度含任务 ID 和递增修订号，应用关闭保护和工具面板也能看到在后台启动的升级。任务根据设备验证结果报告完成、取消、部分完成或未确认。[Windows 设备位置属性](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-locationpaths)
 
-缓存清理沿用会话 store 的范围与数据保留策略。源日志重载使用已授权的解析后路径，保留工作区会话 ID，由新 worker 分配连接代次。单图 3D 回放控制使用已挂载图表的时钟。计算曲线采样和统计共用分析 worker 与样本预算。
+缓存清理沿用会话 store 的范围与数据保留策略。源日志重载使用解析后的路径，保留工作区会话 ID，由新 worker 分配连接代次。单图 3D 回放控制使用已挂载图表的时钟。计算曲线采样和统计共用分析 worker 与样本预算。
+
+`lan_*` 工具复用 `services/lanTransfer` 和原生局域网命令，发送文件时按绝对路径交给原生服务。浏览器分享替换局域网面板的分享选择，等该请求的修订号落定后返回链接。
 
 ## 局域网传输
 
@@ -198,7 +206,7 @@ Vite 使用依赖图自动分包。原先的手工 `leaflet` 分包把共用 Rea
 
 `TerminalPanel` 和 `Px4ShellPanel` 共用 `terminal/TerminalView`。该组件管理 xterm、尺寸适配、输出游标和串行输入队列。输出 ID 按完整字符串比较，不能对 `generation:sequence` 使用 `parseInt`。会话、连接代次或来源变化会创建新终端；断连和卸载使旧输入队列及迟到错误失效。串口打开时显式启用 DTR，支持等待主机就绪的 USB CDC 控制台；此行为与 [Zephyr 的 CDC 控制台用法](https://docs.zephyrproject.org/latest/services/connectivity/usb/device/usb_device.html#console-over-cdc-acm-uart)对应。
 
-PX4 Shell 从实时 MAVLink 会话的 Overview 打开，作为动态页签注册。`services/mavlink/px4/shell.ts` 串行化打开、输入和关闭操作，携带连接代次、peer、飞控地址和独立 Shell ID。后端管理器拒绝旧代次命令，解析器用 Shell ID 拒绝旧输入和过期关闭。多客户端或同一来源存在多架 PX4 时，需要明确选择目标。
+PX4 Shell 从实时 MAVLink 会话的 Overview 打开，作为动态页签注册。MCP 请求的目标设备记在 `deviceViews` 的 `shellTargets` 中，页签直接为该设备打开 Shell；操作员改选车辆时清除该请求。`services/mavlink/px4/shell.ts` 串行化打开、输入和关闭操作，携带连接代次、peer、飞控地址和独立 Shell ID。后端管理器拒绝旧代次命令，解析器用 Shell ID 拒绝旧输入和过期关闭。多客户端或同一来源存在多架 PX4 时，需要明确选择目标。
 
 PX4 识别依赖 HEARTBEAT 的 `autopilot` 字段。rust-mavlink 将枚举序列化为 `{"type": "MAV_AUTOPILOT_PX4"}` 这样的单字段对象，`mavlink/codec.rs` 将其转换为解码模型中的字符串，保留同类的机型、状态和命令结果字段。Shell 在身份缺失或 INVALID 时等待心跳，只有明确识别到其他飞控类型才显示不支持提示。Rust 契约测试用实际二进制心跳经过解析器生成前端样本，前端使用该样本验证终端开启。
 

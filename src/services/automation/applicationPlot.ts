@@ -102,7 +102,7 @@ function statisticsBudget(samples: ChannelSampleMap, keys: string[], minMs: numb
 }
 
 export const applicationPlot: AutomationTool[] = [
-  applicationTool('plot_get', 'workspace', 'Read charts or calculated curves, layout and linked time state for one session.',
+  applicationTool('plot_get', 'workspace', 'read', 'Read charts or calculated curves, layout and linked time state for one session.',
     { ...sessionProperties, ...pageProperties, kind: { enum: ['charts', 'derived'] } }, sessionRequired, args => {
       const target = readPlotTarget(args);
       const { sessionId, generation, peerId, timelineMode, offsetMs, plot } = target;
@@ -113,7 +113,7 @@ export const applicationPlot: AutomationTool[] = [
         analysis: captureSessionAnalysis(sessionId) ?? plot.analysis ?? null, ...boundedPage(items, args, item => item) };
     }),
 
-  applicationTool('plot_layout', 'workspace', 'Set the chart layout or the first column’s percentage in grid mode.',
+  applicationTool('plot_layout', 'workspace', 'idempotent', 'Set the chart layout or the first column’s percentage in grid mode.',
     { ...sessionProperties, layoutMode: { enum: ['list', 'grid'] }, columnSplitPercent: { type: 'number', minimum: MIN_PLOT_COLUMN_PERCENT, maximum: MAX_PLOT_COLUMN_PERCENT } },
     sessionRequired, args => {
       const { state, sessionId, generation, plot } = readPlotTarget(args);
@@ -123,7 +123,7 @@ export const applicationPlot: AutomationTool[] = [
       return { sessionId, generation, layoutMode, columnSplitPercent };
     }),
 
-  applicationTool('plot_chart_upsert', 'workspace', 'Create a chart or change an existing chart’s dimension, selected channels, labels, axis limits, pause state or interval.',
+  applicationTool('plot_chart_upsert', 'workspace', 'additive', 'Create a chart or change an existing chart’s dimension, selected channels, labels, axis limits, pause state or interval.',
     { ...chartProperties, dimension: { enum: ['2d', '3d'] }, title: { type: 'string', maxLength: 255 },
       selectedMessageName: { type: 'string', maxLength: 512 }, selectedChannelKeys: channelKeysProperty, hiddenChannelKeys: channelKeysProperty,
       seriesLabels: { type: 'object', maxProperties: 64, propertyNames: identifier, additionalProperties: { type: 'string', maxLength: 255 } },
@@ -142,7 +142,7 @@ export const applicationPlot: AutomationTool[] = [
       return { sessionId: target.sessionId, generation: target.generation, chartId: next.id, dimension: next.dimension ?? '2d' };
     }),
 
-  applicationTool('plot_chart_remove', 'workspace', 'Remove one chart from the Plot workspace.',
+  applicationTool('plot_chart_remove', 'workspace', 'destructive-idempotent', 'Remove one chart from the Plot workspace.',
     chartProperties, chartRequired, args => {
       const target = readPlotTarget(args);
       const chart = readChart(target, args);
@@ -150,7 +150,7 @@ export const applicationPlot: AutomationTool[] = [
       return { sessionId: target.sessionId, generation: target.generation, chartId: chart.id, removed: true };
     }),
 
-  applicationTool('plot_derived_upsert', 'workspace', 'Create or edit an arithmetic calculated curve using numeric field inputs. New curves are added to a 2D chart.',
+  applicationTool('plot_derived_upsert', 'workspace', 'additive', 'Create or edit an arithmetic calculated curve using numeric field inputs. New curves are added to a 2D chart.',
     { ...sessionProperties, derivedId: identifier, targetChartId: identifier, name: { ...identifier, maxLength: 255 },
       unit: { type: 'string', maxLength: 128 }, expression: { type: 'string', minLength: 1, maxLength: 2048 },
       inputs: { type: 'array', minItems: 1, maxItems: 26, items: { type: 'object', required: ['alias', 'channelKey'],
@@ -176,7 +176,7 @@ export const applicationPlot: AutomationTool[] = [
       return { sessionId: target.sessionId, generation: target.generation, derivedId: id, channelKey: derivedKey(id) };
     }),
 
-  applicationTool('plot_derived_remove', 'workspace', 'Remove a calculated curve and its plotted references.',
+  applicationTool('plot_derived_remove', 'workspace', 'destructive-idempotent', 'Remove a calculated curve and its plotted references.',
     { ...sessionProperties, derivedId: identifier }, [...sessionRequired, 'derivedId'], args => {
       const { state, sessionId, generation, plot } = readPlotTarget(args);
       const id = stringArg(args, 'derivedId');
@@ -185,7 +185,7 @@ export const applicationPlot: AutomationTool[] = [
       return { sessionId, generation, derivedId: id, removed: true };
     }),
 
-  applicationTool('plot_analysis', 'workspace', 'Read or control the linked timeline, playback speed and time interval. Times use seconds relative to the named origin.',
+  applicationTool('plot_analysis', 'workspace', 'idempotent', 'Read or control the linked timeline, playback speed and time interval. Times use seconds relative to the named origin.',
     { ...sessionProperties, linked: { type: 'boolean' }, interval: nullable(rangeProperty),
       timeSeconds: { type: 'number' }, speed: speedProperty, playback: { enum: ['play', 'pause', 'follow', 'start'] } }, sessionRequired, args => {
       const { sessionId, generation, peerId, timelineMode, offsetMs } = readPlotTarget(args);
@@ -213,7 +213,7 @@ export const applicationPlot: AutomationTool[] = [
         ...analysis.capture(), playing: analysis.playback.getSnapshot().playing };
     }),
 
-  applicationTool('plot_statistics', 'data', 'Compute sample-weighted interval statistics for selected numeric or calculated channels. Max 16 channels and 500,000 samples per request.',
+  applicationTool('plot_statistics', 'data', 'read', 'Compute sample-weighted interval statistics for selected numeric or calculated channels. Max 16 channels and 500,000 samples per request.',
     { ...chartProperties, peerId: peerProperty, interval: rangeProperty,
       channelKeys: { ...channelKeysProperty, maxItems: MAX_STATISTICS_CHANNELS, minItems: 1 } }, sessionRequired, (args, context) => {
       const target = readPlotTarget(args);
@@ -261,7 +261,7 @@ export const applicationPlot: AutomationTool[] = [
       });
     }),
 
-  applicationTool('plot_clear_data', 'workspace', 'Clear retained numeric samples in a live session. Omit peerId to use the plot’s current peer filter.',
+  applicationTool('plot_clear_data', 'workspace', 'destructive-idempotent', 'Clear retained numeric samples in a live session. Omit peerId to use the plot’s current peer filter.',
     { ...sessionProperties, peerId: peerProperty }, sessionRequired, (args, context) => {
       const target = readPlotTarget(args);
       if (!target.live) throw new Error('A read-only file retains its samples while open.');

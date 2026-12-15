@@ -11,7 +11,7 @@ import { MAX_PROFILE_BATCH, parseParameterProfile, planProfileRestore, type Prof
 import { captureParameterProfile, readProfileDevice } from '../mavlink/hammer/parameters/profileActions';
 import { parameterLinkBusy, requestParameters, type ParameterProtocolChoice } from '../mavlink/parameters/requests';
 import { hammerParameterWireValue, parameterType, parseParameterDraft } from '../mavlink/parameters/valueDraft';
-import { writeAuthorizedOutput } from './applicationFiles';
+import { writeAutomationOutput } from './applicationFiles';
 import { trackDeviceOperation } from './deviceProgress';
 import {
   deviceIdentity, deviceSchema, pageInputs, pageOf, pagingProperties, requireDevice, requireDeviceHeartbeat, requireMavlinkConnection,
@@ -280,6 +280,7 @@ export const parameterTools: AutomationTool[] = [
     name: 'device_parameters',
     description: 'Read cached MAVLink parameters for one live device. Includes parameter activity and paginated current values.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema({ ...pagingProperties, query: { type: 'string' } }),
     run(args) {
       const identity = deviceIdentity(args);
@@ -298,6 +299,7 @@ export const parameterTools: AutomationTool[] = [
     name: 'device_parameter_batch',
     description: 'Page through the latest native parameter batch result for this exact device and batch ID.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema({ batchId: nameSchema, ...pagingProperties }, ['batchId']),
     run(args) {
       const identity = deviceIdentity(args);
@@ -313,6 +315,7 @@ export const parameterTools: AutomationTool[] = [
     name: 'device_parameter_refresh',
     description: 'Start or observe a MAVLink parameter refresh using the live device address and connection generation.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema({ protocol: { type: 'string', enum: ['auto', 'standard', 'hammer'], default: 'auto' } }),
     run(args, context) {
       const identity = deviceIdentity(args);
@@ -326,6 +329,7 @@ export const parameterTools: AutomationTool[] = [
     name: 'device_parameter_refresh_stop',
     description: 'Stop a matching parameter read started by the app or MCP. Get requestId from the loading activity in device_parameters.',
     scope: 'device_read',
+    effect: 'idempotent',
     inputSchema: deviceSchema({ requestId: { type: 'string', minLength: 1, maxLength: 128 } }, ['requestId']),
     async run(args, context) {
       const identity = deviceIdentity(args);
@@ -339,6 +343,7 @@ export const parameterTools: AutomationTool[] = [
     name: 'device_parameter_set',
     description: 'Set one typed device parameter. The task reports the standard MAVLink value reply or Hammer verified-save progress.',
     scope: 'device_maintenance',
+    effect: 'destructive-idempotent',
     inputSchema: deviceSchema({ name: nameSchema, value: parameterValueSchema }, ['name', 'value']),
     run(args, context) {
       const identity = deviceIdentity(args);
@@ -349,12 +354,13 @@ export const parameterTools: AutomationTool[] = [
   },
   {
     name: 'device_parameter_import_preview',
-    description: 'Compare a permitted Hammer parameter profile file with the complete current device values and page through compatibility results.',
+    description: 'Compare a Hammer parameter profile file with the complete current device values and page through compatibility results.',
     scope: 'device_read',
+    effect: 'read',
     inputSchema: deviceSchema({ path: pathSchema, ...pagingProperties }, ['path']),
     async run(args, context) {
       const identity = deviceIdentity(args);
-      const path = await context.authorizePath(stringInput(args.path, 'path', 4096), 'read');
+      const path = await context.resolvePath(stringInput(args.path, 'path', 4096), 'read');
       context.signal.throwIfAborted();
       const profile = parseParameterProfile(await readParameterProfileFile(path));
       context.signal.throwIfAborted();
@@ -368,14 +374,15 @@ export const parameterTools: AutomationTool[] = [
   },
   {
     name: 'device_parameter_import_apply',
-    description: 'Write explicitly selected parameters from a permitted Hammer profile file and verify the device readback.',
+    description: 'Write explicitly selected parameters from a Hammer profile file and verify the device readback.',
     scope: 'device_maintenance',
+    effect: 'destructive-idempotent',
     inputSchema: deviceSchema({ path: pathSchema,
       names: { type: 'array', items: nameSchema, minItems: 1, maxItems: MAX_PROFILE_BATCH, uniqueItems: true } }, ['path', 'names']),
     async run(args, context) {
       const identity = deviceIdentity(args);
       const names = selectedNames(args.names);
-      const path = await context.authorizePath(stringInput(args.path, 'path', 4096), 'read');
+      const path = await context.resolvePath(stringInput(args.path, 'path', 4096), 'read');
       context.signal.throwIfAborted();
       return context.startTask('Apply device parameter profile', async task => {
         const profile = parseParameterProfile(await readParameterProfileFile(path));
@@ -386,8 +393,9 @@ export const parameterTools: AutomationTool[] = [
   },
   {
     name: 'device_parameter_export',
-    description: 'Save the complete current Hammer parameter list or its differences from defaults as a JSON file in an approved directory.',
+    description: 'Save the complete current Hammer parameter list or its differences from defaults as a JSON file to an absolute path.',
     scope: 'device_read',
+    effect: 'destructive-idempotent',
     inputSchema: deviceSchema({ path: pathSchema, mode: { type: 'string', enum: ['all', 'differences'], default: 'all' } }, ['path']),
     async run(args, context) {
       const identity = deviceIdentity(args);
@@ -395,7 +403,7 @@ export const parameterTools: AutomationTool[] = [
       if (mode !== 'all' && mode !== 'differences') throw new Error('Choose all parameters or differences from defaults.');
       const { profile } = captureParameterProfile(hammerDeviceContext(identity), mode);
       const destination = stringInput(args.path, 'path', 4096);
-      return context.startTask('Export device parameters', task => writeAuthorizedOutput(context, task, destination, ['json'], async path => {
+      return context.startTask('Export device parameters', task => writeAutomationOutput(context, task, destination, ['json'], async path => {
         requireDevice(identity);
         task.setCancellable(false);
         await writeParameterProfileFile(path, `${JSON.stringify(profile, null, 2)}\n`);

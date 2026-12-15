@@ -28,8 +28,7 @@ import { attachAutomationBridge, getAutomationStatus, stopAutomationServer } fro
 
 const status: AutomationStatus = {
   endpoint: 'http://127.0.0.1:32123/mcp',
-  defaultDirectory: '/documents/uav-gcs',
-  clients: [{ id: 'test-client', revision: 0, name: 'Test client', scopes: ['workspace'], directories: [] }],
+  clients: [{ id: 'test-client', revision: 0, name: 'Test client', scopes: ['workspace'] }],
   permissionRequests: [],
 };
 const navigation: AutomationNavigation = { selectSection: vi.fn(), selectTool: vi.fn(), openSettings: vi.fn() };
@@ -46,7 +45,7 @@ beforeEach(async () => {
   desktop.invoke.mockImplementation((command: string) => {
     if (command === 'mcp_register_tools' || command === 'mcp_finish_call') return Promise.resolve();
     if (command === 'mcp_status' || command === 'mcp_start') return Promise.resolve(status);
-    if (command === 'mcp_stop') return Promise.resolve({ endpoint: null, clients: [], defaultDirectory: null, permissionRequests: [] });
+    if (command === 'mcp_stop') return Promise.resolve({ endpoint: null, clients: [], permissionRequests: [] });
     throw new Error(`Unexpected native command ${command}`);
   });
   detach = attachAutomationBridge(navigation);

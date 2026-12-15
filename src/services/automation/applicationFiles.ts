@@ -8,23 +8,23 @@ export function requireExtension(path: string, extensions: readonly string[]): v
   }
 }
 
-/** Serialize automation writes to the same authorized destination. */
-export async function writeAuthorizedOutput<T>(
+/** Serialize automation writes to the same destination. */
+export async function writeAutomationOutput<T>(
   context: AutomationContext,
   task: AutomationTaskContext,
   path: string,
   extensions: readonly string[],
-  write: (authorized: string) => Promise<T>,
+  write: (resolved: string) => Promise<T>,
 ): Promise<T> {
   requireExtension(path, extensions);
-  const authorized = await context.authorizePath(path, 'write');
-  requireExtension(authorized, extensions);
-  if (activeOutputs.has(authorized)) throw new Error('The output file is already in use by an automation task.');
-  activeOutputs.add(authorized);
+  const resolved = await context.resolvePath(path, 'write');
+  requireExtension(resolved, extensions);
+  if (activeOutputs.has(resolved)) throw new Error('The output file is already in use by an automation task.');
+  activeOutputs.add(resolved);
   try {
     task.signal.throwIfAborted();
-    return await write(authorized);
+    return await write(resolved);
   } finally {
-    activeOutputs.delete(authorized);
+    activeOutputs.delete(resolved);
   }
 }

@@ -107,7 +107,7 @@ async function requireLiveParser(id: string): Promise<void> {
 }
 
 export const applicationConnections: AutomationTool[] = [
-  applicationTool('session_list', 'data', 'List live connections and open documents with IDs, connection generations and status.',
+  applicationTool('session_list', 'data', 'read', 'List live connections and open documents with IDs, connection generations and status.',
     { ...pageProperties, source: { enum: ['live', 'log-file', 'archive'] } }, [], args => {
       const state = useSessionStore.getState();
       const configs = state.sessionOrder.map(id => state.sessionsById[id]).filter(config =>
@@ -115,14 +115,14 @@ export const applicationConnections: AutomationTool[] = [
       return { activeSessionId: state.activeSessionId, ...boundedPage(configs, args, config => sessionSummary(state, config)) };
     }),
 
-  applicationTool('session_peers', 'data', 'List the retained peer IDs and connection state in a session.',
+  applicationTool('session_peers', 'data', 'read', 'List the retained peer IDs and connection state in a session.',
     { ...sessionProperties, ...pageProperties }, sessionRequired, args => {
       const { sessionId, generation, state } = readSessionTarget(args);
       return { sessionId, generation, selectedPeerId: state.selectedPeerBySession[sessionId] ?? null,
         ...arrayPage(state.peersBySession[sessionId] ?? [], args) };
     }),
 
-  applicationTool('session_link_health', 'data', 'Read RX rate, MAVLink packet and sequence counters, and optionally the flight Overview telemetry for the selected session or peer.',
+  applicationTool('session_link_health', 'data', 'read', 'Read RX rate, MAVLink packet and sequence counters, and optionally the flight Overview telemetry for the selected session or peer.',
     { ...sessionProperties, peerId: peerProperty, includeOverview: { type: 'boolean' }, ...pageProperties }, sessionRequired, args => {
       const { sessionId, generation, state, config } = readLiveTarget(args);
       const peerId = peerArg(args);
@@ -145,7 +145,7 @@ export const applicationConnections: AutomationTool[] = [
           lat: 'deg', lon: 'deg', batteryVoltage: 'V', batteryCurrent: 'A', batteryPercent: '%', heartbeatLastSeenMs: 'unix-ms' } } : {}) };
     }),
 
-  applicationTool('session_select_peer', 'workspace', 'Set the peer filter used by the session UI. Use null to show all peers.',
+  applicationTool('session_select_peer', 'workspace', 'idempotent', 'Set the peer filter used by the session UI. Use null to show all peers.',
     { ...sessionProperties, peerId: peerProperty }, [...sessionRequired, 'peerId'], args => {
       const { sessionId, generation, state } = readSessionTarget(args);
       const peerId = peerArg(args);
@@ -159,11 +159,11 @@ export const applicationConnections: AutomationTool[] = [
       return { sessionId, generation, peerId };
     }),
 
-  applicationTool('parser_list', 'data', 'List supported parsers, file extensions and parser capabilities.', {}, [], () => availableDocumentParsers()),
-  applicationTool('serial_port_list', 'connection', 'List serial ports detected by the application.', pageProperties, [], async args =>
+  applicationTool('parser_list', 'data', 'read', 'List supported parsers, file extensions and parser capabilities.', {}, [], () => availableDocumentParsers()),
+  applicationTool('serial_port_list', 'connection', 'read', 'List serial ports detected by the application.', pageProperties, [], async args =>
     boundedPage(await listSerialPorts(), args, port => port)),
 
-  applicationTool('session_create', 'connection', 'Create a disconnected live profile with the specified transport and parser.',
+  applicationTool('session_create', 'connection', 'additive', 'Create a disconnected live profile with the specified transport and parser.',
     connectionProperties, ['name', 'parserId', 'transport'], (args, context) => {
       const name = textValue(args, 'name');
       const transport = liveTransport(args.transport);
@@ -178,7 +178,7 @@ export const applicationConnections: AutomationTool[] = [
       });
     }),
 
-  applicationTool('session_update', 'connection', 'Update the transport, name, or parser of a disconnected live profile.',
+  applicationTool('session_update', 'connection', 'destructive-idempotent', 'Update the transport, name, or parser of a disconnected live profile.',
     { ...sessionProperties, ...connectionProperties }, sessionRequired, (args, context) => {
       const target = readLiveTarget(args);
       requireDisconnected(target.status);
@@ -197,7 +197,7 @@ export const applicationConnections: AutomationTool[] = [
       });
     }),
 
-  applicationTool('session_connect', 'connection', 'Connect a saved live profile and wait for its new connection generation.',
+  applicationTool('session_connect', 'connection', 'additive', 'Connect a saved live profile and wait for its new connection generation.',
     sessionProperties, sessionRequired, (args, context) => {
       const target = readLiveTarget(args);
       requireDisconnected(target.status);
@@ -220,7 +220,7 @@ export const applicationConnections: AutomationTool[] = [
       });
     }),
 
-  applicationTool('session_disconnect', 'connection', 'Disconnect a live session and keep its saved profile.',
+  applicationTool('session_disconnect', 'connection', 'destructive-idempotent', 'Disconnect a live session and keep its saved profile.',
     sessionProperties, sessionRequired, (args, context) => {
       const target = readLiveTarget(args);
       if (target.status === 'idle') return sessionSummary(target.state, target.config);
@@ -235,7 +235,7 @@ export const applicationConnections: AutomationTool[] = [
       });
     }),
 
-  applicationTool('session_close', 'connection', 'Close and remove a live profile and its retained session data.',
+  applicationTool('session_close', 'connection', 'destructive-idempotent', 'Close and remove a live profile and its retained session data.',
     sessionProperties, sessionRequired, (args, context) => {
       const target = readLiveTarget(args);
       return context.startTask(`Remove connection ${target.config.name}`, async task => {
