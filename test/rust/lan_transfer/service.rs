@@ -2,6 +2,7 @@ use super::*;
 use browser_download::DownloadPhase;
 use http::{bytes_body, request, short_call, DIGEST_HEADER};
 use http_body_util::BodyExt;
+use hyper::body::{Bytes, Frame};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{header, Method};
@@ -132,6 +133,9 @@ async fn sender_tracks_receiver_progress_and_waits_for_save_confirmation() {
                                     .to_string(),
                                 ),
                                 Method::PUT => {
+                                    // A receiver without `trailerDigest` gets the digest first.
+                                    assert!(request.headers().contains_key(DIGEST_HEADER));
+                                    assert!(!request.headers().contains_key(header::TRAILER));
                                     let body = request.into_body().collect().await.unwrap();
                                     assert_eq!(body.to_bytes().len() as u64, length);
                                     body_read.notify_one();
@@ -299,6 +303,104 @@ async fn checksums_and_tokens_gate_writes_and_retries_preserve_completed_files()
     );
     assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"data");
     assert!(!folder.join("b.txt").exists());
+    receiver.shutdown();
+}
+
+#[tokio::test]
+async fn trailer_digests_are_verified_after_the_body_and_on_retries() {
+    let receiver = service("Receiver");
+    let address = address(&receiver).await;
+    let destination = tempfile::tempdir().unwrap();
+    let id = random_id().unwrap();
+    let offer = Offer {
+        id: id.clone(),
+        sender: "Sender".into(),
+        entries: ["a.txt", "b.txt"]
+            .map(|path| Entry::File {
+                path: path.into(),
+                size: 4,
+            })
+            .into(),
+        sender_id: None,
+        reply_port: None,
+    };
+    let post = request(address, Method::POST, "/v1/offers")
+        .body(bytes_body(serde_json::to_vec(&offer).unwrap()))
+        .unwrap();
+    assert_eq!(
+        short_call(address, post).await.unwrap().code,
+        StatusCode::ACCEPTED
+    );
+    let job = receiver.incoming(&id).unwrap();
+    job.approve(destination.path().into()).await.unwrap();
+    let folder = job.view().destination.unwrap();
+    let token = job.decision().token.unwrap();
+    assert!(job.decision().trailer_digest);
+
+    let upload = |index, data: &'static [u8], checked: Option<&[u8]>, declared: bool| {
+        let mut frames = vec![Ok(Frame::data(Bytes::from_static(data)))];
+        if let Some(checked) = checked {
+            let mut trailers = header::HeaderMap::new();
+            trailers.insert(
+                DIGEST_HEADER,
+                format!("{:x}", Sha256::digest(checked)).parse().unwrap(),
+            );
+            frames.push(Ok(Frame::trailers(trailers)));
+        }
+        let builder = request(
+            address,
+            Method::PUT,
+            &format!("/v1/offers/{id}/files/{index}"),
+        )
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let builder = if declared {
+            builder.header(header::TRAILER, DIGEST_HEADER)
+        } else {
+            builder
+        };
+        builder
+            .body(http::frame_body(futures_util::stream::iter(frames)))
+            .unwrap()
+    };
+    let code = |request| async { short_call(address, request).await.unwrap().code };
+
+    assert_eq!(
+        code(upload(0, b"data", Some(b"data"), false)).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        code(upload(0, b"data", Some(b"oops"), true)).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        code(upload(0, b"data", None, true)).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        code(upload(0, b"data!", Some(b"data!"), true)).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert_eq!(job.view().bytes, 0);
+
+    assert_eq!(
+        code(upload(0, b"data", Some(b"data"), true)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(job.view().files_done, 1);
+    // A retry is checked against the saved file once its trailer arrives.
+    assert_eq!(
+        code(upload(0, b"data", Some(b"data"), true)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        code(upload(0, b"datb", Some(b"datb"), true)).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(job.view().files_done, 1);
+    assert_eq!(job.view().bytes, 4);
+    assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"data");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     receiver.shutdown();
 }
 

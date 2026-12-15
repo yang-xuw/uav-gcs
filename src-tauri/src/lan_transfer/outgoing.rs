@@ -1,22 +1,30 @@
-use super::http::{self, BODY_CHUNK};
+use super::http::{self, BODY_CHUNK, DIGEST_HEADER};
 use super::manifest::{Selection, MAX_MANIFEST_BYTES};
 use super::transfer::{
     Decision, Direction, Offer, Phase, TransferProgress, TransferView, PENDING_TIMEOUT,
     TRANSFER_TIMEOUT,
 };
 use super::{TransferService, IDLE_TIMEOUT};
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
+use hyper::body::{Bytes, Frame};
+use hyper::header::{HeaderMap, HeaderValue};
 use hyper::{header, Method, StatusCode};
 use sha2::{Digest, Sha256};
+use std::io;
 use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
 const PROGRESS_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// The first wait for the receiver's decision. Automatic reception approves within
+/// milliseconds; later waits double up to `DECISION_POLL_INTERVAL`.
+const FIRST_DECISION_POLL: Duration = Duration::from_millis(100);
+const DECISION_POLL_INTERVAL: Duration = Duration::from_millis(600);
+const FILE_CHANGED: &str = "A selected file changed while it was being sent.";
 
 pub(super) struct Outgoing {
     pub id: String,
@@ -39,6 +47,7 @@ struct SendState {
 struct Approval {
     token: String,
     reports_progress: bool,
+    trailer_digest: bool,
 }
 
 impl Outgoing {
@@ -246,12 +255,14 @@ impl Outgoing {
         }
         service.changed();
         let deadline = Instant::now() + PENDING_TIMEOUT + Duration::from_secs(10);
+        let mut poll = FIRST_DECISION_POLL;
         loop {
             self.check_network(service)?;
             let decision = self.receiver_decision().await?;
             match decision.phase {
                 Phase::Pending if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(600)).await
+                    tokio::time::sleep(poll).await;
+                    poll = (poll * 2).min(DECISION_POLL_INTERVAL);
                 }
                 Phase::Pending => return Err(End::phase(Phase::Expired)),
                 Phase::Running => {
@@ -261,6 +272,7 @@ impl Outgoing {
                     return Ok(Some(Approval {
                         token,
                         reports_progress: decision.received_bytes.is_some(),
+                        trailer_digest: decision.trailer_digest,
                     }));
                 }
                 Phase::Complete if self.selection.manifest.file_count == 0 => return Ok(None),
@@ -302,27 +314,48 @@ impl Outgoing {
             .map_err(|error| End::transport(error.to_string()))?
             .map_err(|error| End::failed(error, true))?;
         let mut file = tokio::fs::File::from_std(file);
-        let digest = checksum(&mut file, length).await?;
-        self.check_network(service)?;
-
         let queued_bytes = Arc::new(AtomicU64::new(0));
-        let queued = queued_bytes.clone();
-        let stream =
-            ReaderStream::with_capacity(file.take(length), BODY_CHUNK).inspect(move |chunk| {
-                if let Ok(bytes) = chunk {
-                    queued.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                }
-            });
+        let failure = Arc::new(Mutex::new(None));
         let path = format!("{}/files/{index}", self.offer_path());
         let request = http::request(self.target, Method::PUT, &path)
-            .header(header::CONTENT_LENGTH, length)
-            .header(header::AUTHORIZATION, format!("Bearer {}", approval.token))
-            .header(http::DIGEST_HEADER, digest)
-            .body(http::stream_body(stream))
-            .expect("valid upload request");
+            .header(header::AUTHORIZATION, format!("Bearer {}", approval.token));
+        let request = if approval.trailer_digest {
+            self.check_network(service)?;
+            let stream = HashedFile::new(file, length, queued_bytes.clone())
+                .await
+                .map_err(|error| End::failed(error.to_string(), true))?
+                .stream();
+            let failure = failure.clone();
+            let stream = stream.inspect(move |frame| {
+                if let Err(error) = frame {
+                    *failure.lock().unwrap() = Some(error.to_string());
+                }
+            });
+            request
+                .header(header::TRAILER, DIGEST_HEADER)
+                .body(http::frame_body(stream))
+        } else {
+            let digest = checksum(&mut file, length).await?;
+            self.check_network(service)?;
+            let queued = queued_bytes.clone();
+            let stream =
+                ReaderStream::with_capacity(file.take(length), BODY_CHUNK).inspect(move |chunk| {
+                    if let Ok(bytes) = chunk {
+                        queued.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    }
+                });
+            request
+                .header(header::CONTENT_LENGTH, length)
+                .header(DIGEST_HEADER, digest)
+                .body(http::stream_body(stream))
+        }
+        .expect("valid upload request");
         let reply = tokio::select! {
             biased;
-            result = http::call(self.target, request) => result.map_err(End::transport)?,
+            // A file read failure ends the upload; report it rather than the aborted request.
+            result = http::call(self.target, request) => result.map_err(|error| {
+                End::transport(failure.lock().unwrap().take().unwrap_or(error))
+            })?,
             end = self.watch_upload(service, length, &queued_bytes, approval.reports_progress) => return Err(end),
         };
         if reply.code == StatusCode::NO_CONTENT {
@@ -400,6 +433,84 @@ impl Outgoing {
             ))
         }
     }
+}
+
+/// Streams a file's bytes and then their SHA-256 as the digest trailer, so the file is read once.
+/// The trailer is withheld, failing the upload, if the file ends early or its length or
+/// modification time changed while it was read.
+struct HashedFile {
+    file: tokio::io::Take<tokio::fs::File>,
+    hasher: Sha256,
+    done: bool,
+    remaining: u64,
+    version: (u64, Option<SystemTime>),
+    queued: Arc<AtomicU64>,
+}
+
+impl HashedFile {
+    async fn new(file: tokio::fs::File, length: u64, queued: Arc<AtomicU64>) -> io::Result<Self> {
+        let version = file_version(&file).await?;
+        Ok(Self {
+            file: file.take(length),
+            hasher: Sha256::new(),
+            done: false,
+            remaining: length,
+            version,
+            queued,
+        })
+    }
+
+    fn stream(self) -> impl Stream<Item = io::Result<Frame<Bytes>>> + Send + 'static {
+        futures_util::stream::unfold(self, |mut file| async move {
+            let frame = file.next_frame().await?;
+            Some((frame, file))
+        })
+    }
+
+    async fn next_frame(&mut self) -> Option<io::Result<Frame<Bytes>>> {
+        if self.done {
+            return None;
+        }
+        let result = if self.remaining > 0 {
+            self.read().await
+        } else {
+            self.done = true;
+            self.trailer().await
+        };
+        self.done |= result.is_err();
+        Some(result)
+    }
+
+    async fn read(&mut self) -> io::Result<Frame<Bytes>> {
+        let mut chunk = vec![0; BODY_CHUNK];
+        let size = self.file.read(&mut chunk).await?;
+        if size == 0 {
+            return Err(io::Error::other(FILE_CHANGED));
+        }
+        chunk.truncate(size);
+        self.remaining -= size as u64;
+        self.queued.fetch_add(size as u64, Ordering::Relaxed);
+        self.hasher.update(&chunk);
+        Ok(Frame::data(chunk.into()))
+    }
+
+    async fn trailer(&mut self) -> io::Result<Frame<Bytes>> {
+        if file_version(self.file.get_ref()).await? != self.version {
+            return Err(io::Error::other(FILE_CHANGED));
+        }
+        let digest = format!("{:x}", std::mem::take(&mut self.hasher).finalize());
+        let mut trailers = HeaderMap::new();
+        trailers.insert(
+            DIGEST_HEADER,
+            HeaderValue::from_str(&digest).expect("hexadecimal digest"),
+        );
+        Ok(Frame::trailers(trailers))
+    }
+}
+
+async fn file_version(file: &tokio::fs::File) -> io::Result<(u64, Option<SystemTime>)> {
+    let metadata = file.metadata().await?;
+    Ok((metadata.len(), metadata.modified().ok()))
 }
 
 async fn checksum(file: &mut tokio::fs::File, expected: u64) -> Result<String, End> {

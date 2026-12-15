@@ -7,7 +7,7 @@ use futures_util::{Stream, StreamExt};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::client::conn::http1 as client;
-use hyper::header;
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::http::request::Builder;
 use hyper::server::conn::http1 as server;
 use hyper::service::service_fn;
@@ -39,7 +39,33 @@ pub(super) fn bytes_body(bytes: impl Into<Bytes>) -> Body {
 }
 
 pub(super) fn stream_body(stream: impl Stream<Item = io::Result<Bytes>> + Send + 'static) -> Body {
-    StreamBody::new(stream.map(|chunk| chunk.map(Frame::data))).boxed_unsync()
+    frame_body(stream.map(|chunk| chunk.map(Frame::data)))
+}
+
+/// A body of data frames that may end with a trailers frame.
+pub(super) fn frame_body(
+    stream: impl Stream<Item = io::Result<Frame<Bytes>>> + Send + 'static,
+) -> Body {
+    StreamBody::new(stream).boxed_unsync()
+}
+
+/// A lowercase SHA-256 from a digest header or trailer.
+pub(super) fn parse_digest(value: &HeaderValue) -> Option<String> {
+    value
+        .to_str()
+        .ok()
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+/// Whether a request declares the digest as a trailer after its body.
+fn declares_digest_trailer(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::TRAILER)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|names| names.split(','))
+        .any(|name| name.trim().eq_ignore_ascii_case(DIGEST_HEADER))
 }
 
 pub(super) fn request(target: SocketAddrV4, method: Method, path: &str) -> Builder {
@@ -273,15 +299,13 @@ async fn handle(
                 .get(header::AUTHORIZATION)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.strip_prefix("Bearer "));
-            let digest = headers
-                .headers
-                .get(DIGEST_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| {
-                    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-                });
-            let (Some(length), Some(token), Some(digest), Ok(index)) =
-                (length, token, digest, index.parse::<usize>())
+            // Older senders put the digest in a header before a Content-Length body; newer ones
+            // send a chunked body and declare the digest as its trailer.
+            let digest = match headers.headers.get(DIGEST_HEADER) {
+                Some(value) => parse_digest(value).map(Some),
+                None => declares_digest_trailer(&headers.headers).then_some(None),
+            };
+            let (Some(token), Some(digest), Ok(index)) = (token, digest, index.parse::<usize>())
             else {
                 return text(
                     StatusCode::BAD_REQUEST,
@@ -290,7 +314,7 @@ async fn handle(
             };
             let upload = Upload {
                 token: token.to_owned(),
-                digest: digest.to_ascii_lowercase(),
+                digest,
                 length,
                 body,
             };

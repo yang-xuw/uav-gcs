@@ -833,6 +833,12 @@ the Logs sidebar after an unclean shutdown.
 - A file is complete after SHA-256 and length verification and an atomic save
   without overwriting. Retry reuses the transfer ID. Completed files remain in
   place after cancellation or a later file failure.
+- Receivers advertise `trailerDigest` in the offer decision. Senders then stream each
+  file once as a chunked PUT, hashing as they read, and send the SHA-256 as the
+  `x-content-sha256` trailer; a length or modification-time change withholds the
+  trailer and fails the file. Without it, senders hash first and send the digest
+  header with Content-Length. Never pre-read files for receivers that accept trailers.
+  Decision polling starts at 100 ms and backs off to 600 ms.
 - Completed incoming views and TransferEnd records carry `saved`: the final path of
   each listed root, including ` (N)` renames. Bubbles offer Open in UAV GCS for saved
   UGS or file-parser documents via `openDocumentPath`; the host (`onOpenSession`)

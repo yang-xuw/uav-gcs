@@ -1,7 +1,8 @@
+use super::http::{parse_digest, DIGEST_HEADER};
 use super::manifest::{regular_entry, validate_name, Entry, Manifest};
 use super::{random_id, timestamp_ms, TransferService, IDLE_TIMEOUT};
 use http_body_util::BodyExt;
-use hyper::body::Incoming as HttpBody;
+use hyper::body::{Bytes, Incoming as HttpBody};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -128,6 +129,11 @@ pub(super) struct Decision {
     pub phase: Phase,
     pub token: Option<String>,
     pub received_bytes: Option<u64>,
+    /// The receiver accepts each file's SHA-256 as a trailer after the body, so the sender can
+    /// hash while it streams instead of reading the file once before sending. Older receivers
+    /// omit it and need the digest in a header.
+    #[serde(default)]
+    pub trailer_digest: bool,
 }
 
 pub(super) struct Incoming {
@@ -205,6 +211,7 @@ impl Incoming {
                 .then(|| state.token.clone())
                 .flatten(),
             received_bytes: Some(state.view.bytes),
+            trailer_digest: true,
         }
     }
 
@@ -281,11 +288,12 @@ impl Incoming {
             .entries
             .get(index)
             .ok_or(UploadError::InvalidFile)?;
-        if entry.size() != Some(upload.length) {
+        let length = entry.size().ok_or(UploadError::InvalidFile)?;
+        if upload.length.is_some_and(|declared| declared != length) {
             return Err(UploadError::InvalidFile);
         }
-        let (destination, saved) = {
-            let mut state = self.state.lock().unwrap();
+        let completed = {
+            let state = self.state.lock().unwrap();
             let authorized = state
                 .token
                 .as_ref()
@@ -293,12 +301,28 @@ impl Incoming {
             if !authorized || !matches!(state.view.phase, Phase::Running | Phase::Complete) {
                 return Err(UploadError::NotAccepted);
             }
-            if let Some(digest) = state.completed.get(&index) {
-                return if *digest == upload.digest {
-                    Ok(())
-                } else {
-                    Err(UploadError::InvalidFile)
-                };
+            state.completed.get(&index).cloned()
+        };
+        if let Some(saved) = completed {
+            // A retry of a file already saved. A trailer digest arrives only after the body.
+            let sent = match upload.digest {
+                Some(digest) => digest,
+                None => {
+                    let mut body = UploadBody::new(upload, length);
+                    while body.next(&self.cancelled).await?.is_some() {}
+                    body.finish()?
+                }
+            };
+            return if sent == saved {
+                Ok(())
+            } else {
+                Err(UploadError::InvalidFile)
+            };
+        }
+        let (destination, saved) = {
+            let mut state = self.state.lock().unwrap();
+            if !matches!(state.view.phase, Phase::Running | Phase::Complete) {
+                return Err(UploadError::NotAccepted);
             }
             state.view.current_file = Some(entry.path().to_owned());
             state.view.error = None;
@@ -314,7 +338,9 @@ impl Incoming {
         service.changed();
 
         let target = destination.join(&saved);
-        let outcome = self.write_file(service, &target, upload).await;
+        let outcome = self
+            .write_file(service, &target, UploadBody::new(upload, length))
+            .await;
         let mut state = self.state.lock().unwrap();
         let running = state.view.phase == Phase::Running;
         if let Ok((temporary, digest, length)) = outcome {
@@ -361,7 +387,7 @@ impl Incoming {
         &self,
         service: &TransferService,
         target: &Path,
-        upload: Upload,
+        mut body: UploadBody,
     ) -> Result<(tempfile::TempPath, String, u64), UploadError> {
         let parent = target.parent().ok_or(UploadError::InvalidFile)?;
         let actual = parent.canonicalize().map_err(disk_error)?;
@@ -375,41 +401,20 @@ impl Incoming {
             .map_err(disk_error)?
             .into_parts();
         let mut output = tokio::fs::File::from_std(file);
-        let mut body = upload.body;
-        let mut hasher = Sha256::new();
-        let mut length = 0_u64;
         let mut last_report = Instant::now();
-        loop {
-            let frame = tokio::select! {
-                _ = self.cancelled.cancelled() => return Err(UploadError::NotAccepted),
-                result = tokio::time::timeout(IDLE_TIMEOUT, body.frame()) => result.map_err(|_| UploadError::Interrupted)?,
-            };
-            let Some(frame) = frame else {
-                break;
-            };
-            let Ok(bytes) = frame.map_err(|_| UploadError::Interrupted)?.into_data() else {
-                continue;
-            };
-            length = length
-                .checked_add(bytes.len() as u64)
-                .ok_or(UploadError::InvalidFile)?;
-            if length > upload.length {
-                return Err(UploadError::InvalidFile);
-            }
+        while let Some(bytes) = body.next(&self.cancelled).await? {
             output.write_all(&bytes).await.map_err(disk_error)?;
-            hasher.update(&bytes);
             if last_report.elapsed() >= REPORT_INTERVAL {
-                self.report_progress(service, length, TransferProgress::Transferring);
+                self.report_progress(service, body.received, TransferProgress::Transferring);
                 last_report = Instant::now();
             }
         }
-        if length != upload.length || format!("{:x}", hasher.finalize()) != upload.digest {
-            return Err(UploadError::Checksum);
-        }
+        let length = body.length;
+        let digest = body.finish()?;
         self.report_progress(service, length, TransferProgress::Saving);
         output.sync_all().await.map_err(disk_error)?;
         drop(output);
-        Ok((temporary, upload.digest, length))
+        Ok((temporary, digest, length))
     }
 
     fn report_progress(&self, service: &TransferService, length: u64, progress: TransferProgress) {
@@ -425,9 +430,71 @@ impl Incoming {
 
 pub(super) struct Upload {
     pub token: String,
-    pub digest: String,
-    pub length: u64,
+    /// The SHA-256 sent in a header before the body, or `None` when it follows as a trailer.
+    pub digest: Option<String>,
+    /// The declared Content-Length; a chunked body has none and must match the manifest size.
+    pub length: Option<u64>,
     pub body: HttpBody,
+}
+
+/// Reads an upload body that must hold exactly the manifest's file length, hashing it as it
+/// arrives. Its digest is checked against the header or trailer once the body ends.
+struct UploadBody {
+    body: HttpBody,
+    expected: Option<String>,
+    length: u64,
+    received: u64,
+    hasher: Sha256,
+}
+
+impl UploadBody {
+    fn new(upload: Upload, length: u64) -> Self {
+        Self {
+            body: upload.body,
+            expected: upload.digest,
+            length,
+            received: 0,
+            hasher: Sha256::new(),
+        }
+    }
+
+    async fn next(&mut self, cancelled: &CancellationToken) -> Result<Option<Bytes>, UploadError> {
+        loop {
+            let frame = tokio::select! {
+                _ = cancelled.cancelled() => return Err(UploadError::NotAccepted),
+                result = tokio::time::timeout(IDLE_TIMEOUT, self.body.frame()) => result.map_err(|_| UploadError::Interrupted)?,
+            };
+            let Some(frame) = frame else {
+                return Ok(None);
+            };
+            let frame = match frame.map_err(|_| UploadError::Interrupted)?.into_data() {
+                Ok(bytes) => {
+                    self.received = self
+                        .received
+                        .checked_add(bytes.len() as u64)
+                        .filter(|received| *received <= self.length)
+                        .ok_or(UploadError::InvalidFile)?;
+                    self.hasher.update(&bytes);
+                    return Ok(Some(bytes));
+                }
+                Err(frame) => frame,
+            };
+            if let Ok(trailers) = frame.into_trailers() {
+                if self.expected.is_none() {
+                    self.expected = trailers.get(DIGEST_HEADER).and_then(parse_digest);
+                }
+            }
+        }
+    }
+
+    /// The body's SHA-256, once it has ended at the expected length with the digest it was sent with.
+    fn finish(self) -> Result<String, UploadError> {
+        let digest = format!("{:x}", self.hasher.finalize());
+        if self.received != self.length || self.expected.as_deref() != Some(digest.as_str()) {
+            return Err(UploadError::Checksum);
+        }
+        Ok(digest)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
